@@ -2,23 +2,18 @@
 //! The Collection grid supplies the candidate items; this module owns the
 //! Watch rules.
 
-use std::sync::Arc;
-
 use heronite_data::CollectionGame;
 
 use super::sources;
 
 pub fn retain_and_sort(
-    all: &[Arc<CollectionGame>],
     games: &mut Vec<&CollectionGame>,
     kind: usize,
-    genre: usize,
-    provider: usize,
+    genre: Option<&str>,
+    provider: Option<&str>,
     sort: usize,
     fixed_kind: Option<&str>,
 ) {
-    let genres = sources::genres(all);
-    let providers = sources::providers(all);
     if fixed_kind.is_none() {
         games.retain(|g| match kind {
             1 => sources::kind(g) == "movie",
@@ -26,14 +21,18 @@ pub fn retain_and_sort(
             _ => true,
         });
     }
-    if let Some(selected) = genre.checked_sub(1).and_then(|i| genres.get(i)) {
+    // The chosen genre and provider travel as **values**: a list of the library's
+    // genres grows as catalog pages land, and an index into it would name
+    // another genre after a page arrived — the grid would change under the
+    // person for no reason they made.
+    if let Some(selected) = genre {
         games.retain(|g| sources::has_genre(g, selected));
     }
-    if let Some(selected) = provider.checked_sub(1).and_then(|i| providers.get(i)) {
-        games.retain(|g| g.source_label == *selected);
+    if let Some(selected) = provider {
+        games.retain(|g| g.source_label == selected);
     }
     // The chip order the Watch grid draws (`WATCH_SORT`: Popular, A–Z, Newest,
-    // Last played). "Popular" (0) keeps the order the feed sent — the library's
+    // Recently watched). "Popular" (0) keeps the order the feed sent — the library's
     // own, which a page only ever appends to — because re-sorting by title would
     // move every row whenever a page landed.
     match sort {

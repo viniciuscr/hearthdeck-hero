@@ -96,4 +96,12 @@ pub trait WatchSync: Send + Sync {
     /// is the snapshot this run took, so a provider can tell whether a whole list
     /// has to be fetched (a list that moved) or a delta will do.
     fn pull(&self, ctx: &Ctx<'_>, since: Option<&Value>, now: &Value) -> Result<Pulled>;
+
+    /// Replaces this provider's session after a call was refused as unauthorised
+    /// (HTTP 401): whether a new one is in place, so the caller may ask once more
+    /// instead of failing on a token that died before its stamp said so. A
+    /// provider without a session of its own answers `false`.
+    fn reauthenticate(&self, _ctx: &Ctx<'_>) -> Result<bool> {
+        Ok(false)
+    }
 }

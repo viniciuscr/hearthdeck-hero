@@ -124,6 +124,16 @@ impl TitleId {
     pub fn as_str(&self) -> &str {
         &self.id
     }
+
+    /// Whether the id itself is an IMDb id (`tt0133093`), which any stream
+    /// provider resolves by that id alone.
+    ///
+    /// The id is asked, not the space: a bare shelf entry names no provider to
+    /// put another source's id in that provider's space, so an id like
+    /// `kitsu:42` still sits in the IMDb space and is not one.
+    pub fn is_imdb(&self) -> bool {
+        is_imdb(&self.id)
+    }
 }
 
 /// A title's identity: what makes two observations the same title. The stream
@@ -178,17 +188,26 @@ pub struct Art {
 
 impl Art {
     /// Fills the fields this art is missing from `other`, keeping its own.
+    ///
+    /// The empty string is a missing picture too: a provider's record can carry
+    /// `""` where it has no art, and that must not shadow a real poster.
     fn fill_from(&mut self, other: Self) {
-        if self.poster.is_none() {
-            self.poster = other.poster;
+        if blank(&self.poster) {
+            self.poster = other.poster.filter(|url| !url.trim().is_empty());
         }
-        if self.background.is_none() {
-            self.background = other.background;
+        if blank(&self.background) {
+            self.background = other.background.filter(|url| !url.trim().is_empty());
         }
-        if self.logo.is_none() {
-            self.logo = other.logo;
+        if blank(&self.logo) {
+            self.logo = other.logo.filter(|url| !url.trim().is_empty());
         }
     }
+}
+
+/// Whether a picture field carries nothing: `None`, or the empty string a
+/// provider writes when it has no art.
+fn blank(url: &Option<String>) -> bool {
+    url.as_deref().is_none_or(|url| url.trim().is_empty())
 }
 
 /// Where a title was listed. The first mark names it.
@@ -396,10 +415,32 @@ impl Title {
         self.providers.contains(provider)
     }
 
+    /// Whether the name says nothing: empty, or only the id — what a provider's
+    /// own progress record carries when it was created without a name
+    /// (`stremio:tt35538033` on a card). The next observation's real name fills
+    /// it.
+    fn name_is_missing(&self) -> bool {
+        let name = self.name.trim();
+        name.is_empty() || name == self.key.id.as_str().trim()
+    }
+
+    /// Fills the pictures this title does not have from another source of art —
+    /// the metadata source's cached answer, folded into the library.
+    ///
+    /// [`Art::fill_from`]'s rule: a picture already here always wins, and an
+    /// empty string is no picture. Whether anything was taken is what the
+    /// caller's log line counts.
+    pub fn fill_art(&mut self, art: Art) -> bool {
+        let before = [self.art.poster.is_some(), self.art.background.is_some(), self.art.logo.is_some()];
+        self.art.fill_from(art);
+        before != [self.art.poster.is_some(), self.art.background.is_some(), self.art.logo.is_some()]
+    }
+
     /// Folds a second observation of **the same title** into this one.
     ///
-    /// One field at a time, the first non-empty answer wins (the
-    /// `TitleDetails::merge` rule), so a provider that has a poster fills a
+    /// One field at a time, the first answer that says something wins (the
+    /// `TitleDetails::merge` rule) — an empty field, and a name that only
+    /// repeats the id, say nothing — so a provider that has a poster fills a
     /// title another left bare. Sets union: every provider that plays it, and
     /// every rail that named it, in the order they arrived. A later watch
     /// replaces an earlier one; a tie keeps this title's.
@@ -413,7 +454,7 @@ impl Title {
         if self.key != other.key {
             return Some(other);
         }
-        if self.name.trim().is_empty() {
+        if self.name_is_missing() {
             self.name = other.name;
         }
         if self.release.is_none() {
@@ -548,6 +589,36 @@ mod tests {
         assert_eq!(first.genres, ["Drama"]);
         assert_eq!(first.art.poster.as_deref(), Some("https://img/poster.jpg"));
         assert_eq!(first.release.as_deref(), Some("1999"));
+    }
+
+    #[test]
+    fn a_name_that_is_only_the_id_is_filled_by_the_next_observation() {
+        // What Stremio's own progress record carries when it was created without
+        // a name: the card read `stremio:tt35538033` instead of the film.
+        let mut first = title("tt35538033", "stremio");
+        first.name = "tt35538033".into();
+        let mut second = title("tt35538033", "stremio");
+        second.name = "Resident Evil".into();
+
+        assert!(first.merge(second).is_none());
+        assert_eq!(first.name, "Resident Evil");
+    }
+
+    #[test]
+    fn an_empty_string_is_not_a_picture() {
+        let mut first = title("tt1", "stremio");
+        first.art = Art { poster: Some(String::new()), background: Some("  ".into()), logo: Some(String::new()) };
+        let mut second = title("tt1", "stremio");
+        second.art = Art {
+            poster: Some("https://img/poster.jpg".into()),
+            background: Some("https://img/hero.jpg".into()),
+            logo: Some("https://img/logo.png".into()),
+        };
+
+        assert!(first.merge(second).is_none());
+        assert_eq!(first.art.poster.as_deref(), Some("https://img/poster.jpg"));
+        assert_eq!(first.art.background.as_deref(), Some("https://img/hero.jpg"));
+        assert_eq!(first.art.logo.as_deref(), Some("https://img/logo.png"));
     }
 
     #[test]

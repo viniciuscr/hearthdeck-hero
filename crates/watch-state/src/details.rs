@@ -24,11 +24,11 @@ pub const FRESH_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// The shape of what is cached. Bumped when `TitleDetails` gains something a
 /// screen shows (the trailers in 2, their wide stills in 3, the film page's two
-/// rails in 4): an answer written by an older build lacks it, and a week of
-/// freshness must not hide it — which is what a details page kept saying
-/// "nothing similar" for, on a title Simkl has both lists for. An answer of
-/// another shape is only ever served when no source can be asked.
-pub const SCHEMA: u32 = 4;
+/// rails in 4, the gallery in 5): an answer written by an older build lacks it,
+/// and a week of freshness must not hide it — which is what a details page kept
+/// saying "nothing similar" for, on a title Simkl has both lists for. An answer
+/// of another shape is only ever served when no source can be asked.
+pub const SCHEMA: u32 = 5;
 
 /// One cached answer: the details, when they were fetched, and which shape of
 /// them they are.

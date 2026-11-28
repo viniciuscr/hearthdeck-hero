@@ -18,7 +18,7 @@ use chrono::SecondsFormat;
 use heronite_data::copies::CopiesFile;
 use heronite_data::json_store;
 use heronite_data::DataPaths;
-use heronite_watch_core::title::{ProviderId, RailMark, Title, IMPORTED_ADDON};
+use heronite_watch_core::title::{Art, ProviderId, RailMark, Title, TitleKey, IMPORTED_ADDON};
 use heronite_watch_core::types::MovieItem;
 use serde_json::{json, Map, Value};
 
@@ -74,7 +74,14 @@ where
     // the root while it runs would hold every other writer for its duration.
     let Fetched { titles: mut fresh, answered } = fetch()?;
     with_lock(root, || {
-        let kept: Vec<Title> = stored(root).into_iter().filter(|title| kept(title, rails, &answered)).collect();
+        let stored = stored(root);
+        // Every key the answer carries, whatever rail names it: the order the
+        // screens read is the file's (`retain_and_sort` sorts only the explicit
+        // A–Z / Newest / Recently watched), so a title the answer still carries
+        // must keep the place it already has — see `kept`.
+        let carried: HashSet<TitleKey> = fresh.iter().map(|title| title.key.clone()).collect();
+        let stored_count = stored.len();
+        let kept: Vec<Title> = stored.into_iter().filter(|title| kept(title, rails, &answered, &carried)).collect();
         // The order on screen is the file's, not the response's: a title the library
         // already holds keeps its place and the fresh observation only updates it,
         // and whatever is new is appended. A rail is a live feed — its order can
@@ -93,15 +100,32 @@ where
                 None => ordered.push(old),
             }
         }
+        let in_place = ordered.len();
         ordered.append(&mut fresh);
+        // What a report of "the grid is shuffling itself" needs: how many titles
+        // kept their place, how many were new, and how many the answer dropped.
+        log::debug!(
+            "watch projection: {in_place} kept in place, {} appended, {} left ({stored_count} stored)",
+            ordered.len() - in_place,
+            stored_count.saturating_sub(in_place)
+        );
         write_root(root, &ordered)
     })
 }
 
-/// Whether a stored title outlives the refresh that is writing now: a catalogue
-/// page always, a collection rail's title only while the rail is on and could not
-/// be asked — one that answered has already brought back what it still holds.
-fn kept(title: &Title, rails: &[String], answered: &[String]) -> bool {
+/// Whether a stored title outlives the refresh that is writing now.
+///
+/// The rules, in order: a title **the answer still carries** keeps its place
+/// (a live rail's order changes between two fetches, and re-appending a title
+/// that is already in the library is what made a rail's titles jump to the end
+/// on every refresh — the projection's order is append-only for anything that
+/// stays); a catalogue page's title always survives (the person browsed to it);
+/// a collection rail's title only while the rail is on and could not be asked —
+/// one that answered has already brought back what it still holds.
+fn kept(title: &Title, rails: &[String], answered: &[String], carried: &HashSet<TitleKey>) -> bool {
+    if carried.contains(&title.key) {
+        return true;
+    }
     match title.rails.first() {
         // A title no rail marks is what the sources answered with just now.
         None => false,
@@ -236,6 +260,44 @@ pub fn adopt(root: &Path, title: &Title, mark: RailMark) -> Result<bool> {
     })
 }
 
+/// Fills one title's missing pictures from a metadata source's answer, now.
+///
+/// The page that described a title has the answer on hand; writing it into the
+/// projection lets the card draw it on the next load instead of waiting for the
+/// rails' next refresh. Read-modify-write under the projection's lock: a title
+/// the root does not hold is not written, a picture already there wins, and the
+/// writer's own id-derived poster — a guess, not a source's picture — is
+/// replaced. Returns whether anything was written.
+pub fn adopt_art(root: &Path, key: &TitleKey, art: Art) -> Result<bool> {
+    let Art { poster, background, .. } = art;
+    // A poster the metadata source echoed from the addon host is the same guess
+    // the writer makes: storing it would shadow a real backdrop (`poster_of`
+    // asks the poster first). A backdrop is kept — the only one there is.
+    let poster = poster.filter(|url| !is_addon_picture(url));
+    if poster.is_none() && background.is_none() {
+        return Ok(false);
+    }
+    with_lock(root, || {
+        let mut all = stored(root);
+        let Some(title) = all.iter_mut().find(|held| held.key == *key) else { return Ok(false) };
+        // `poster_of` falls back to the addon host by id, and the backdrop falls
+        // back to the cover on the way out: a read-back field that equals the
+        // guess is not art a source gave.
+        let guess = imdb_poster(title.key.id.as_str());
+        if title.art.poster == guess {
+            title.art.poster = None;
+        }
+        if title.art.background == guess {
+            title.art.background = None;
+        }
+        if !title.fill_art(Art { poster, background, logo: None }) {
+            return Ok(false);
+        }
+        write_root(root, &all)?;
+        Ok(true)
+    })
+}
+
 /// The titles a root holds now, read back from the layouts [`write_root`] wrote.
 ///
 /// A corrupt file is a fault, not an empty library: it is said in the log, and
@@ -348,13 +410,41 @@ fn stored_item(game: &Value, metadata: &Value, timestamps: &Value) -> Option<Mov
 /// id, so a card still has its picture. `docs/WATCH.md` — an art-less card is a
 /// grey square the person cannot read.
 fn poster_of(title: &Title) -> Option<String> {
-    title.art.poster.clone().or_else(|| imdb_poster(title.key.id.as_str()))
+    // A catalogue can list a title with a backdrop and no poster — TMDB has no
+    // poster yet for an unreleased show — and a real picture beats the addon
+    // host's id-derived guess, which does not exist for the ids that host does
+    // not know (a 307 to `live.metahub.space`, then a 404).
+    picture(&title.art.poster).or_else(|| picture(&title.art.background)).or_else(|| imdb_poster(title.key.id.as_str()))
+}
+
+/// A picture field that says something: `None` for a missing or blank URL.
+fn picture(url: &Option<String>) -> Option<String> {
+    url.as_deref().map(str::trim).filter(|url| !url.is_empty()).map(str::to_owned)
+}
+
+/// Whether a URL is the addon host's own picture — the guess the writer makes
+/// from the id (`images.metahub.space`, which redirects to
+/// `live.metahub.space`).
+///
+/// A metadata source that answers with it is echoing a guess rather than giving
+/// a picture of its own, and it answers 404 for the ids that host does not know.
+/// For a **poster** that guess is worth nothing (the writer derives the same
+/// picture), so a fold leaves the card's real backdrop to draw instead; a
+/// **backdrop** on that host is the only one there is for a bare title, so it is
+/// taken.
+pub fn is_addon_picture(url: &str) -> bool {
+    let url = url.trim();
+    ["https://images.metahub.space/", "https://live.metahub.space/"].iter().any(|host| url.starts_with(host))
 }
 
 /// `https://images.metahub.space/poster/medium/{imdb}/img`, the host the addon
 /// answers with, for an IMDb id. `None` for an id in a provider's own space (a
 /// YouTube video has no poster there) and for an empty one.
-fn imdb_poster(id: &str) -> Option<String> {
+///
+/// Public because it is a **guess**, not a source's picture: the library's art
+/// fold treats a field that equals it as missing, so a metadata answer can
+/// replace it.
+pub fn imdb_poster(id: &str) -> Option<String> {
     let id = id.trim();
     let digits = id.strip_prefix("tt").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()));
     digits.then(|| format!("https://images.metahub.space/poster/medium/{id}/img"))
@@ -374,8 +464,8 @@ fn record_of(title: &Title, provider: Option<&ProviderId>, with_watch: bool) -> 
         name: title.name.clone(),
         year: title.release.clone(),
         poster: poster_of(title),
-        background: title.art.background.clone(),
-        logo: title.art.logo.clone(),
+        background: title.art.background.as_deref().filter(|url| !url.trim().is_empty()).map(str::to_owned),
+        logo: title.art.logo.as_deref().filter(|url| !url.trim().is_empty()).map(str::to_owned),
         description: title.description.clone(),
         runtime: title.runtime.clone(),
         released: title.released.clone(),
@@ -705,6 +795,126 @@ mod tests {
         assert_eq!(imdb_poster("tt"), None);
         assert_eq!(imdb_poster(""), None);
         assert_eq!(imdb_poster("tt0133093").as_deref(), Some("https://images.metahub.space/poster/medium/tt0133093/img"));
+    }
+
+    #[test]
+    fn an_empty_poster_or_backdrop_is_no_art() {
+        // A provider's record can carry `""` where it has no art. That is not a
+        // picture: the addon poster must draw, and an empty backdrop must not be
+        // written as one.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut bare = Title::new(TitleKey::of_source("movie", "tt35538033", &provider()), "Resident Evil");
+        bare.art = Art { poster: Some(String::new()), background: Some("   ".into()), logo: None };
+        write_root(root, &[bare]).unwrap();
+
+        let lib = Library::load_with(&DataPaths::at(root.to_path_buf()), true).unwrap();
+        assert_eq!(
+            lib.games[0].game.art_cover.as_deref(),
+            Some("https://images.metahub.space/poster/medium/tt35538033/img"),
+            "an empty poster falls back to the addon host"
+        );
+        assert_eq!(
+            lib.games[0].game.art_background.as_deref(),
+            Some("https://images.metahub.space/poster/medium/tt35538033/img"),
+            "an empty backdrop falls back to the cover, never to an empty URL"
+        );
+    }
+
+    #[test]
+    fn a_title_with_only_a_backdrop_draws_it_rather_than_a_guessed_poster() {
+        // TMDB has no poster yet for an unreleased show but usually has a
+        // backdrop. The addon host's id-derived poster is a guess and answers
+        // 404 for such an id (`live.metahub.space`, then 404), so a real
+        // picture wins.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut title = Title::new(TitleKey::of_source("series", "tt42027157", &provider()), "She's Fine");
+        title.art = Art { poster: None, background: Some("https://image.tmdb.org/t/p/w1280/x.jpg".into()), logo: None };
+        write_root(root, &[title]).unwrap();
+
+        let lib = Library::load_with(&DataPaths::at(root.to_path_buf()), true).unwrap();
+        assert_eq!(
+            lib.games[0].game.art_cover.as_deref(),
+            Some("https://image.tmdb.org/t/p/w1280/x.jpg"),
+            "the cover is the backdrop, not the addon host's guess"
+        );
+        assert_eq!(lib.games[0].game.art_background.as_deref(), Some("https://image.tmdb.org/t/p/w1280/x.jpg"));
+    }
+
+    #[test]
+    fn a_metadata_answers_picture_replaces_the_guessed_poster() {
+        // The writer falls back to the addon host's id-derived poster for a
+        // title with no art (`images.metahub.space/poster/medium/…`), and that
+        // URL 404s for ids the host does not know. A metadata answer's picture
+        // is a real one and replaces the guess; the second call has nothing to
+        // do.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let key = TitleKey::of_source("series", "tt33270279", &provider());
+        write_root(root, &[Title::new(key.clone(), "The Spot")]).unwrap();
+        let loaded = || Library::load_with(&DataPaths::at(root.to_path_buf()), true).unwrap();
+        assert_eq!(
+            loaded().games[0].game.art_cover.as_deref(),
+            Some("https://images.metahub.space/poster/medium/tt33270279/img"),
+            "a bare title is written with the guess"
+        );
+
+        let poster = "https://wsrv.nl/?url=https://simkl.in/posters/19/1936_m.webp&q=90";
+        let art = Art { poster: Some(poster.into()), background: None, logo: None };
+        assert!(adopt_art(root, &key, art.clone()).unwrap(), "the guess is not art: it is replaced");
+        assert_eq!(loaded().games[0].game.art_cover.as_deref(), Some(poster));
+        assert!(!adopt_art(root, &key, art).unwrap(), "the record carries it now");
+    }
+
+    #[test]
+    fn a_poster_echoed_from_the_addon_host_is_not_taken() {
+        // Cinemeta answers `live.metahub.space/poster/small/{id}/img` — the same
+        // guess the writer makes, and a 404 for an id that host does not know.
+        // Storing it would shadow the card's real backdrop (`poster_of` asks the
+        // poster first), so it is not art a source gave.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let key = TitleKey::of_source("series", "tt42027157", &provider());
+        let mut bare = Title::new(key.clone(), "She's Fine");
+        bare.art.background = Some("https://image.tmdb.org/t/p/w1280/x.jpg".into());
+        write_root(root, &[bare]).unwrap();
+
+        let echoed = Art { poster: Some("https://live.metahub.space/poster/small/tt42027157/img".into()), background: None, logo: None };
+        assert!(!adopt_art(root, &key, echoed).unwrap(), "nothing was written");
+        let lib = Library::load_with(&DataPaths::at(root.to_path_buf()), true).unwrap();
+        assert_eq!(
+            lib.games[0].game.art_cover.as_deref(),
+            Some("https://image.tmdb.org/t/p/w1280/x.jpg"),
+            "the real backdrop is still the cover"
+        );
+    }
+
+    #[test]
+    fn a_live_rails_titles_keep_their_place_when_the_feed_reorders() {
+        // The home shelves and the account's rails are live feeds: their order
+        // changes between two fetches, and their titles carry no page mark. The
+        // screens' default order is the projection's, so a title the answer still
+        // carries keeps its place — dropping it from the kept set and appending it
+        // again is what made a rail's series jump to the end of the grid on every
+        // refresh (`docs/WATCH.md`, the 2026-11-28 ordering revision).
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut page = title("tt2", "A Catalogue Film");
+        page.rails = vec![RailMark::feed("cinemeta", "movie:top:Popular")];
+        write_root(root, &[title("tt1", "Live One"), page, title("tt3", "Live Two")]).unwrap();
+
+        // The live rail answered in another order (3, 1); the page's title is not
+        // in this answer at all (a page always survives).
+        let live = || Ok(Fetched { titles: vec![title("tt3", "Live Two"), title("tt1", "Live One")], answered: Vec::new() });
+        refresh(root, &[], live).unwrap();
+        assert_eq!(ids(&stored(root)), ["tt1", "tt2", "tt3"], "the file's order holds: nothing was re-appended");
+
+        // A title the answer no longer carries leaves the library, and takes no
+        // other title's place with it.
+        let gone = || Ok(Fetched { titles: vec![title("tt1", "Live One")], answered: Vec::new() });
+        refresh(root, &[], gone).unwrap();
+        assert_eq!(ids(&stored(root)), ["tt1", "tt2"], "the dropped title left; the page keeps its place");
     }
 
     #[test]

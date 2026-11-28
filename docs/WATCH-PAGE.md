@@ -115,11 +115,12 @@ screen, and the desktop panels. The fork's upstream lines are the table in
 ## 5. Identity
 
 The page carries the space's own vocabulary: **Watched**, **Last watched**,
-**Not watched yet**, **Season 2**, **Episode 4**, **Similar**, **Community**,
-**Watch later**, **Play trailer**. Those strings live in the page and in the
-shared helpers that already exist (`app/src/collection/console/hero.rs`:
-`watched_or_played`, `played_line`, `console_facts`, `console_stats`), and the
-i18n coverage gate keeps the four locales honest.
+**Not watched yet**, **Season 2**, **Episode 4**, **Images**, **Similar**,
+**Community**, **Watch later**, **Play trailer**. Those strings live in the page
+and in the shared helpers that already exist
+(`app/src/collection/console/hero.rs`: `watched_or_played`, `played_line`,
+`console_facts`, `console_stats`), and the i18n coverage gate keeps the four
+locales honest.
 
 We do not rename upstream's `GamePage`, and Games' setting stays Games'. A fork
 style may carry one of upstream's style names only when it genuinely is that

@@ -21,7 +21,7 @@ use serde::Deserialize;
 use url::Url;
 
 use heronite_watch_core::http::{http_status, HttpStatus, Transport};
-use heronite_watch_core::provider::Secret;
+use heronite_watch_core::provider::{Credentials, Secret};
 
 /// Simkl's API root.
 pub const API: &str = "https://api.simkl.com";
@@ -167,6 +167,58 @@ pub fn refresh(http: &dyn Transport, client_id: &str, refresh_token: &str) -> Re
         401 | 403 => Err(anyhow::Error::from(HttpStatus::new(&url, status))).context("Simkl refused this session: sign in again"),
         status => Err(anyhow!("Simkl answered HTTP {status} to the refresh")),
     }
+}
+
+/// How long before its expiry the access token is replaced. Simkl's tokens last
+/// seven days; a call that meets one dying mid-run is a 401 nobody can explain,
+/// and the margin also covers the clock difference to Simkl's.
+pub const REFRESH_BEFORE: Duration = Duration::hours(24);
+
+/// The client id and the tokens a user-scoped call may send, from the stored
+/// `simkl` credential. A pair closer than `margin` to its expiry is refreshed
+/// here and written back, so every later call (and the next start) takes it.
+/// `None` when nothing is signed in.
+///
+/// This is the one refresh rule: the import and the tracker both ask it, so no
+/// call path can keep sending an expired access token.
+pub fn session_tokens(http: &dyn Transport, credentials: &dyn Credentials, margin: Duration) -> Result<Option<(String, Tokens)>> {
+    let Some((client_id, tokens)) = stored_session(credentials)? else {
+        return Ok(None);
+    };
+    if tokens.expires_at > Utc::now() + margin {
+        return Ok(Some((client_id, tokens)));
+    }
+    refreshed(http, credentials, &client_id, &tokens).map(Some)
+}
+
+/// [`session_tokens`] ignoring the stored expiry: what a call that was just
+/// refused sends, so a token rejected before its stamp said so is replaced once.
+pub fn refreshed_session(http: &dyn Transport, credentials: &dyn Credentials) -> Result<Option<(String, Tokens)>> {
+    let Some((client_id, tokens)) = stored_session(credentials)? else {
+        return Ok(None);
+    };
+    refreshed(http, credentials, &client_id, &tokens).map(Some)
+}
+
+/// The credential's client id and tokens, when the person signed in.
+fn stored_session(credentials: &dyn Credentials) -> Result<Option<(String, Tokens)>> {
+    let Some(secret) = credentials.get(crate::PROVIDER)? else {
+        return Ok(None);
+    };
+    let Some(tokens) = tokens_of(&secret) else {
+        return Ok(None);
+    };
+    let client_id = client_id_of(&secret)
+        .or_else(|| crate::built_in_client_id().map(str::to_owned))
+        .ok_or_else(|| anyhow!("Simkl needs this app's client id"))?;
+    Ok(Some((client_id, tokens)))
+}
+
+/// Trades the refresh token for a new pair and keeps it beside the client id.
+fn refreshed(http: &dyn Transport, credentials: &dyn Credentials, client_id: &str, tokens: &Tokens) -> Result<(String, Tokens)> {
+    let fresh = refresh(http, client_id, &tokens.refresh_token)?;
+    credentials.set(crate::PROVIDER, &secret_with_tokens(client_id, &fresh)).context("keeping the refreshed Simkl session")?;
+    Ok((client_id.to_owned(), fresh))
 }
 
 /// The tokens a token answer carries; one parser for the sign-in and the refresh.
@@ -524,5 +576,72 @@ mod tests {
         let fake = Fake::new(401, r#"{"error":"invalid_grant"}"#);
         let error = refresh(&fake, "client-1", "simkl_rt_y").unwrap_err();
         assert!(format!("{error:#}").contains("sign in again"), "{error:#}");
+    }
+
+    /// The credential file in memory: what a refresh writes back.
+    struct Store(Mutex<Option<Secret>>);
+
+    impl Store {
+        fn signed_in(expires_at: DateTime<Utc>) -> Self {
+            let tokens =
+                Tokens { access_token: "old_at".into(), refresh_token: "simkl_rt_y".into(), scope: "media:read".into(), expires_at };
+            Self(Mutex::new(Some(secret_with_tokens("client-1", &tokens))))
+        }
+
+        fn empty() -> Self {
+            Self(Mutex::new(None))
+        }
+    }
+
+    impl Credentials for Store {
+        fn get(&self, _: &str) -> Result<Option<Secret>> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn set(&self, _: &str, secret: &Secret) -> Result<()> {
+            *self.0.lock().unwrap() = Some(secret.clone());
+            Ok(())
+        }
+        fn clear(&self, _: &str) -> Result<()> {
+            *self.0.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_fresh_session_costs_no_request() {
+        let fake = Fake::new(200, TOKEN_BODY);
+        let store = Store::signed_in(Utc::now() + Duration::days(5));
+        let (client_id, tokens) = session_tokens(&fake, &store, REFRESH_BEFORE).unwrap().expect("signed in");
+        assert_eq!((client_id.as_str(), tokens.access_token.as_str()), ("client-1", "old_at"));
+        assert!(fake.seen.lock().unwrap().is_empty(), "a token with time left is used as it is");
+    }
+
+    #[test]
+    fn an_expiring_session_is_refreshed_and_kept() {
+        let fake = Fake::new(200, TOKEN_BODY);
+        let store = Store::signed_in(Utc::now() + Duration::hours(1));
+        let (_, tokens) = session_tokens(&fake, &store, REFRESH_BEFORE).unwrap().expect("signed in");
+        assert_eq!(tokens.access_token, "simkl_at_x");
+        assert_eq!(fake.seen.lock().unwrap().len(), 1, "the refresh is the one request");
+        let kept = store.0.lock().unwrap().clone().expect("kept");
+        let kept = tokens_of(&kept).expect("the new pair");
+        assert_eq!(kept.access_token, "simkl_at_x", "the store holds the refreshed pair");
+        assert!(kept.expires_at > Utc::now() + REFRESH_BEFORE, "so the next call does not refresh again");
+    }
+
+    #[test]
+    fn a_refused_call_forces_one_refresh_before_the_stamp_runs_out() {
+        let fake = Fake::new(200, TOKEN_BODY);
+        let store = Store::signed_in(Utc::now() + Duration::days(6));
+        let (_, tokens) = refreshed_session(&fake, &store).unwrap().expect("signed in");
+        assert_eq!(tokens.access_token, "simkl_at_x");
+        assert_eq!(fake.seen.lock().unwrap().len(), 1, "the stamp is ignored once the call was refused");
+    }
+
+    #[test]
+    fn no_session_is_no_request() {
+        let fake = Fake::new(200, TOKEN_BODY);
+        assert!(session_tokens(&fake, &Store::empty(), REFRESH_BEFORE).unwrap().is_none());
+        assert!(fake.seen.lock().unwrap().is_empty());
     }
 }

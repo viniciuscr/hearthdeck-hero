@@ -9,7 +9,6 @@
 //! slice, so a failure here degrades to "not signed in".
 
 use anyhow::{Context, Result};
-use chrono::{Duration, Utc};
 use heronite_data::paths::AppPaths;
 use heronite_watch_core::http::{Transport, UreqTransport};
 use heronite_watch_core::provider::Credentials;
@@ -50,32 +49,19 @@ pub fn tokens(app: &AppPaths) -> Option<heronite_watch_simkl::Tokens> {
     auth::tokens_of(&secret)
 }
 
-/// Refreshed this long before expiry, so a delivery never meets an expired token.
-const REFRESH_BEFORE: Duration = Duration::hours(24);
-
 /// The tokens a tracker delivers with, refreshed when they are close to expiring.
 /// Simkl's tokens last seven days; without this a machine stops delivering after
-/// one week with a 401 and nobody knows why.
+/// one week with a 401 and nobody knows why. The rule itself is
+/// [`auth::session_tokens`], which the import asks too, so both call paths share
+/// it.
 pub fn tokens_fresh(app: &AppPaths) -> Result<Option<Tokens>> {
     tokens_fresh_with(&UreqTransport::new(), app)
 }
 
 /// [`tokens_fresh`] with an injected transport, for tests.
 pub fn tokens_fresh_with(http: &dyn Transport, app: &AppPaths) -> Result<Option<Tokens>> {
-    let store = StoreCredentials::new(app);
-    let Some(secret) = store.get(PROVIDER)? else {
-        return Ok(None);
-    };
-    let Some(tokens) = auth::tokens_of(&secret) else {
-        return Ok(None);
-    };
-    if tokens.expires_at > Utc::now() + REFRESH_BEFORE {
-        return Ok(Some(tokens));
-    }
-    let client_id = client_id(app)?;
-    let fresh = auth::refresh(http, &client_id, &tokens.refresh_token)?;
-    store.set(PROVIDER, &auth::secret_with_tokens(&client_id, &fresh)).context("keeping the refreshed Simkl session")?;
-    Ok(Some(fresh))
+    let tokens = auth::session_tokens(http, &StoreCredentials::new(app), auth::REFRESH_BEFORE)?;
+    Ok(tokens.map(|(_, tokens)| tokens))
 }
 
 /// Forgets the session and keeps the client id, so signing in again needs
@@ -131,6 +117,7 @@ pub(crate) fn client_id(app: &AppPaths) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{Duration, Utc};
     use heronite_data::paths::DataPaths;
     use heronite_watch_simkl::CLIENT_ID_FILE;
 

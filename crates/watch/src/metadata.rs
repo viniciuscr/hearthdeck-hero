@@ -54,12 +54,26 @@ pub fn details(app: &AppPaths, title: &TitleRef) -> Result<Option<TitleDetails>>
     details_with(&http, app, title)
 }
 
+/// The id list the details cache is keyed by: the metadata sources the settings
+/// turn on, in their priority order, joined with `+` (`simkl+tmdb+cinemeta`).
+///
+/// Turning one on or off is a different key, so an answer merged from another
+/// set is never served as this one's — and the library's art fold
+/// ([`crate::library::Titles::fold_cached_art`]) asks with the same key a page
+/// wrote under.
+pub fn sources_key(app: &AppPaths) -> String {
+    heronite_watch_metadata::enabled(&heronite_watch_state::settings::read(app).metadata_sources)
+        .iter()
+        .map(|source| source.descriptor().id)
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
 /// [`details`] with an injected transport, for tests.
 pub fn details_with(http: &dyn Transport, app: &AppPaths, title: &TitleRef) -> Result<Option<TitleDetails>> {
     // The sources the person turned on, in their order: TMDB first by default,
     // Cinemeta as the fallback. The cache remembers which set answered.
-    let enabled = heronite_watch_metadata::enabled(&heronite_watch_state::settings::read(app).metadata_sources);
-    let sources = enabled.iter().map(|source| source.descriptor().id).collect::<Vec<_>>().join("+");
+    let sources = sources_key(app);
     let root = app.cache.join(cache::ROOT);
     let cached = cache::read(&root, title, &sources);
     // Fresh **and** of the shape this build draws: an answer from before a
@@ -80,6 +94,7 @@ pub fn details_with(http: &dyn Transport, app: &AppPaths, title: &TitleRef) -> R
     }
     // A source that needs a key (TMDB) reads its own entry; Cinemeta ignores it.
     let credentials = heronite_watch_state::store::StoreCredentials::new(app);
+    let enabled = enabled(&heronite_watch_state::settings::read(app).metadata_sources);
     match heronite_watch_metadata::details(&enabled, &MetaCtx::with(http, &credentials), title) {
         Ok(Some(answer)) => {
             if let Err(error) = cache::write(&root, title, &sources, &answer, Utc::now()) {

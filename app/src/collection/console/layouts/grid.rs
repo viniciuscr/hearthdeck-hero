@@ -39,11 +39,44 @@ pub(crate) struct Nav {
     /// The filters changed: back to the top at once.
     pub restart: bool,
     pub cols: usize,
+    /// The title the focus is on, by key. A page landing rebuilds the list; the
+    /// focus follows the **title**, never the index, so what the person is on
+    /// does not change under them.
+    anchor: Option<SharedString>,
 }
 
 impl Default for Nav {
     fn default() -> Self {
-        Self { toolbar: None, index: 0, filters: Filters::default(), scroll: Glide::new(Axis::Y), reveal: false, restart: false, cols: 6 }
+        Self {
+            toolbar: None,
+            index: 0,
+            filters: Filters::default(),
+            scroll: Glide::new(Axis::Y),
+            reveal: false,
+            restart: false,
+            cols: 6,
+            anchor: None,
+        }
+    }
+}
+
+impl Nav {
+    /// Records the tile the focus moved to (`keys[i]`): what a later rebuild
+    /// follows.
+    fn anchor_at(&mut self, keys: &[SharedString], i: usize) {
+        self.anchor = keys.get(i).cloned();
+    }
+
+    /// Puts the focus back on the title it was on, when the rebuilt list still
+    /// holds it; otherwise the index is only clamped. Called before the grid
+    /// draws, never by a press: a press sets both the index and the anchor.
+    fn follow_anchor(&mut self, keys: &[SharedString]) {
+        if let Some(anchor) = &self.anchor {
+            if let Some(at) = keys.iter().position(|key| key == anchor) {
+                self.index = at;
+            }
+        }
+        self.index = self.index.min(keys.len().saturating_sub(1));
     }
 }
 
@@ -66,10 +99,12 @@ pub(crate) struct Filters {
     pub group: usize,
     /// Watch: 0 all, 1 films, 2 series.
     pub kind: usize,
-    /// Watch: 0 = any, else a genre (the sorted list of the library).
-    pub genre: usize,
-    /// Watch: 0 = any, else a provider (the sorted list of the library).
-    pub provider: usize,
+    /// Watch: the chosen genre, **by value**. Not an index: the list grows as
+    /// catalog pages land, and an index would silently name another genre —
+    /// the grid would change under the person for no reason they made.
+    pub genre: Option<String>,
+    /// Watch: the chosen provider, by value, for the same reason.
+    pub provider: Option<String>,
 }
 
 impl Filters {
@@ -117,8 +152,8 @@ impl Default for Filters {
             group: 0,
             // Fork-Seam: F-008 — Watch's three filters, all "any" to start.
             kind: 0,
-            genre: 0,
-            provider: 0,
+            genre: None,
+            provider: None,
         }
     }
 }
@@ -128,7 +163,7 @@ const SORT: [&str; 3] = [n_!("A\u{2013}Z"), n_!("Last played"), n_!("Most played
 /// The Watch grid's orders, in the order `fork/watch/filters.rs` reads them:
 /// `Popular` keeps the order the feed sent (a catalogue tab must not re-sort what
 /// the person is scrolling), then the three sorts a title can be ordered by.
-const WATCH_SORT: [&str; 4] = [n_!("Popular"), n_!("A\u{2013}Z"), n_!("Newest"), n_!("Last played")];
+pub(crate) const WATCH_SORT: [&str; 4] = [n_!("Popular"), n_!("A\u{2013}Z"), n_!("Newest"), n_!("Recently watched")];
 
 /// The sort chip's labels for a space: a Watch title is ordered by a feed's
 /// popularity, a game by when it was played.
@@ -175,11 +210,12 @@ impl Nav {
             category: 0,
             group: 0,
             kind: 0,
-            genre: 0,
-            provider: 0,
+            genre: None,
+            provider: None,
         };
         self.index = 0;
         self.toolbar = None;
+        self.anchor = None;
         self.restart = true;
     }
 
@@ -212,7 +248,7 @@ impl Nav {
             .filter(|g| cats.matches(&category, &g.runner, &g.app_name))
             .collect();
         if watch {
-            crate::fork::watch::filters::retain_and_sort(all_games, &mut games, f.kind, f.genre, f.provider, f.sort, fixed_kind);
+            crate::fork::watch::filters::retain_and_sort(&mut games, f.kind, f.genre.as_deref(), f.provider.as_deref(), f.sort, fixed_kind);
         } else {
             match f.sort {
                 1 => games.sort_by(|a, b| b.last_played.cmp(&a.last_played).then_with(|| heronite_data::organize::title_order(a, b))),
@@ -243,8 +279,6 @@ impl Nav {
     ) -> [(SharedString, SharedString); CHIPS] {
         let f = &self.filters;
         if watch {
-            let genres = watch_sources::genres(&lib.games);
-            let providers = watch_sources::providers(&lib.games);
             let kind = match fixed_kind {
                 Some("movie") => tr!("Movies"),
                 Some("series") => tr!("Series"),
@@ -254,17 +288,14 @@ impl Nav {
                     _ => tr!("All"),
                 },
             };
-            let genre = f.genre.checked_sub(1).and_then(|i| genres.get(i)).cloned().unwrap_or_else(|| tr!("Any genre").to_string());
-            let provider =
-                f.provider.checked_sub(1).and_then(|i| providers.get(i)).cloned().unwrap_or_else(|| tr!("Any provider").to_string());
-            let sort = match f.sort {
-                1 => tr!("Year"),
-                2 => tr!("Recently watched"),
-                _ => tr!("Title"),
-            };
+            let genre = f.genre.clone().unwrap_or_else(|| tr!("Any genre").to_string());
+            let provider = f.provider.clone().unwrap_or_else(|| tr!("Any provider").to_string());
+            // The chip names the order the grid applies (`WATCH_SORT`, the same
+            // list the pad cycles): Popular is the feed's own order.
+            let sort = WATCH_SORT.get(f.sort).copied().unwrap_or(WATCH_SORT[0]);
             return [
                 (tr!("Media type").into(), kind.into()),
-                (tr!("Sort").into(), sort.into()),
+                (tr!("Sort").into(), tr(sort).into()),
                 (tr!("Genre").into(), genre.into()),
                 (tr!("Provider").into(), provider.into()),
                 (tr!("Search").into(), if search.is_empty() { "\u{2014}".into() } else { search.to_string().into() }),
@@ -334,6 +365,17 @@ pub(super) fn jump_letter(letters: &[char], i: usize, forward: bool) -> usize {
         j -= 1;
     }
     j
+}
+
+/// Steps a Watch chip through "any" and the list's values: `None` → the first →
+/// … → the last → `None`. The selection is kept by **value**, so a page that
+/// adds a genre does not change which one is chosen.
+fn cycle_watch_value(current: &mut Option<String>, values: &[String]) {
+    let at = current.as_ref().and_then(|chosen| values.iter().position(|value| value == chosen));
+    *current = match at {
+        None => values.first().cloned(),
+        Some(last) => values.get(last + 1).cloned(),
+    };
 }
 
 /// Width of the game panel for a window `vw` design px wide.
@@ -440,12 +482,13 @@ impl CollectionView {
         self.categories = cats;
         let nav = &mut self.tab_nav(tab).grid;
         nav.cols = cols;
-        nav.index = nav.index.min(keys.len().saturating_sub(1));
-        let grid_focus = nav.toolbar.is_none();
         if nav.restart {
             nav.restart = false;
+            nav.anchor = None;
             nav.scroll.reset();
         }
+        nav.follow_anchor(&keys);
+        let grid_focus = nav.toolbar.is_none();
         let (_, th) = self.console_tile_size();
         let nav = &mut self.tab_nav(tab).grid;
         if nav.reveal && !keys.is_empty() {
@@ -453,6 +496,8 @@ impl CollectionView {
             // The focused row in sight with a part of the next one.
             nav.scroll.go(Goal::Reveal { ix: nav.index / cols, margin: th * 0.35 });
         }
+        // What the next frame follows if a page lands between them.
+        nav.anchor_at(&keys, nav.index);
         let (index, toolbar) = (nav.index, nav.toolbar);
         let focused = keys.get(index).cloned();
         self.console_focus_game(focused.clone(), cx);
@@ -524,12 +569,24 @@ impl CollectionView {
             let scroller = self.grid_scroller(tab, &keys, cols, grid_focus, window);
             let current = game.as_ref().map_or('#', |g| letter_of(&g.sort_key));
             div()
+                .relative()
                 .flex()
-                .flex_col()
                 .flex_1()
                 .min_h_0()
                 .child(div().flex().flex_1().min_h_0().child(scroller.flex_1().min_w_0()).when(rail, |d| d.child(letter_rail(current))))
-                .children(loading.then(|| div().flex_none().px(u(SIDE)).pb(u(8.)).child(kit::caption(tr!("Loading more…")))))
+                // The notice floats over the grid: appearing or leaving must
+                // never take room from the scroller, or the page shifts under
+                // the person twice for every page that lands.
+                .children(loading.then(|| {
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom(u(6.))
+                        .flex()
+                        .justify_center()
+                        .child(div().px(u(12.)).py(u(5.)).rounded(u(999.)).bg(kit::ink(0.55)).child(kit::caption(tr!("Loading more…"))))
+                }))
                 .into_any_element()
         };
         let list = div().flex().flex_col().flex_1().min_w_0().child(div().flex_none().children(title_line)).child(body);
@@ -565,10 +622,12 @@ impl CollectionView {
             if near || r.abs_diff(index / cols) <= 1 {
                 for (c, key) in chunk.iter().enumerate() {
                     let j = r * cols + c;
+                    let target = key.clone();
                     let click = self.cover_click(move |this| {
                         let nav = &mut this.tab_nav(tab).grid;
                         let moved = nav.toolbar.is_some() || nav.index != j;
                         (nav.toolbar, nav.index, nav.reveal) = (None, j, true);
+                        nav.anchor = Some(target.clone());
                         moved
                     });
                     let on = grid_focus && j == index;
@@ -578,10 +637,12 @@ impl CollectionView {
                         tile
                     } else {
                         // No reveal: the grid does not scroll under the pointer.
+                        let hover = key.clone();
                         tile.on_mouse_move(self.cover_hover(move |this| {
                             let nav = &mut this.tab_nav(tab).grid;
                             let moved = nav.toolbar.is_some() || nav.index != j;
                             (nav.toolbar, nav.index) = (None, j);
+                            nav.anchor = Some(hover.clone());
                             moved
                         }))
                     };
@@ -683,10 +744,56 @@ impl CollectionView {
         let wrap = look::theme().nav.wrap;
         let by_letter = self.grid_letters(tab);
         let watch = self.space == crate::collection::Space::Watch;
+        // The Watch chips (media type, sort, genre, provider) act on the Watch
+        // filters; the genre and provider lists are the tab's own, the same the
+        // filter applies.
+        let watch_values = watch.then(|| {
+            let games = self.console_games(&spec.source);
+            (watch_sources::genres(&games), watch_sources::providers(&games))
+        });
         let nav = &mut self.tab_nav(tab).grid;
         let cols = nav.cols.max(1);
         let before = (nav.filters.show, nav.filters.favourites);
         if let Some(chip) = nav.toolbar {
+            if let Some((genres, providers)) = watch_values.as_ref() {
+                match pad {
+                    Pad::Left => nav.toolbar = Some(chip.saturating_sub(1)),
+                    Pad::Right => nav.toolbar = Some((chip + 1).min(CHIPS - 1)),
+                    Pad::Down if !keys.is_empty() => nav.toolbar = None,
+                    Pad::A => {
+                        let f = &mut nav.filters;
+                        match chip {
+                            // A fixed-kind tab (Movies / Series) has no type to choose.
+                            0 if !spec.source.starts_with("type:") => f.kind = (f.kind + 1) % 3,
+                            1 => f.sort = (f.sort + 1) % WATCH_SORT.len(),
+                            2 => cycle_watch_value(&mut f.genre, genres),
+                            3 => cycle_watch_value(&mut f.provider, providers),
+                            _ => {
+                                self.console_search(window, cx);
+                                return true;
+                            }
+                        }
+                    }
+                    Pad::X => {
+                        let f = &mut nav.filters;
+                        match chip {
+                            0 => f.kind = 0,
+                            1 => f.sort = 0,
+                            2 => f.genre = None,
+                            3 => f.provider = None,
+                            _ => self.console.search.clear(),
+                        }
+                    }
+                    _ => return false,
+                }
+                if !matches!(pad, Pad::Left | Pad::Right | Pad::Down) {
+                    let nav = &mut self.tab_nav(tab).grid;
+                    nav.index = 0;
+                    nav.restart = true;
+                    self.keep_grid_filters(tab, before);
+                }
+                return true;
+            }
             match pad {
                 Pad::Left => nav.toolbar = Some(chip.saturating_sub(1)),
                 Pad::Right => nav.toolbar = Some((chip + 1).min(CHIPS - 1)),
@@ -756,6 +863,7 @@ impl CollectionView {
             }
             _ => return false,
         }
+        nav.anchor_at(&keys, nav.index);
         nav.reveal = true;
         true
     }
@@ -809,7 +917,7 @@ mod tests {
     /// start from "any"; a value out of range reads as the first.
     #[test]
     fn kept_filters_round_trip() {
-        let f = Filters { show: 1, sort: 2, favourites: true, status: 3, category: 2, group: 0, kind: 0, genre: 0, provider: 0 };
+        let f = Filters { show: 1, sort: 2, favourites: true, status: 3, category: 2, group: 0, kind: 0, genre: None, provider: None };
         // The carousel's part stays as it was.
         let mut k = KeptFilters { carousel: 2, ..KeptFilters::default() };
         f.keep_in(&mut k);
@@ -841,6 +949,52 @@ mod tests {
         assert_eq!(jump_letter(&l, 1, false), 0);
         assert_eq!(jump_letter(&l, 0, false), 0);
         assert_eq!(jump_letter(&[], 0, true), 0);
+    }
+
+    /// A page landing rebuilds the list. The focus follows the **title** it was
+    /// on, so an item that arrives above the viewport cannot move the person's
+    /// place; a title that left only clamps the index.
+    #[test]
+    fn a_rebuilt_list_keeps_the_focused_title() {
+        let keys = |ids: &[&str]| ids.iter().map(|id| SharedString::from(*id)).collect::<Vec<_>>();
+        let mut nav = Nav::default();
+
+        nav.anchor_at(&keys(&["tt1", "tt2", "tt3"]), 1);
+        nav.index = 1;
+        // Two titles landed above the one the person is on.
+        nav.follow_anchor(&keys(&["tt9", "tt8", "tt1", "tt2", "tt3"]));
+        assert_eq!(nav.index, 3, "the focus is still on tt2");
+
+        // The focused title left the list: only the index is clamped.
+        nav.index = 4;
+        nav.follow_anchor(&keys(&["tt9", "tt8"]));
+        assert_eq!(nav.index, 1);
+
+        // A filter change clears the anchor, so the next list starts at its top.
+        nav.anchor = None;
+        nav.index = 0;
+        nav.follow_anchor(&keys(&["tt9", "tt8"]));
+        assert_eq!(nav.index, 0);
+    }
+
+    /// A Watch filter is the **name**, not a slot in a list: a page that adds a
+    /// genre sorted before the chosen one must not change the filter.
+    #[test]
+    fn a_watch_filter_cycles_by_value() {
+        let values = ["Action", "Drama", "Horror"].map(str::to_owned);
+        let mut chosen = None;
+        cycle_watch_value(&mut chosen, &values);
+        assert_eq!(chosen.as_deref(), Some("Action"));
+
+        // The page lands a genre sorted before the chosen one.
+        let grown = ["Aardvark", "Action", "Drama", "Horror"].map(str::to_owned);
+        assert_eq!(chosen.as_deref(), Some("Action"), "the choice is a name, not an index");
+        cycle_watch_value(&mut chosen, &grown);
+        assert_eq!(chosen.as_deref(), Some("Drama"));
+        cycle_watch_value(&mut chosen, &grown);
+        assert_eq!(chosen.as_deref(), Some("Horror"));
+        cycle_watch_value(&mut chosen, &grown);
+        assert_eq!(chosen, None, "after the last value the chip returns to any");
     }
 
     /// The Category choice goes through "any", the manual categories and

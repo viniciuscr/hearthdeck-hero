@@ -185,6 +185,15 @@ transition still loads, and a downgrade still reads what this build writes.
 all. `MovieItem` survives only as the projection's wire record, between
 `record_of` and `title_of_game`.
 
+The snapshot's provider is provenance, and a tracker's list entry has none —
+Simkl's watchlist arrives that way. The library must not keep it that way: a
+`ShelfTitle` with no provider would become a placeholder (`Title::available()`
+false) although every stream provider resolves an IMDb id. `library::shelf_title`
+therefore stamps the build's stream provider on a kept title whose id is an IMDb
+id — the same stamp a catalogue puts on what it lists (§3, "*A catalogue source is
+not a stream provider*") — and `Titles::from_parts_resolved` is the production
+constructor that carries it. The file itself is untouched.
+
 ## 4. Vocabulary map
 
 | Today (games' words) | Watch's word | Where |

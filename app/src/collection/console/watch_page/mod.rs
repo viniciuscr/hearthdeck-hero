@@ -43,7 +43,7 @@ use sections::episode::{episode_card, episode_row};
 mod style;
 
 use super::super::watch_personal::Flag;
-use super::super::watch_playback::{picked_episode, DetailTab, Pane, Selection, DETAIL_TABS};
+use super::super::watch_playback::{picked_episode, DetailTab, Pane, Selection, INLINE_IMAGES};
 use super::super::CollectionView;
 use super::game::facts_table;
 use super::hero::{card_surface, fitted_title, pill_button, PillSize};
@@ -368,20 +368,24 @@ impl CollectionView {
         // The card's two sides: what the title or the picked episode is, and the
         // streams it can be played from. The trailer is not a card: it is a press
         // of L3 (the left stick's click), offered in the hint bar while there is
-        // one.
-        let tab = self.watch_tab();
-        let tabs: Vec<SharedString> = DETAIL_TABS
-            .iter()
+        // one. The stills are a card of their own only when there are more than
+        // fit the details.
+        let images = details.as_ref().map_or(&[][..], |details| details.images.as_slice());
+        let cards = DetailTab::tabs(images.len());
+        let tab = self.watch_tab_for(images.len());
+        let active = cards.iter().position(|known| *known == tab).unwrap_or(0);
+        let tabs: Vec<SharedString> = cards
+            .into_iter()
             .map(|tab| {
                 SharedString::from(match tab {
                     DetailTab::Details => tr!("Details"),
                     DetailTab::Streams => tr!("Streams"),
+                    DetailTab::Images => tr!("Images"),
                     DetailTab::Community => tr!("Community"),
                     DetailTab::Similar => tr!("Similar"),
                 })
             })
             .collect();
-        let active = DETAIL_TABS.iter().position(|known| *known == tab).unwrap_or(0);
         let body = match tab {
             DetailTab::Details => {
                 let mut about = div()
@@ -398,6 +402,11 @@ impl CollectionView {
                     about = about.child(
                         kit::body_text(overview).max_w(u(980.)).text_size(u(16.)).line_height(u(25.)).text_color(theme::text_primary()),
                     );
+                }
+                // One to three stills sit here, under the overview; four or more
+                // are the Images card (`DetailTab::tabs`).
+                if !images.is_empty() {
+                    about = about.child(self.watch_gallery_row(images, window));
                 }
                 if !lines.is_empty() {
                     let table: Vec<(SharedString, String)> = lines.iter().map(|line| (line.label.clone(), line.value.clone())).collect();
@@ -416,6 +425,7 @@ impl CollectionView {
                 let list = self.watch_streams_nav().render("console-watch-streams", &rows, focused);
                 list.flex_1().min_h_0().into_any_element()
             }
+            DetailTab::Images => self.watch_gallery(images, window),
             DetailTab::Community => self.watch_rail(Rail::Community, details.as_deref(), window),
             DetailTab::Similar => self.watch_rail(Rail::Similar, details.as_deref(), window),
         };
@@ -783,10 +793,63 @@ impl CollectionView {
         self.images.get_or_request(&id, || vec![chain], pw, ph, Variant::Cover, 200).map(ImageSource::Render)
     }
 
+    /// One of the gallery's stills at `w` design px, 16:9 and rounded like the
+    /// page's other pictures.
+    fn watch_picture(&mut self, url: &str, w: f32, scale: f32) -> AnyElement {
+        let h = w * 9. / 16.;
+        let still = self.episode_still(url, w, h, scale);
+        div()
+            .flex_none()
+            .w(u(w))
+            .h(u(h))
+            .rounded(u(12.))
+            .overflow_hidden()
+            .bg(kit::ink(0.08))
+            .children(still.map(|still| img(still).size_full().object_fit(ObjectFit::Cover)))
+            .into_any_element()
+    }
+
+    /// The Images card: every still the source knows, two to a row when the
+    /// panel is wide enough for it, scrolling down like a rail.
+    fn watch_gallery(&mut self, images: &[String], window: &Window) -> AnyElement {
+        let s = kit::scale();
+        let room = panel_room(window).max(f32::from(u(240.)));
+        let columns = if room >= f32::from(u(720.)) { 2 } else { 1 };
+        let gap = f32::from(u(RAIL_GAP));
+        let picture_w = ((room - gap * (columns - 1) as f32) / columns as f32).max(f32::from(u(160.)));
+        let mut grid = div()
+            .id("console-watch-images")
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(u(RAIL_ROW_GAP))
+            .overflow_y_scroll()
+            .track_scroll(self.console.game.about.handle());
+        for row in images.chunks(columns) {
+            let pictures: Vec<AnyElement> = row.iter().map(|url| self.watch_picture(url, picture_w, s)).collect();
+            grid = grid.child(div().flex_none().flex().gap(u(RAIL_GAP)).children(pictures));
+        }
+        grid.flex_1().min_h_0().into_any_element()
+    }
+
+    /// The one to three stills the details card holds, under the overview: the
+    /// same row width split between them, so a single still is as wide as the
+    /// panel and three share it.
+    fn watch_gallery_row(&mut self, images: &[String], window: &Window) -> AnyElement {
+        let s = kit::scale();
+        let room = panel_room(window).max(f32::from(u(240.)));
+        let gap = f32::from(u(RAIL_GAP));
+        let shown = images.len().min(INLINE_IMAGES);
+        let picture_w = ((room - gap * shown.saturating_sub(1) as f32) / shown as f32).max(f32::from(u(120.)));
+        let pictures: Vec<AnyElement> = images.iter().take(shown).map(|url| self.watch_picture(url, picture_w, s)).collect();
+        div().flex().gap(u(RAIL_GAP)).children(pictures).into_any_element()
+    }
+
     pub(super) fn watch_page_pad(&mut self, key: &SharedString, pad: Pad, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(game) = self.lib.as_ref().and_then(|lib| lib.get(key)).cloned() else { return false };
         let details = self.watch_details(key);
-        let tab = self.watch_tab();
+        let images = details.as_ref().map_or(0, |details| details.images.len());
+        let tab = self.watch_tab_for(images);
         // L3 (the left stick's click) is the trailer's: the hint bar says
         // "Play trailer" while the title has one, and this is the press it
         // promises. X keeps what it does on the list — it starts the title —
@@ -809,7 +872,7 @@ impl CollectionView {
         // LB / RB: the card beside this one, with the pad where that card
         // expects it.
         if matches!(pad, Pad::LB | Pad::RB) {
-            let tab = self.watch_switch_tab(pad == Pad::RB, cx);
+            let tab = self.watch_switch_tab(pad == Pad::RB, images, cx);
             // The panel is one scroller shared by the cards: each one opens at
             // its top.
             self.console.game.about.reset();
@@ -822,9 +885,9 @@ impl CollectionView {
         }
         let locale = self.lib.as_ref().map(|lib| lib.date_locale).unwrap_or_default();
         let picked_video = self.watch_picked_video(&game);
-        // The details card scrolls with the right stick whichever side has the
-        // focus, and with ↑ ↓ while it holds the focus.
-        if tab == DetailTab::Details {
+        // The details and the gallery scroll with the right stick whichever side
+        // has the focus, and with ↑ ↓ while the card holds it.
+        if matches!(tab, DetailTab::Details | DetailTab::Images) {
             let step = f32::from(u(120.));
             let on_card = self.watch_pane() == Pane::Card;
             if matches!(pad, Pad::ScrollUp | Pad::ScrollDown) || (on_card && matches!(pad, Pad::Up | Pad::Down)) {
@@ -924,7 +987,7 @@ impl CollectionView {
                 };
             }
             return match tab {
-                DetailTab::Details => match pad {
+                DetailTab::Details | DetailTab::Images => match pad {
                     Pad::Left => {
                         self.watch_focus_pane(Pane::List);
                         cx.notify();

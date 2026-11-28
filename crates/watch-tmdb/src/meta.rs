@@ -24,6 +24,11 @@ const DESCRIPTOR: MetaDescriptor = MetaDescriptor { id: "tmdb", name: "TMDB", ap
 /// How many cast names a card shows.
 const CAST: usize = 10;
 
+/// How many stills a gallery keeps: more than fills a tab, fewer than TMDB's
+/// whole set. The page draws one to three in the details and the rest in the
+/// Images card.
+const GALLERY: usize = 12;
+
 /// TMDB as a metadata source. Stateless: everything it keeps is the details
 /// cache's.
 #[derive(Clone, Copy, Debug, Default)]
@@ -96,6 +101,7 @@ fn movie(ctx: &MetaCtx<'_>, key: &str, id: u64, title: &TitleRef) -> Result<Titl
         ..TitleDetails::default()
     };
     details.extras = facts(DESCRIPTOR.id, record.tagline, record.budget, None, record.original_language);
+    details.images = gallery(record.images);
     Ok(details)
 }
 
@@ -126,6 +132,7 @@ fn series(ctx: &MetaCtx<'_>, key: &str, id: u64, title: &TitleRef) -> Result<Tit
     details.episodes = episodes(ctx, key, id, &title.id, &record.seasons)?;
     let network = record.networks.first().map(|network| network.name.clone());
     details.extras = facts(DESCRIPTOR.id, record.tagline, None, network, record.original_language);
+    details.images = gallery(record.images);
     Ok(details)
 }
 
@@ -174,8 +181,20 @@ fn facts(source: &str, tagline: Option<String>, budget: Option<u64>, network: Op
 /// One record with its credits and external ids, and a 404 as "no answer".
 fn get_record(ctx: &MetaCtx<'_>, url: &str, key: &str) -> Result<Vec<u8>> {
     let mut url = Url::parse(url)?;
-    url.query_pairs_mut().extend_pairs([("append_to_response", "credits,external_ids"), ("language", "en-US"), ("api_key", key)]);
+    url.query_pairs_mut().extend_pairs([
+        ("append_to_response", "credits,external_ids,images"),
+        // The stills in English and the ones with no language: the two sets the
+        // page can label nothing, so the gallery is not a pile of other scripts.
+        ("include_image_language", "en,null"),
+        ("language", "en-US"),
+        ("api_key", key),
+    ]);
     get(ctx, &url)
+}
+
+/// The stills `images` names, as wide pictures the page can draw.
+fn gallery(images: Option<Images>) -> Vec<String> {
+    images.into_iter().flat_map(|images| images.backdrops).filter_map(|row| image(&row.file_path, "w780")).take(GALLERY).collect()
 }
 
 fn get(ctx: &MetaCtx<'_>, url: &Url) -> Result<Vec<u8>> {
@@ -266,6 +285,8 @@ struct Movie {
     #[serde(default)]
     backdrop_path: Option<String>,
     #[serde(default)]
+    images: Option<Images>,
+    #[serde(default)]
     credits: Option<Credits>,
 }
 
@@ -300,6 +321,8 @@ struct Series {
     #[serde(default)]
     backdrop_path: Option<String>,
     #[serde(default)]
+    images: Option<Images>,
+    #[serde(default)]
     credits: Option<Credits>,
 }
 
@@ -329,6 +352,18 @@ struct SeasonEpisode {
     still_path: Option<String>,
     #[serde(default, rename = "vote_average")]
     rating: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct Images {
+    #[serde(default)]
+    backdrops: Vec<ImagePath>,
+}
+
+#[derive(Deserialize)]
+struct ImagePath {
+    #[serde(default)]
+    file_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -406,6 +441,7 @@ mod tests {
         "original_language":"en","genres":[{"id":28,"name":"Action"},{"id":878,"name":"Science Fiction"}],
         "production_countries":[{"iso_3166_1":"US","name":"United States of America"}],
         "poster_path":"/matrix.jpg","backdrop_path":"/matrix-bg.jpg",
+        "images":{"backdrops":[{"file_path":"/matrix-1.jpg"},{"file_path":"/matrix-2.jpg"},{"file_path":"/matrix-3.jpg"},{"file_path":"/matrix-4.jpg"}]},
         "credits":{"cast":[{"name":"Keanu Reeves"},{"name":"Carrie-Anne Moss"}],
                    "crew":[{"name":"Lana Wachowski","job":"Director"},{"name":"Lilly Wachowski","job":"Director"},
                            {"name":"Lana Wachowski","job":"Writer"}]}}"#;
@@ -484,6 +520,16 @@ mod tests {
         assert_eq!(details.cast, ["Keanu Reeves", "Carrie-Anne Moss"]);
         assert_eq!(details.countries, ["United States of America"]);
         assert_eq!(details.poster.as_deref(), Some("https://image.tmdb.org/t/p/w500/matrix.jpg"));
+        assert_eq!(
+            details.images,
+            [
+                "https://image.tmdb.org/t/p/w780/matrix-1.jpg",
+                "https://image.tmdb.org/t/p/w780/matrix-2.jpg",
+                "https://image.tmdb.org/t/p/w780/matrix-3.jpg",
+                "https://image.tmdb.org/t/p/w780/matrix-4.jpg",
+            ],
+            "TMDB's backdrops are the gallery, in its own order"
+        );
         let facts: Vec<(&str, &str)> = details.extras.iter().map(|fact| (fact.id.as_str(), fact.value.as_str())).collect();
         assert_eq!(
             facts,

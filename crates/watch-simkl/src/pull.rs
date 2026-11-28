@@ -16,7 +16,7 @@ use heronite_watch_core::provider::Ctx;
 use heronite_watch_core::pull::{ListAnswer, Pulled, RemoteMembership, RemotePosition, RemoteWatch, WatchSync};
 use heronite_watch_core::tracker::{TrackedTitle, TrackedView};
 
-use crate::auth::{client_id_of, tokens_of};
+use crate::auth;
 
 use super::sync::{API, APP_NAME, APP_VERSION};
 
@@ -99,6 +99,12 @@ impl WatchSync for SimklPull {
             }
         }
         Ok(pulled)
+    }
+
+    /// A call was refused (a token that died before its stamp said so): replace
+    /// the stored pair, so the caller can ask once more.
+    fn reauthenticate(&self, ctx: &Ctx<'_>) -> Result<bool> {
+        Ok(auth::refreshed_session(ctx.http, ctx.credentials)?.is_some())
     }
 }
 
@@ -220,11 +226,12 @@ fn error_code(body: &[u8]) -> Option<String> {
 
 /// The client id and token a pull runs with.
 fn credentials(ctx: &Ctx<'_>) -> Result<(String, String)> {
-    let secret = ctx.credentials.get(crate::PROVIDER)?.ok_or_else(|| anyhow!("Simkl is not connected: sign in first"))?;
-    let client_id = client_id_of(&secret)
-        .or_else(|| crate::built_in_client_id().map(str::to_owned))
-        .ok_or_else(|| anyhow!("Simkl needs this app's client id"))?;
-    let tokens = tokens_of(&secret).ok_or_else(|| anyhow!("Simkl needs a fresh sign-in"))?;
+    // The import used to take the stored token as it was, while the tracker
+    // refreshed it; after seven days the pull met a 401 nobody could explain.
+    // One rule now: the same refresh both call paths ask for.
+    let Some((client_id, tokens)) = auth::session_tokens(ctx.http, ctx.credentials, auth::REFRESH_BEFORE)? else {
+        return Err(anyhow!("Simkl is not connected: sign in first"));
+    };
     Ok((client_id, tokens.access_token))
 }
 
@@ -598,6 +605,70 @@ mod tests {
             "scope": "media:read",
             "expiresAt": "2099-01-01T00:00:00Z",
         })))
+    }
+
+    /// A session whose stamp has run out: the pull must trade the refresh token
+    /// for a new pair before it reads anything.
+    struct Expired {
+        secret: Mutex<Secret>,
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl Expired {
+        fn new() -> Self {
+            Self {
+                secret: Mutex::new(Secret::new(serde_json::json!({
+                    "clientId": "client-1",
+                    "accessToken": "stale_at",
+                    "refreshToken": "simkl_rt_y",
+                    "scope": "media:read",
+                    "expiresAt": "2020-01-01T00:00:00Z",
+                }))),
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Transport for Expired {
+        fn get(&self, _: &Url) -> Result<Vec<u8>> {
+            unreachable!("a pull reads with the bearer")
+        }
+        fn post_json(&self, _: &Url, _: &serde_json::Value) -> Result<Vec<u8>> {
+            unreachable!("the refresh answers with a status")
+        }
+        fn post_json_answer(&self, url: &Url, body: &serde_json::Value) -> Result<(u16, Vec<u8>)> {
+            assert_eq!(url.path(), "/oauth2/token");
+            assert_eq!(body["grant_type"], "refresh_token");
+            Ok((200, br#"{"access_token":"fresh_at","refresh_token":"rt2","expires_in":604800,"scope":"media:read"}"#.to_vec()))
+        }
+        fn get_bearer(&self, url: &Url, token: &str) -> Result<Vec<u8>> {
+            self.seen.lock().unwrap().push(format!("{} {token}", url.path()));
+            Ok(br#"{"all":"2026-01-05T00:00:00Z"}"#.to_vec())
+        }
+    }
+
+    impl Credentials for Expired {
+        fn get(&self, _: &str) -> Result<Option<Secret>> {
+            Ok(Some(self.secret.lock().unwrap().clone()))
+        }
+        fn set(&self, _: &str, secret: &Secret) -> Result<()> {
+            *self.secret.lock().unwrap() = secret.clone();
+            Ok(())
+        }
+        fn clear(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_expired_session_is_refreshed_before_the_pull_reads() {
+        let fake = Expired::new();
+        let ctx = Ctx { http: &fake, credentials: &fake };
+        let snapshot = SimklPull.snapshot(&ctx).unwrap();
+        assert_eq!(snapshot["all"], "2026-01-05T00:00:00Z");
+        assert_eq!(fake.seen.lock().unwrap().as_slice(), ["/sync/activities fresh_at"], "the call carried the refreshed token");
+        let kept = crate::auth::tokens_of(&fake.secret.lock().unwrap().clone()).expect("the new pair");
+        assert_eq!(kept.access_token, "fresh_at", "the store keeps the refreshed pair");
     }
 
     #[test]

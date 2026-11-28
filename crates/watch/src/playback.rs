@@ -95,10 +95,23 @@ pub fn play_trailer(_url: &str, _title: Option<&str>, _stop: &AtomicBool) -> Res
 }
 
 /// The playable streams of a title, best first.
+///
+/// Every ask is logged here, once: a title with nothing to play is a warning
+/// (it is what the person sees), a found list is info with its size, and the
+/// per-addon detail behind either is the provider's own (`debug`).
 pub fn streams(app: &AppPaths, provider: &str, kind: &str, id: &str) -> Result<Vec<StreamChoice>> {
-    enabled(app, provider)?;
+    if let Err(error) = enabled(app, provider) {
+        log::warn!("watch streams: {provider} is off: {error:#}");
+        return Err(error);
+    }
     let http = UreqTransport::new();
-    streams_with(&http, app, provider, kind, id)
+    let answer = streams_with(&http, app, provider, kind, id);
+    match &answer {
+        Ok(streams) if streams.is_empty() => log::warn!("watch streams: {provider}:{kind}:{id} — no stream"),
+        Ok(streams) => log::info!("watch streams: {provider}:{kind}:{id} — {} stream(s)", streams.len()),
+        Err(error) => log::warn!("watch streams: {provider}:{kind}:{id} could not be asked: {error:#}"),
+    }
+    answer
 }
 
 /// Whether Settings → Watch → Sources lets `provider` be asked for streams. Its
@@ -262,7 +275,7 @@ fn record(
         log::warn!("saving watch progress: {error:#}");
         return;
     }
-    if let Err(error) = provider.write_progress(ctx, &progress) {
+    if let Err(error) = provider.write_progress(ctx, &progress, &request.name) {
         log::warn!("writing watch progress to {}: {error:#}", provider.name());
     }
 }

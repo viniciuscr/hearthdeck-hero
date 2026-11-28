@@ -342,19 +342,33 @@ fn env_logger_init() {
     }));
 }
 
+/// The crate name `log` gives this binary's records (`hearthdeck_hero`): the
+/// module path at the crate root, which is what every `log!` here defaults its
+/// target to.
+///
+/// The "our crates" test was `heronite*`, which the libraries match — but the
+/// app's own target is the fork's binary name, so its `info!`s (a stream
+/// search, a detail fetch, an image load) were filtered as third-party chatter
+/// and never reached the log. Only the records that named
+/// `target: "heronite_app"` by hand survived.
+const APP_CRATE: &str = module_path!();
+
 /// Whether a record is logged: our crates at the chosen `level`, third-party
 /// crates at warn (zbus/wgpu/naga are very chatty at info/debug). GPUI's GPU
 /// choice is the exception: at info it names the compositor's GPU, the GPUs
 /// it found and the one it picked, once per GPU context, which is what a
 /// report of a slow interface needs.
 fn log_enabled(target: &str, record: log::Level, level: log::LevelFilter) -> bool {
-    let ours = target.starts_with("heronite") || target == "gpui_wgpu::wgpu_context" || target == "gpui_linux::gpu";
+    let ours = target.starts_with("heronite")
+        || target.strip_prefix(APP_CRATE).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+        || target == "gpui_wgpu::wgpu_context"
+        || target == "gpui_linux::gpu";
     record <= if ours { level } else { level.min(log::LevelFilter::Warn) }
 }
 
 #[cfg(test)]
 mod log_filter_tests {
-    use super::log_enabled;
+    use super::{log_enabled, APP_CRATE};
     use log::{Level, LevelFilter};
 
     #[test]
@@ -367,5 +381,18 @@ mod log_filter_tests {
         assert!(!log_enabled("wgpu_core::device", Level::Info, LevelFilter::Info));
         assert!(log_enabled("wgpu_core::device", Level::Warn, LevelFilter::Info));
         assert!(log_enabled("heronite_app", Level::Info, LevelFilter::Info));
+    }
+
+    #[test]
+    fn the_apps_own_records_are_logged_at_the_chosen_level() {
+        // The binary's target is the fork's name, not `heronite_*`: without it
+        // every `info!` this crate writes (a stream search's outcome among them)
+        // was dropped as third-party chatter.
+        assert!(log_enabled(APP_CRATE, Level::Info, LevelFilter::Info));
+        let in_a_module = format!("{APP_CRATE}::collection::watch_playback");
+        assert!(log_enabled(&in_a_module, Level::Info, LevelFilter::Info));
+        assert!(log_enabled(&in_a_module, Level::Debug, LevelFilter::Debug));
+        assert!(!log_enabled(&in_a_module, Level::Info, LevelFilter::Warn), "the level still applies");
+        assert!(!log_enabled(&format!("{APP_CRATE}_extra"), Level::Info, LevelFilter::Info), "a longer name is another crate");
     }
 }

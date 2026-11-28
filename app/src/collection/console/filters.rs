@@ -184,8 +184,10 @@ impl CollectionView {
         let pick_n = category_n + self.smart_groups.groups.len();
         let (target, spec) = self.filters_target();
         let watch_games = if self.space == Space::Watch { self.console_games(&spec.source) } else { Vec::new() };
-        let genre_n = watch_sources::genres(&watch_games).len() + 1;
-        let provider_n = watch_sources::providers(&watch_games).len() + 1;
+        let genres = watch_sources::genres(&watch_games);
+        let providers = watch_sources::providers(&watch_games);
+        let genre_n = genres.len() + 1;
+        let provider_n = providers.len() + 1;
         // A catalog tab changes the feed, not the local filter indices: the
         // provider decides which catalogs, orders and filters exist.
         if self.space == Space::Watch {
@@ -278,8 +280,19 @@ impl CollectionView {
             }
             (Pad::Left | Pad::Right | Pad::A, Item::Favourites) => f.favourites = !f.favourites,
             (Pad::Left | Pad::Right | Pad::A, Item::Kind) => turn(&mut f.kind, 3),
-            (Pad::Left | Pad::Right | Pad::A, Item::Genre) => turn(&mut f.genre, genre_n),
-            (Pad::Left | Pad::Right | Pad::A, Item::Provider) => turn(&mut f.provider, provider_n),
+            (Pad::Left | Pad::Right | Pad::A, Item::Genre) => {
+                let at = f.genre.as_ref().and_then(|chosen| genres.iter().position(|genre| genre == chosen)).map_or(0, |i| i + 1);
+                let mut next = at;
+                turn(&mut next, genre_n);
+                f.genre = next.checked_sub(1).and_then(|i| genres.get(i).cloned());
+            }
+            (Pad::Left | Pad::Right | Pad::A, Item::Provider) => {
+                let at =
+                    f.provider.as_ref().and_then(|chosen| providers.iter().position(|provider| provider == chosen)).map_or(0, |i| i + 1);
+                let mut next = at;
+                turn(&mut next, provider_n);
+                f.provider = next.checked_sub(1).and_then(|i| providers.get(i).cloned());
+            }
             _ => return true,
         }
         if (self.tab_nav(target).grid.filters.clone(), self.console.search.clone()) != before {

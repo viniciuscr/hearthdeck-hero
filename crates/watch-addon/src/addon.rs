@@ -224,6 +224,8 @@ impl MetaDetails {
             poster: self.poster,
             background: self.background,
             logo: self.logo,
+            // The addon protocol's meta carries one backdrop, not a gallery.
+            images: Vec::new(),
             // The addon protocol's meta carries none of the open facts (a
             // source's own tagline, budget, networks), its `trailers` are not
             // read here yet, and it knows no recommendations.

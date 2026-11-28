@@ -22,11 +22,13 @@ use heronite_data::{CollectionGame, DataPaths, Library};
 use heronite_watch_core::catalog::{CatalogCtx, CatalogRequest, WatchCatalogSource};
 use heronite_watch_core::collections::CollectionDescriptor;
 use heronite_watch_core::http::{Transport, UreqTransport};
+use heronite_watch_core::metadata::TitleRef;
 use heronite_watch_core::provider::{Ctx, Rail, RailDescriptor};
-use heronite_watch_core::title::{RailMark, Title, TitleKey, Watched, IMPORTED_ADDON};
+use heronite_watch_core::title::{Art, ProviderId, RailMark, Title, TitleKey, Watched, IMPORTED_ADDON};
 use heronite_watch_core::types::{MovieItem, MovieProgress};
 use heronite_watch_state::catalog_cache::CatalogIds;
 use heronite_watch_state::collection::{self, Fetched};
+use heronite_watch_state::details as details_cache;
 use heronite_watch_state::placeholders::Placeholder;
 use heronite_watch_state::store::StoreCredentials;
 
@@ -67,6 +69,22 @@ impl Titles {
     /// only a collection rail brought. Two observations of one title merge into
     /// one entry.
     pub fn from_parts(parts: Parts<'_>) -> Self {
+        Self::from_parts_resolved(parts, None)
+    }
+
+    /// [`from_parts`](Self::from_parts), with the media provider that would
+    /// resolve a stream for a kept title whose snapshot names none.
+    ///
+    /// The shelf stores the provider as *provenance*, and a list entry a tracker
+    /// brought arrives bare (`import::list_item`); without this stamp such a
+    /// title projects as an `imported` placeholder — grey and unplayable —
+    /// although the stream provider has it. It is the same stamp a catalogue
+    /// puts on every item it lists (`metadata::related_title`).
+    ///
+    /// Only the **shelf** is stamped. A placeholder stays bare on purpose: it is
+    /// the import saying no source here has the title, which a list entry never
+    /// claimed.
+    pub fn from_parts_resolved(parts: Parts<'_>, resolver: Option<&ProviderId>) -> Self {
         let mut titles = Self::default();
         for rail in parts.rails {
             for title in rail.items {
@@ -74,7 +92,7 @@ impl Titles {
             }
         }
         for item in parts.shelf {
-            titles.insert(Title::of_shelf(item));
+            titles.insert(shelf_title(item, resolver));
         }
         for placeholder in parts.placeholders {
             titles.insert(Title::of_item(&placeholder_item(placeholder)));
@@ -98,6 +116,54 @@ impl Titles {
             titles.insert(title_of_game(game));
         }
         Ok(titles)
+    }
+
+    /// Fills each title's pictures from the metadata sources' cached answer.
+    ///
+    /// A catalogue can list a title with no poster — TMDB has none yet for an
+    /// unreleased show — and the writer then falls back to the addon host's
+    /// id-derived URL, which does not exist for the ids that host does not know
+    /// (a 307 to `live.metahub.space`, then a 404). The metadata sources usually
+    /// know the picture, and a week of their answer is already on disk for every
+    /// page that opened, so the card takes it: a poster the catalogue gave always
+    /// wins, and only what is missing is filled (`Title::fill_art`).
+    ///
+    /// Cheap and local: one small file per title that was ever opened, none for
+    /// the rest. The logo is not taken — a logo is the catalogue's decoration,
+    /// and a metadata answer's own logo is an id-derived URL for the same host
+    /// that has nothing for these titles.
+    pub fn fold_cached_art(&mut self, app: &AppPaths) {
+        let root = app.cache.join(details_cache::ROOT);
+        let sources = crate::metadata::sources_key(app);
+        let mut filled = 0;
+        for title in &mut self.items {
+            // A placeholder names no provider, so there is no page that asked.
+            let Some(provider) = title.providers.first() else { continue };
+            let reference = TitleRef::new(provider.as_str(), title.key.id.as_str(), title.key.kind.as_str());
+            let Some(cached) = details_cache::read(&root, &reference, &sources) else { continue };
+            // The writer's id-derived poster is a guess, not a picture a source
+            // gave: a cached answer replaces it. (A backdrop equal to it is the
+            // same guess, read back through `art_background`'s fallback.)
+            let guess = collection::imdb_poster(title.key.id.as_str());
+            if title.art.poster == guess {
+                title.art.poster = None;
+            }
+            if title.art.background == guess {
+                title.art.background = None;
+            }
+            // A poster echoed from the addon host is the same guess (and 404s for
+            // the ids it does not know): the card keeps asking its backdrop first.
+            let poster = cached.details.poster.filter(|url| !collection::is_addon_picture(url));
+            if title.fill_art(Art { poster, background: cached.details.background, logo: None }) {
+                filled += 1;
+            }
+        }
+        if filled > 0 {
+            log::debug!(
+                "watch art: {filled} of {} titles took their pictures from the metadata cache ({sources})",
+                self.items.len()
+            );
+        }
     }
 
     /// The titles, in the order they arrived.
@@ -259,6 +325,24 @@ fn fold_watch(title: &mut Title, local: &MovieProgress) {
     });
 }
 
+/// A kept title as the library holds it.
+///
+/// A tracker's list entry names no provider (`import::list_item`): the shelf
+/// stores the provider as provenance, not as a player. A title with an IMDb id
+/// is playable by the build's stream provider all the same — the stamp a
+/// catalogue puts on everything it lists — so keeping a title from a tracker's
+/// watchlist makes it a title to play instead of a greyed placeholder. An id in
+/// another provider's space needs that provider's own API, so it stays bare.
+fn shelf_title(item: &ShelfTitle, resolver: Option<&ProviderId>) -> Title {
+    let mut title = Title::of_shelf(item);
+    if title.providers.is_empty() && title.key.id.is_imdb() {
+        if let Some(resolver) = resolver {
+            title.providers.insert(resolver.clone());
+        }
+    }
+    title
+}
+
 /// The item a placeholder is: a title a provider knows and no source here plays.
 fn placeholder_item(placeholder: &Placeholder) -> MovieItem {
     MovieItem {
@@ -354,6 +438,34 @@ pub fn library(app: &AppPaths, include_hidden: bool) -> Result<Library> {
     Library::load_with(&DataPaths::at(root), include_hidden)
 }
 
+/// Writes the metadata source's pictures for one title into the projection now.
+///
+/// A page has just described `title` and cached the answer; this puts its
+/// poster and backdrop where the card reads them, so the card draws a real
+/// picture on the next load instead of the addon host's id-derived guess (a 404
+/// for a title that host does not know). `false` when nothing was cached for the
+/// title, the answer has no art, or the projection already had it; `true` when
+/// the projection was written.
+///
+/// Called from a background task: it reads and may rewrite the projection.
+pub fn adopt_cached_art(app: &AppPaths, title: &TitleRef) -> Result<bool> {
+    let Some(provider) = ProviderId::new(&title.provider) else { return Ok(false) };
+    let root = app.cache.join(details_cache::ROOT);
+    let sources = crate::metadata::sources_key(app);
+    let Some(cached) = details_cache::read(&root, title, &sources) else { return Ok(false) };
+    let art = Art { poster: cached.details.poster, background: cached.details.background, logo: None };
+    if art.poster.is_none() && art.background.is_none() {
+        return Ok(false);
+    }
+    let key = TitleKey::of_source(&title.kind, &title.id, &provider);
+    let root = app.cache.join(collection::ROOT);
+    let written = collection::adopt_art(&root, &key, art)?;
+    if written {
+        log::info!("watch art: {} ({}: {}) took its pictures from the metadata source", title.id, title.kind, title.provider);
+    }
+    Ok(written)
+}
+
 /// Every provider's rails, in registry order. A provider that fails aborts the
 /// refresh, so the last good library stays on screen.
 ///
@@ -386,7 +498,17 @@ fn items(http: &dyn Transport, app: &AppPaths, collections: &[(String, Collectio
     // The collection rails the person turned on: their mark, and the titles they
     // brought that nothing else did. What they did not bring leaves with them.
     let (collections, answered) = collection_rails(http, app, collections);
-    let mut titles = Titles::from_parts(Parts { rails, collections, shelf: &kept, placeholders: &imported.items });
+    // The media provider that would resolve a stream for a kept title whose
+    // snapshot names none (a tracker's watchlist entry arrives bare). The same
+    // provider a catalogue stamps on everything it lists.
+    let resolver = registry::providers().first().map(|provider| ProviderId::declared(provider.id()));
+    let mut titles = Titles::from_parts_resolved(
+        Parts { rails, collections, shelf: &kept, placeholders: &imported.items },
+        resolver.as_ref(),
+    );
+    // Art the catalogue could not give: a source's cached answer usually knows
+    // the picture (TMDB has no poster yet for an unreleased show, Simkl does).
+    titles.fold_cached_art(app);
     titles.fold_local_progress(&crate::progress::LocalProgress::read(app));
     Ok(Fetched { titles: titles.into_titles(), answered })
 }
@@ -479,6 +601,12 @@ mod tests {
             provider: "simkl".into(),
             first_seen: None,
         }
+    }
+
+    /// A list entry a tracker brought: no provider, which is what the import
+    /// writes (`import::list_item` keeps provenance, and there is none).
+    fn tracker_item(id: &str, kind: &str) -> ShelfTitle {
+        ShelfTitle { id: id.into(), kind: kind.into(), name: id.into(), ..ShelfTitle::default() }
     }
 
     struct NoNet;
@@ -763,6 +891,128 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_title_a_tracker_listed_is_played_by_the_builds_provider() {
+        // Simkl's watchlist arrives bare: the shelf keeps provenance, and there
+        // is none. Kept as written it projected as an `imported` placeholder —
+        // grey and unplayable — although the stream provider has the show. That
+        // is the "Stranger Things has no stream" report.
+        let shelf = vec![tracker_item("tt4574334", "series")];
+        let titles = Titles::from_parts_resolved(
+            Parts { rails: Vec::new(), collections: Vec::new(), shelf: &shelf, placeholders: &[] },
+            Some(&provider()),
+        );
+        let held = &titles.titles()[0];
+        assert!(held.available(), "a kept title is a title to play");
+        assert!(held.played_by(&provider()), "under the provider that would resolve its stream");
+
+        // A placeholder is never stamped: it is the import saying no source here
+        // has the title, which a list entry never claimed.
+        let placeholders = vec![placeholder("tt9")];
+        let titles = Titles::from_parts_resolved(
+            Parts { rails: Vec::new(), collections: Vec::new(), shelf: &[], placeholders: &placeholders },
+            Some(&provider()),
+        );
+        assert!(!titles.titles()[0].available(), "a placeholder still names no player");
+
+        // An id in another provider's space needs that provider's own API: this
+        // build's stream provider cannot ask for it.
+        let shelf = vec![tracker_item("kitsu:42", "series")];
+        let titles = Titles::from_parts_resolved(
+            Parts { rails: Vec::new(), collections: Vec::new(), shelf: &shelf, placeholders: &[] },
+            Some(&provider()),
+        );
+        assert!(!titles.titles()[0].available(), "a foreign id stays bare");
+    }
+
+    #[test]
+    fn a_kept_titles_projection_names_the_provider_that_plays_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = vec![tracker_item("tt4574334", "series")];
+        let titles = Titles::from_parts_resolved(
+            Parts { rails: Vec::new(), collections: Vec::new(), shelf: &shelf, placeholders: &[] },
+            Some(&provider()),
+        );
+        heronite_watch_state::collection::write_root(dir.path(), titles.titles()).unwrap();
+
+        let library = Library::load_with(&DataPaths::at(dir.path().to_path_buf()), true).unwrap();
+        let game = &library.games[0];
+        assert_eq!(game.runner, "stremio", "the record names the provider that can play it");
+        assert!(game.installed, "not a placeholder: the tiles do not grey it");
+        let extra = game.game.extra.as_ref().expect("the record carries its Watch fields");
+        assert_eq!(extra.get("imported").and_then(serde_json::Value::as_bool), Some(false));
+    }
+
+    #[test]
+    fn a_card_takes_the_metadata_sources_picture_when_the_catalogue_has_none() {
+        // An unreleased show: the catalogue lists it with no poster, so the
+        // writer would guess the addon host's id-derived URL (a 404). The
+        // metadata source knows the picture — the page cached it — and the card
+        // takes it. A poster the catalogue gave always wins.
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppPaths { config: dir.path().join("config"), cache: dir.path().join("cache") };
+        let mut settings = crate::settings::read(&app);
+        settings.metadata_sources = vec!["cinemeta".to_owned()];
+        crate::settings::write(&app, &settings).unwrap();
+
+        let bare = title("tt33270279", true);
+        let mut owned = title("tt1", true);
+        owned.art.poster = Some("https://img/own-poster.jpg".into());
+        let bare_key = bare.key.clone();
+        let owned_key = owned.key.clone();
+        let mut titles =
+            Titles::from_parts(Parts { rails: vec![rail("new", vec![bare, owned])], collections: Vec::new(), shelf: &[], placeholders: &[] });
+
+        // What a page caches for each of the two, in the sources' key.
+        let cache_root = app.cache.join(details_cache::ROOT);
+        let sources = crate::metadata::sources_key(&app);
+        let poster = "https://wsrv.nl/?url=https://simkl.in/posters/19/1936_m.webp&q=90";
+        for key in [&bare_key, &owned_key] {
+            let reference = TitleRef::new("stremio", key.id.as_str(), key.kind.as_str());
+            let details = heronite_watch_core::metadata::TitleDetails { poster: Some(poster.into()), ..Default::default() };
+            details_cache::write(&cache_root, &reference, &sources, &details, chrono::Utc::now()).unwrap();
+        }
+
+        titles.fold_cached_art(&app);
+        assert_eq!(titles.get(&bare_key).and_then(|title| title.art.poster.as_deref()), Some(poster), "the empty card takes it");
+        assert_eq!(
+            titles.get(&owned_key).and_then(|title| title.art.poster.as_deref()),
+            Some("https://img/own-poster.jpg"),
+            "a poster the catalogue gave is kept"
+        );
+    }
+
+    #[test]
+    fn a_poster_the_answer_echoed_from_the_addon_host_is_not_taken() {
+        // Cinemeta's answer names `live.metahub.space/poster/small/{id}/img`,
+        // which is the writer's own guess: folding it would put a 404 in front of
+        // the card's real backdrop.
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppPaths { config: dir.path().join("config"), cache: dir.path().join("cache") };
+        let mut settings = crate::settings::read(&app);
+        settings.metadata_sources = vec!["cinemeta".to_owned()];
+        crate::settings::write(&app, &settings).unwrap();
+
+        let listed = title("tt42027157", true);
+        let key = listed.key.clone();
+        let mut titles =
+            Titles::from_parts(Parts { rails: vec![rail("new", vec![listed])], collections: Vec::new(), shelf: &[], placeholders: &[] });
+        let reference = TitleRef::new("stremio", key.id.as_str(), key.kind.as_str());
+        let details = heronite_watch_core::metadata::TitleDetails {
+            poster: Some("https://live.metahub.space/poster/small/tt42027157/img".into()),
+            ..Default::default()
+        };
+        details_cache::write(&app.cache.join(details_cache::ROOT), &reference, &crate::metadata::sources_key(&app), &details, chrono::Utc::now())
+            .unwrap();
+
+        titles.fold_cached_art(&app);
+        assert_eq!(
+            titles.get(&key).and_then(|title| title.art.poster.as_deref()),
+            None,
+            "the addon host's guess is not the source's picture"
+        );
+    }
+
+    #[test]
     fn a_page_reload_does_not_refetch_the_rails_but_a_new_rail_does() {
         let rails = vec!["tmdb:top-rated:movie".to_owned()];
         let record = None;
@@ -785,6 +1035,24 @@ mod tests {
         let fetched = items(&NoNet, &app, &[]).unwrap();
         assert_eq!(fetched.titles.len(), 1, "the placeholder is the library");
         assert!(!fetched.titles[0].available(), "and no provider plays it");
+    }
+
+    #[test]
+    fn the_production_path_plays_a_watchlist_entry_a_tracker_brought() {
+        // What Simkl's pull writes for a watchlisted show it could not place in
+        // the library: a bare snapshot, no provider. The production path must
+        // stamp the stream provider that resolves its IMDb id — this is the
+        // "Stranger Things has no stream" report.
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppPaths { config: dir.path().join("config"), cache: dir.path().join("cache") };
+        let mut personal = heronite_watch_core::personal::PersonalLibrary::default();
+        personal.add_watchlist(&tracker_item("tt4574334", "series"));
+        heronite_watch_state::personal::write(&app, &personal).unwrap();
+
+        let fetched = items(&NoNet, &app, &[]).unwrap();
+        let held = fetched.titles.iter().find(|title| title.key.id.as_str() == "tt4574334").expect("the kept show is a title");
+        assert!(held.available(), "kept, so its stream can be asked for");
+        assert_eq!(held.key.id.space, heronite_watch_core::title::IdSpace::Imdb, "and by its IMDb id");
     }
 
     #[test]

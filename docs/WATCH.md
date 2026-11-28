@@ -4,6 +4,164 @@ Status: specification for Phases 0–5. `docs/FORK.md` owns the fork's
 change-control rules; this document owns the Watch feature's definitions and
 the rules that apply while building it.
 
+> **Revision 2026-11-28 — the library's order is the backend's, and it is
+> append-only.**
+> The grid's default order (**Popular**) *is* the projection's order: the front
+> end sorts only the explicit A–Z / Newest / Recently watched
+> (`fork::watch::filters::retain_and_sort`). The defect was on the backend side of
+> that rule — the projection's order was "whatever the last fetch happened to
+> append". `collection::refresh` let a stored title keep its place only when a
+> catalogue **page** or an **unreachable** collection rail marked it, so every
+> title a live rail brought (the home shelves, Simkl's airing, the account's
+> Continue watching) — or an *answered* collection rail — was dropped from the
+> kept set and re-appended at the end of the library, in the feed's own order,
+> which changes between two fetches. Measured on one real library: **100 of 468
+> titles (65 of 305 series)** moved on every refresh, and a refresh runs at least
+> every two minutes while the app loads the library.
+>
+> Now a title **the answer still carries keeps its place** (`kept` is given the
+> answer's keys); only a title new to the answer appends, and a title the answer
+> no longer carries leaves. The refresh says the three counts at `debug`
+> (`kept in place`, `appended`, `left`), so a report of "the grid is shuffling
+> itself" has a number to look at.
+>
+> **Revision 2026-11-28 — a cover is a picture a source gave, not a URL guessed
+> from the id.**
+> `art: c:stremio_stremio:tt33270279:540x810 could not be loaded: … images.metahub.space/poster/medium/tt33270279/img: recently failed` was not a
+> malformed fetch: the shape (`images.metahub.space/poster/{size}/{imdb}/img`) is
+> Stremio's own, and the host answers 307 to `live.metahub.space`, which returns
+> **404** for an id Cinemeta lists but has no picture for — an unreleased show.
+> The writer had fallen back to that id-derived URL because the catalogue preview
+> had no poster (TMDB has none yet), while the metadata source's answer — Simkl's
+> poster, or TMDB's backdrop — did. Three changes:
+>
+> - **A real backdrop is a cover.** `poster_of` now asks the poster, then the
+>   backdrop, and only then the addon host's id guess — a 16:9 picture cropped
+>   into a card beats a grey square. `art_background` keeps its own fallback.
+> - **The metadata answer's pictures reach the card.** The library's build folds
+>   the week-long details cache into each title (`Titles::fold_cached_art`: poster
+>   and backdrop; a poster the catalogue gave always wins), and a page that has
+>   just cached an answer writes it into the projection itself
+>   (`library::adopt_cached_art` → `collection::adopt_art`, one read-modify-write
+>   under the projection's lock, once per title) and asks the app to reload, so
+>   the card stops drawing the guess without waiting for the rails' next refresh.
+>   A field that equals the id-derived guess is treated as missing, which is what
+>   lets a real picture replace it.
+> - **A missing picture is not a failure.** The image loader now tells them apart
+>   (`ImageError::AllFailed { missing }`): a 404, a page where an image should be
+>   or bytes no decoder accepts is logged at `info` ("has no picture at its
+>   source"), while offline, a timeout or a 5xx stays a `warn`. "recently failed"
+>   in a message is the thumbnail cache's negative mark, not a stale URL.
+>
+> **Revision 2026-11-28 — a title kept from a tracker's list is a title to play,
+> and every stream search says what it found.**
+> A watchlist Simkl brought arrives as a bare snapshot (the shelf keeps the
+> provider as provenance, and a list entry has none). The projection read "no
+> provider" as "no source here has it", so the title was written as an
+> `imported` placeholder — greyed, and refusing to play with "Not currently
+> present in any available stream source" — although the stream addons have it.
+> That is how **Stranger Things** (tt4574334) showed no stream while an older
+> series was certainly there. The production projection now stamps the build's
+> stream provider on every kept title whose id is an IMDb id, the same stamp a
+> catalogue puts on everything it lists (`metadata::related_title`); a
+> placeholder stays bare, because it *is* the import saying the library lacks the
+> title. An id in another provider's space (`kitsu:42`) is left alone: only that
+> provider's API can ask for it.
+>
+> The search is also visible in the log now. `watch::playback::streams` logs one
+> line per ask — **info** with the count when addons answer, **warning** when
+> none offered a stream, and **warning** when the provider refused or could not
+> be asked — and the Stremio provider adds `debug` detail per addon (asked, does
+> not serve the kind, does not serve the id, no transport, how many streams) plus
+> a summary of offered versus playable after the picker's filter. A placeholder's
+> page no longer asks its `imported` runner at all (it said "turned off in
+> Settings → Watch → Sources", which was not what was wrong with it); its
+> streams tab says "No streams found for this title."
+>
+> Two logging defects were why none of that could be seen. The found line was
+> written only for films. And `log_enabled` counted a target as ours when it
+> began with `heronite`, while this binary's own records are `hearthdeck_hero::…`
+> (the fork's name): every `info!` and `debug!` the app crate writes — the stream
+> search's, a detail fetch's, an image load's — was filtered as third-party
+> chatter, leaving only the hand-named `target: "heronite_app"` records and the
+> warnings. The binary's crate name is now ours too (`APP_CRATE`, from
+> `module_path!`), so its records reach `hearthdeck-<date>.log` at the chosen
+> level.
+>
+> **Revision 2026-11-28 — a catalog page no longer moves the grid, and a Watch
+> filter is kept by name.**
+> Three causes behind the grid jumping while a catalog pages in, all in the
+> console's own code. The "Loading more…" caption took a row of room from the
+> scroller and gave it back **twice per page**, so the scroll area resized under
+> the person; it now floats over the grid and takes no room. The focus was kept
+> by index, so any rebuild could re-point it; it is kept by **title key** — a
+> title that survives the rebuild keeps its highlight (a fresh filter still
+> starts at the top). And the Watch grid's genre and provider were indices into
+> a list that grows as pages land, so a page could silently change the chosen
+> genre and the grid's contents with it; both are kept and applied **by value**
+> now. The chips also name the order they apply again — the Watch row still had
+> the older, shifted labels (Popular missing, "Year"/"Recently watched" against
+> A–Z/Newest) — and cycle the Watch filters instead of the games' hidden ones, so
+> a press on Genre or Provider does what its label says.
+>
+> **Revision 2026-11-28 — the film page's stills: a row in the details, a card
+> of their own when there are many.**
+> Metadata now carries a gallery: `TitleDetails::images`, filled from TMDB's
+> backdrop set (`w780`, English and untagged, twelve at most) and merged as one
+> source's set. The film page draws one to three stills under the overview in
+> **Details**; with four or more an **Images** card joins the tab bar
+> (Details · Streams · Images · Community · Similar), a grid of two columns
+> (one on a narrow panel) that scrolls with the right stick and ↑ ↓ as the
+> details do, while LB / RB skips it entirely on a title with three or fewer.
+> The details cache shape is **5**, so an answer from before the gallery asks
+> again instead of staying pictureless for a week. Cinemeta and Simkl carry one backdrop, not a set, so they add none.
+>
+> **Revision 2026-11-28 — an empty picture is no picture, and a name that is
+> only the id is no name.**
+> Two records from Stremio's datastore produced cards that read
+> `stremio:tt35538033` with the details and the backdrop but no cover. The
+> datastore item carried `poster: ""` — not `null` — so `Title::merge` kept it
+> as art and the addon-host fallback in `record_of` never ran; the same record
+> spelled the id as its name, so the first non-empty name won and the
+> catalogue's and Simkl's real names never filled it. `Art::fill_from` now
+> treats the empty string as missing (a later source's poster and backdrop fill
+> it), `Title::merge` treats a name equal to the id as missing, `record_of`
+> filters empty art before the metahub fallback, and Stremio's progress write
+> names its record from the library's title (`WatchProvider::write_progress`
+> takes it), repairing an existing record whose name is its id. Existing
+> projections heal on the next refresh; no re-import or re-play is needed.
+>
+> **Revision 2026-11-28 — Simkl's access token is refreshed before it expires,
+> on every path.**
+> Simkl's access tokens live seven days. Only the **tracker** asked for a fresh
+> pair; the **import** (`SimklPull`) sent the stored token as it was, so a week
+> after signing in every scheduled pull failed with `HTTP 401`
+> (`simkl: the pull failed: Simkl activities: … HTTP 401`). The rule now lives
+> once, in `heronite_watch_simkl::auth::session_tokens`: a token within 24 hours
+> of its `expiresAt` is traded for a new pair through `/oauth2/token`, and the
+> pair is written back beside the client id, so the pull, the tracker and the
+> next start all take it. `WatchSync` also gained `reauthenticate` (`false` by
+> default): the import replaces the session once when a call is refused with a
+> 401 and asks again, because a token can be revoked before its stamp says it
+> ran out. A refresh Simkl refuses surfaces as "sign in again", never as a bare
+> 401. The app's `simkl_sign_in::tokens_fresh` delegates to the same function,
+> so the two paths cannot drift apart again.
+>
+> **Revision 2026-11-28 — a theme brings one tab of everything, not a Library
+> grid beside it.**
+> Every preset that ships with the console carries two tabs at `all`: `Home`
+> (or `Games`) and `Library`, a grid of the whole library. Presented in Watch,
+> both survived: the theme's home drew the space's rails and the Library tab
+> drew the same titles as a grid, beside the `Movies` and `Series` tabs
+> `present` adds — a page nobody pages. Taking a theme in Watch now keeps only
+> the **first** tab of everything (the theme's home) and lets the catalogues
+> fill the rest. It lives in `space_theme::present`, so a theme is still taken
+> whole when it is chosen, and `validate` is unchanged — it only removes what
+> the space cannot draw, so a second "everything" tab a person adds by hand
+> survives the next load; only the one a preset brings is dropped as the theme
+> is taken. No upstream file is touched: `present` is fork-owned, and a preset
+> itself keeps its two tabs for the Games space.
+>
 > **Revision 2026-11-21 — the rails' grid is measured from the panel, and
 > centred in it.**
 > A rail measured its columns from the window and then subtracted the page's
@@ -170,8 +328,7 @@ the rules that apply while building it.
 > decoration) and its facts line loses the provider. Series are judged per
 > episode, so only films are marked from a probe. **No extra request is made**:
 > the grid catches up on its next load, and the open page updates at once from
-> the answer it just received.
->
+> the answer it just received.>
 > **Revision 2026-11-20 — what a Watch card says, and what "New" means.** The
 > chip under a cover was the games' playtime: it read "Not Played" under a film
 > whose provider counted no minute (`timeWatched` stays 0 until Stremio counts
@@ -259,8 +416,8 @@ the rules that apply while building it.
 > art at all fades instead of greying a picture it has not got. Only movies whose
 > page was opened or played are probed (`streams::note`), and a series' answer is
 > one episode's, so most cards stay `Unknown`: the probe is recorded where it
-> runs, and the logs say so (`info` per title, `warn` when `streams.json` cannot
-> be read).
+> runs, and every search says what it found since the 2026-11-28 revision below
+> (`info` with the count, `warn` when no addon offered a stream).
 >
 > The coverless cards were records named without art: Stremio's list entries and
 > Simkl's watchlist placeholders arrive bare. `record_of` now falls back to the
@@ -519,8 +676,9 @@ the rules that apply while building it.
 >   read as **Watch**.
 >
 > Consequences, all intended: a preset's layouts reach Watch (Living room's
-> **Series X** home is a Series X screen there; Classic's Library grid tab
-> survives next to the theme's home tab), a fresh Watch starts from **Classic**
+> **Series X** home is a Series X screen there), a theme taken in Watch keeps
+> **one** tab of everything — its home — so Classic's Library grid does not
+> follow it (Revision 2026-11-28), a fresh Watch starts from **Classic**
 > with `basedOn: "classic"` (so the Theme row names it instead of reading
 > "Customised"), and Customize → **Tabs**, **Shelves** and **Hero** are editable
 > in Watch while **Menu** and **Game page** stay locked (their entries and

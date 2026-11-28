@@ -160,6 +160,11 @@ pub struct TitleDetails {
     pub background: Option<String>,
     #[serde(default)]
     pub logo: Option<String>,
+    /// The stills a source knows (TMDB's backdrops), widest first: the film page
+    /// draws one to three in its details, and a card of its own when there are
+    /// more. The first source that has any fills the set, whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
     /// Display-only facts a source knows and the page shows as they come: a
     /// tagline, a budget, a network, where it can be watched. A source that knows
     /// more adds more rows without the page changing.
@@ -311,6 +316,11 @@ impl TitleDetails {
         // The same for trailers, and what the page's Trailer tab hangs on.
         if self.trailers.is_empty() {
             self.trailers = other.trailers;
+        }
+        // A gallery is one source's set, not two half-sets stitched together:
+        // the first source that has any is what the page shows.
+        if self.images.is_empty() {
+            self.images = other.images;
         }
         // The rails are a list, not a single answer: the first source to fill
         // each is what the page shows, and a second one adds the titles it knows

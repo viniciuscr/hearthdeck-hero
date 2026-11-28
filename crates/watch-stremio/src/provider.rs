@@ -84,16 +84,19 @@ impl WatchProvider for Stremio {
 
         let mut choices = Vec::new();
         let mut sources = 0;
+        let mut offered = 0;
         for addon in addons {
             let Some(manifest) = &addon.manifest else {
                 log::warn!("watch addon: no manifest, skipped");
                 continue;
             };
             if !addon.serves("stream") || !manifest.types.iter().any(|t| t == kind) {
+                log::debug!("watch addon {}: does not serve {kind}", manifest.name);
                 continue;
             }
             // A protected or half-configured addon has no transport to ask.
             if addon.transport_url.is_empty() {
+                log::debug!("watch addon {}: no transport to ask", manifest.name);
                 continue;
             }
             sources += 1;
@@ -108,6 +111,8 @@ impl WatchProvider for Stremio {
             };
             match client.stream(kind, id) {
                 Ok(StreamAnswer::Streams(mut streams)) => {
+                    log::debug!("watch addon {}: {} stream(s) for {kind} {id}", manifest.name, streams.len());
+                    offered += streams.len();
                     for stream in &mut streams {
                         stream.addon.clone_from(&manifest.name);
                     }
@@ -116,7 +121,7 @@ impl WatchProvider for Stremio {
                 Ok(StreamAnswer::NotServed) => {
                     log::debug!("watch addon {} ({}): does not serve {kind} {id}", manifest.name, client.host());
                 }
-                Err(error) => log::warn!("watch addon {}: {error:#}", manifest.name),
+                Err(error) => log::warn!("watch addon {}: {kind} {id}: {error:#}", manifest.name),
             }
         }
 
@@ -124,6 +129,12 @@ impl WatchProvider for Stremio {
             bail!("The linked Stremio account has no addon that provides streams. Install Torrentio in Stremio.");
         }
         choices.retain(StreamChoice::is_playable);
+        // Why a search came back empty is the one thing a report about "no
+        // stream" needs: what was asked, what answered, what the picker refused.
+        log::debug!(
+            "watch streams: {kind} {id}: {sources} addon(s) asked, {offered} stream(s) offered, {} playable",
+            choices.len()
+        );
         choices.sort_by(|a, b| {
             b.seeders
                 .unwrap_or(0)
@@ -180,12 +191,12 @@ impl WatchProvider for Stremio {
         }))
     }
 
-    fn write_progress(&self, ctx: &Ctx<'_>, progress: &MovieProgress) -> Result<()> {
+    fn write_progress(&self, ctx: &Ctx<'_>, progress: &MovieProgress, title: &str) -> Result<()> {
         let Some(key) = key(ctx)? else {
             return Ok(());
         };
         let endpoints = Endpoints::default();
         let client = DatastoreClient::new(ctx.http, &endpoints, key);
-        datastore::write_progress(&client, progress).map(|_| ())
+        datastore::write_progress(&client, progress, title).map(|_| ())
     }
 }

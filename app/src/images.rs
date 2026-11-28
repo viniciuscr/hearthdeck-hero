@@ -174,7 +174,17 @@ impl ImageStore {
                 // the only one a shipped run writes: the loader's own lines are
                 // debug, and the default level is info (app/src/main.rs). Once per
                 // id per session — the `failed` set stops the retries.
-                log::warn!("art: {id} could not be loaded: {err}");
+                //
+                // A picture that is **not there** (a 404, a page where an image
+                // should be) is information: a source without art answers that,
+                // and so does the addon host's id-derived poster for a title it
+                // does not know (an unreleased show). A load that failed —
+                // offline, a timeout, a 5xx — keeps its warning.
+                if err.all_missing() {
+                    log::info!("art: {id} has no picture at its source: {err}");
+                } else {
+                    log::warn!("art: {id} could not be loaded: {err}");
+                }
                 self.failed.insert(id);
             }
         }

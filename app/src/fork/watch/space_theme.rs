@@ -14,7 +14,10 @@
 //!   the space's first run). It validates, then adds the tabs and rails the
 //!   space needs to be usable (Movies, Series, Shelf, Continue watching),
 //!   fitted to `MAX_TABS`. It never renames or reorders what the theme already
-//!   brought.
+//!   brought, and it keeps **one** tab of everything: the presets carry two
+//!   (`Home` and `Library`), and in a space of films the second is the games'
+//!   library grid under another name, where `Movies` and `Series` are what a
+//!   person pages.
 
 use heronite_data::console_theme::{ConsoleTheme, Layout, MenuItemSpec, TabSpec, MAX_TABS};
 use heronite_i18n::tr;
@@ -83,6 +86,13 @@ pub fn present(theme: ConsoleTheme, space: Space) -> ConsoleTheme {
     if space != Space::Watch {
         return theme;
     }
+    // The presets carry two tabs of everything — `Home` and `Library`, the
+    // latter a grid of the whole library. In a space of films that second page
+    // is the catalogues' job (`Movies`, `Series`), so the theme keeps only its
+    // first: the home, whose rails this space draws. This runs when a theme is
+    // *taken*, not in `validate`: a second tab of everything a person adds by
+    // hand survives the next load.
+    theme.tabs = one_tab_of_everything(theme.tabs);
     // The catalogues are how a person finds something to watch; a theme that
     // brings neither gets them, if the tabs it brought leave room.
     for (source, name, layout) in [("type:movie", tr!("Movies"), Layout::Grid), ("type:series", tr!("Series"), Layout::Grid)] {
@@ -104,6 +114,23 @@ pub fn present(theme: ConsoleTheme, space: Space) -> ConsoleTheme {
 /// The tab the space starts from when a theme has none it can draw.
 fn watch_home() -> TabSpec {
     TabSpec::new(tr!("Watch"), Layout::Shelves, "all")
+}
+
+/// `tabs` keeping only the first of the theme's `all` tabs. In Watch the first
+/// is the theme's home — the page whose rails the space draws — and the second
+/// is the games' Library grid under another name.
+fn one_tab_of_everything(tabs: Vec<TabSpec>) -> Vec<TabSpec> {
+    let mut kept = false;
+    tabs.into_iter()
+        .filter(|tab| {
+            if tab.source != "all" {
+                return true;
+            }
+            let first = !kept;
+            kept = true;
+            first
+        })
+        .collect()
 }
 
 /// A tab as the Watch space can show it (`None`: it cannot).
@@ -129,7 +156,7 @@ mod tests {
     #[test]
     fn a_preset_gets_one_tab_per_watch_source() {
         let theme = present(presets::cinema(), Space::Watch);
-        assert_eq!(theme.tabs.iter().filter(|tab| tab.source == "all").count(), 2, "the preset's own two tabs survive");
+        assert_eq!(theme.tabs.iter().filter(|tab| tab.source == "all").count(), 1, "the preset's home, not its Library grid");
         assert_eq!(theme.tabs.iter().filter(|tab| tab.source == "type:movie").count(), 1);
         assert_eq!(theme.tabs.iter().filter(|tab| tab.source == "type:series").count(), 1);
         assert_eq!(theme.tabs.iter().filter(|tab| tab.source == "shelf").count(), 1);
@@ -143,7 +170,38 @@ mod tests {
         assert_eq!(theme.tabs[0].layout, Layout::Xbox, "the Series X home is the theme's");
         let cinema = present(presets::cinema(), Space::Watch);
         assert_eq!(cinema.tabs[0].layout, Layout::Cinema);
-        assert!(cinema.tabs.iter().any(|tab| tab.layout == Layout::Grid), "the preset's Library grid survives");
+        // The catalogues the space adds are grids; the preset's Library grid — a
+        // second tab of everything — does not follow the theme there.
+        assert!(cinema.tabs.iter().any(|tab| tab.layout == Layout::Grid && tab.source == "type:movie"));
+        assert!(!cinema.tabs.iter().any(|tab| tab.layout == Layout::Grid && tab.source == "all"));
+    }
+
+    #[test]
+    fn a_theme_brings_one_tab_of_everything_and_the_catalogues() {
+        for preset in presets::all() {
+            let theme = present(preset.clone(), Space::Watch);
+            assert_eq!(
+                theme.tabs.iter().filter(|tab| tab.source == "all").count(),
+                1,
+                "{} brings more than one tab of everything: {:?}",
+                preset.id,
+                theme.tabs
+            );
+            assert!(theme.tabs.iter().any(|tab| tab.source == "type:movie"), "{} loses Movies", preset.id);
+            assert!(theme.tabs.iter().any(|tab| tab.source == "type:series"), "{} loses Series", preset.id);
+            assert!(theme.tabs.iter().any(|tab| tab.source == "shelf"), "{} loses the Shelf", preset.id);
+            assert!(theme.tabs.len() <= MAX_TABS);
+        }
+    }
+
+    /// Only taking a theme trims the second tab of everything: a load must not
+    /// undo a tab the person added by hand.
+    #[test]
+    fn a_second_tab_of_everything_survives_a_load() {
+        let mut theme = present(presets::classic(), Space::Watch);
+        theme.tabs.push(TabSpec::new("Everything", Layout::Grid, "all"));
+        let loaded = validate(theme, Space::Watch);
+        assert_eq!(loaded.tabs.iter().filter(|tab| tab.source == "all").count(), 2, "validate removes what Watch cannot draw, not an edit");
     }
 
     #[test]

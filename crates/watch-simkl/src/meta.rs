@@ -135,6 +135,8 @@ fn movie(ctx: &MetaCtx<'_>, client_id: &str, found: Found, title: &TitleRef) -> 
         poster,
         background,
         logo: None,
+        // Simkl's record carries one fanart, not a gallery.
+        images: Vec::new(),
         trailers,
         extras,
         similar,
@@ -181,6 +183,8 @@ fn series(ctx: &MetaCtx<'_>, client_id: &str, found: Found, title: &TitleRef) ->
         poster,
         background,
         logo: None,
+        // Simkl's record carries one fanart, not a gallery.
+        images: Vec::new(),
         trailers,
         extras,
         similar,

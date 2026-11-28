@@ -244,12 +244,16 @@ pub(super) struct Selection {
 }
 
 /// The cards the film page shows beside the list: what the title is, where it
-/// plays, what people recommend beside it and what Simkl calls alike.
+/// plays, its pictures, what people recommend beside it and what Simkl calls
+/// alike.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum DetailTab {
     #[default]
     Details,
     Streams,
+    /// The source's stills. A card of its own only when there are more than
+    /// [`INLINE_IMAGES`]: one to three fit in the details, under the overview.
+    Images,
     /// Titles people recommend alongside this one (Simkl's community list).
     Community,
     /// Titles the sources say are alike (Simkl's `similar`).
@@ -265,15 +269,30 @@ impl DetailTab {
 
     /// The card beside this one in the tab bar, wrapping at either end: RB walks
     /// it forwards, LB back.
-    pub(super) fn next(self, forward: bool) -> Self {
-        let at = DETAIL_TABS.iter().position(|tab| *tab == self).unwrap_or(0);
-        let next = if forward { (at + 1) % DETAIL_TABS.len() } else { (at + DETAIL_TABS.len() - 1) % DETAIL_TABS.len() };
-        DETAIL_TABS[next]
+    pub(super) fn next(self, forward: bool, images: usize) -> Self {
+        let tabs = Self::tabs(images);
+        let at = tabs.iter().position(|tab| *tab == self).unwrap_or(0);
+        let next = if forward { (at + 1) % tabs.len() } else { (at + tabs.len() - 1) % tabs.len() };
+        tabs[next]
+    }
+
+    /// The cards a title with `images` stills draws: the gallery is a page of
+    /// its own only when there are more than [`INLINE_IMAGES`], because one to
+    /// three fit in the details under the overview.
+    pub(super) fn tabs(images: usize) -> Vec<Self> {
+        DETAIL_TABS.iter().copied().filter(|tab| *tab != Self::Images || images > INLINE_IMAGES).collect()
     }
 }
 
+/// How many stills the details card holds before the gallery is a card of its
+/// own.
+pub(super) const INLINE_IMAGES: usize = 3;
+
 /// The page's cards, in the order the tab bar draws them and LB / RB walk them.
-pub(super) const DETAIL_TABS: [DetailTab; 4] = [DetailTab::Details, DetailTab::Streams, DetailTab::Community, DetailTab::Similar];
+/// `Images` is filtered by [`DetailTab::tabs`] when the title has too few
+/// pictures for a page of them.
+pub(super) const DETAIL_TABS: [DetailTab; 5] =
+    [DetailTab::Details, DetailTab::Streams, DetailTab::Images, DetailTab::Community, DetailTab::Similar];
 
 /// Which side of the film page the pad drives: the title's list (Play, season,
 /// episodes), its row of marks (watched, watch later, favourite) or the card
@@ -384,6 +403,9 @@ impl CollectionView {
         let app = self.app_paths.clone();
         let provider = game.runner.clone();
         let id = crate::fork::watch::sources::id(game).to_owned();
+        // What the loaded record already draws: the cheap reason not to read the
+        // projection again on every re-focus (`adopt_cached_art` reads it).
+        let drawn = (game.game.art_cover.clone(), game.game.art_background.clone());
         // What the log names: the title's own id (`stremio:tt0149460`), never the
         // library key, whose `stremio_stremio:` prefix reads like a provider id.
         let label = format!("{provider}:{id}");
@@ -396,7 +418,31 @@ impl CollectionView {
                     // Where the person stopped, read from the local records: offline
                     // and free, and what the picker opens on.
                     let resume = heronite_watch::progress::local(&app, &provider, &id).and_then(|progress| progress.video_id);
-                    Ok::<_, anyhow::Error>((details, resume))
+                    // A catalogue can list a title with no poster (TMDB has none yet
+                    // for an unreleased show), and the card then draws the addon
+                    // host's id-derived guess — a 404 for an id it does not know.
+                    // The answer just cached usually has the picture: put it where
+                    // the card reads it. `true` means the projection changed, so the
+                    // page asks for the library again; the write happens once per
+                    // title, because the record carries the art after that.
+                    let offered = |current: &Option<String>, from_answer: &Option<String>| {
+                        from_answer.as_deref().is_some_and(|url| !url.trim().is_empty()) && current.as_deref() != from_answer.as_deref()
+                    };
+                    let fills = details
+                        .as_ref()
+                        .is_some_and(|details| offered(&drawn.0, &details.poster) || offered(&drawn.1, &details.background));
+                    let art = if fills {
+                        match heronite_watch::library::adopt_cached_art(&app, &title) {
+                            Ok(written) => written,
+                            Err(error) => {
+                                log::warn!("watch art: {provider}:{id}: {error:#}");
+                                false
+                            }
+                        }
+                    } else {
+                        false
+                    };
+                    Ok::<_, anyhow::Error>((details, resume, art))
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -409,8 +455,10 @@ impl CollectionView {
                     }
                     return;
                 }
+                let mut art = false;
                 this.watch.info.state = match result {
-                    Ok((Some(details), resume)) => {
+                    Ok((Some(details), resume, written)) => {
+                        art = written;
                         log::info!(
                             target: "heronite_app",
                             "watch details: {label} answered — similar {}, recommended {}",
@@ -422,7 +470,7 @@ impl CollectionView {
                         this.watch.pick = Pick::default();
                         TitleState::Ready(Arc::new(details))
                     }
-                    Ok((None, _)) => {
+                    Ok((None, _, _)) => {
                         log::info!(target: "heronite_app", "watch details: the sources know nothing about {key}");
                         TitleState::Missing
                     }
@@ -441,6 +489,11 @@ impl CollectionView {
                     } else if let Some(game) = this.lib.as_ref().and_then(|lib| lib.get(&key)).cloned() {
                         this.watch_play_trailer(&game, cx);
                     }
+                }
+                // The record gained a real picture: load the library again so the
+                // card draws it. Only on a write, which happens once per title.
+                if art {
+                    this.reload(cx);
                 }
                 cx.notify();
             })
@@ -703,6 +756,23 @@ impl CollectionView {
         if current && !matches!(self.watch.state, StreamsState::Idle) {
             return;
         }
+        // A placeholder — a title an import found and no source here has — names
+        // no provider to ask. Asking its `imported` runner only said "turned off
+        // in Settings → Watch", which is not what is wrong with it: the page says
+        // there is no stream and the press says why. (A title kept from a
+        // tracker's list is not one: the projection stamps the stream provider
+        // that resolves its IMDb id, `library::from_parts_resolved`.)
+        if crate::fork::watch::sources::imported(game) {
+            if !current {
+                self.watch.streams_nav.reset();
+            }
+            self.watch.item = Some(key);
+            self.watch.video = video;
+            self.watch.selected = 0;
+            self.watch.state = StreamsState::Ready(Vec::new());
+            cx.notify();
+            return;
+        }
         if !current {
             self.watch.streams_nav.reset();
         }
@@ -720,6 +790,8 @@ impl CollectionView {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
+                    // The search itself is logged by the facade (info found, warn
+                    // not found, warn refused); this records its answer.
                     let answer = heronite_watch::playback::streams(&app, &provider, &kind, &id);
                     // What the addons answered is the only proof a title can be
                     // played: the projection keeps it so a card can dim a title
@@ -727,16 +799,16 @@ impl CollectionView {
                     // series' is one episode's and says nothing about the show.
                     if kind == "movie" {
                         if let Ok(streams) = &answer {
-                            log::info!("watch streams: {provider}:{title_id} found {}", streams.len());
                             if let Err(error) = heronite_watch::streams::note(&app, &provider, &kind, &title_id, streams.len()) {
-                                log::warn!("recording the stream probe: {error:#}");
+                                log::warn!("recording the stream probe for {provider}:{title_id}: {error:#}");
                             }
                         }
                     } else if answer.is_ok() {
-                        // A series' answer is one episode's, so it is not kept:
-                        // the card cannot dim from it, and that is worth a line
-                        // when a person asks why nothing greys.
-                        log::info!("watch streams: {provider}:{title_id} is a series; its answer is one episode's, so no probe is kept");
+                        // Kept out of the probe on purpose, which is worth a line
+                        // in a debug log when a person asks why nothing greys.
+                        log::debug!(
+                            "watch streams: {provider}:{title_id} is a series; its answer is one episode's, so no probe is kept"
+                        );
                     }
                     answer
                 })
@@ -749,7 +821,6 @@ impl CollectionView {
                 this.watch.state = match result {
                     Ok(streams) => StreamsState::Ready(streams),
                     Err(error) => {
-                        log::warn!("watch streams: {error:#}");
                         StreamsState::Error(tr!("Could not load streams: {error}", error = format!("{error:#}")).to_string())
                     }
                 };
@@ -829,10 +900,17 @@ impl CollectionView {
         self.watch.tab
     }
 
+    /// The card the page draws for a title with `images` stills: the tab it
+    /// remembers, or the details when the gallery is not a card of its own (one
+    /// to three stills fit in them, under the overview).
+    pub(super) fn watch_tab_for(&self, images: usize) -> DetailTab {
+        DetailTab::tabs(images).into_iter().find(|tab| *tab == self.watch.tab).unwrap_or(DetailTab::Details)
+    }
+
     /// LB / RB: the card beside this one, with the pad where that card expects
     /// it. RB walks the tab bar forwards, LB back, and either end wraps.
-    pub(super) fn watch_switch_tab(&mut self, forward: bool, cx: &mut Context<Self>) -> DetailTab {
-        self.watch.tab = self.watch.tab.next(forward);
+    pub(super) fn watch_switch_tab(&mut self, forward: bool, images: usize, cx: &mut Context<Self>) -> DetailTab {
+        self.watch.tab = self.watch_tab_for(images).next(forward, images);
         self.watch.pane = tab_pane(self.watch.tab);
         // A rail opens on its first card, whichever card the page came from, and
         // its titles join the library the first time it is shown.
@@ -1423,7 +1501,7 @@ fn default_selection(details: &TitleDetails, resume: Option<&str>) -> Selection 
 fn tab_pane(tab: DetailTab) -> Pane {
     match tab {
         DetailTab::Details => Pane::List,
-        DetailTab::Streams | DetailTab::Community | DetailTab::Similar => Pane::Card,
+        DetailTab::Streams | DetailTab::Images | DetailTab::Community | DetailTab::Similar => Pane::Card,
     }
 }
 
@@ -1565,24 +1643,37 @@ mod tests {
     fn the_card_takes_the_pad_for_the_streams_and_the_rails_and_the_list_for_the_details() {
         assert_eq!(tab_pane(DetailTab::Details), Pane::List);
         assert_eq!(tab_pane(DetailTab::Streams), Pane::Card);
+        assert_eq!(tab_pane(DetailTab::Images), Pane::Card);
         assert_eq!(tab_pane(DetailTab::Community), Pane::Card);
         assert_eq!(tab_pane(DetailTab::Similar), Pane::Card);
         assert_eq!(Pane::default(), Pane::List);
         assert!(DetailTab::Community.is_rail() && DetailTab::Similar.is_rail());
-        assert!(!DetailTab::Details.is_rail() && !DetailTab::Streams.is_rail());
+        assert!(!DetailTab::Details.is_rail() && !DetailTab::Streams.is_rail() && !DetailTab::Images.is_rail());
     }
 
     #[test]
-    fn the_tab_bar_walks_all_four_cards_and_wraps() {
+    fn the_tab_bar_walks_the_cards_a_title_has_and_wraps() {
+        // One to three stills fit the details: no Images card of their own.
+        assert_eq!(DetailTab::tabs(0), [DetailTab::Details, DetailTab::Streams, DetailTab::Community, DetailTab::Similar]);
+        assert_eq!(DetailTab::tabs(INLINE_IMAGES), [DetailTab::Details, DetailTab::Streams, DetailTab::Community, DetailTab::Similar]);
+        assert_eq!(
+            DetailTab::tabs(INLINE_IMAGES + 1),
+            [DetailTab::Details, DetailTab::Streams, DetailTab::Images, DetailTab::Community, DetailTab::Similar]
+        );
+        assert_eq!(DETAIL_TABS, [DetailTab::Details, DetailTab::Streams, DetailTab::Images, DetailTab::Community, DetailTab::Similar]);
+
         let mut tab = DetailTab::Details;
         let mut order = Vec::new();
-        for _ in 0..DETAIL_TABS.len() {
-            tab = tab.next(true);
+        for _ in 0..DetailTab::tabs(4).len() {
+            tab = tab.next(true, 4);
             order.push(tab);
         }
-        assert_eq!(order, [DetailTab::Streams, DetailTab::Community, DetailTab::Similar, DetailTab::Details]);
-        assert_eq!(DetailTab::Details.next(false), DetailTab::Similar, "LB walks back from the first card");
-        assert_eq!(DETAIL_TABS, [DetailTab::Details, DetailTab::Streams, DetailTab::Community, DetailTab::Similar]);
+        assert_eq!(order, [DetailTab::Streams, DetailTab::Images, DetailTab::Community, DetailTab::Similar, DetailTab::Details]);
+        assert_eq!(DetailTab::Details.next(false, 4), DetailTab::Similar, "LB walks back from the first card");
+
+        // Without a gallery of its own, the Images card is skipped entirely.
+        assert_eq!(DetailTab::Streams.next(true, INLINE_IMAGES), DetailTab::Community);
+        assert_eq!(DetailTab::Details.next(false, INLINE_IMAGES), DetailTab::Similar);
     }
 
     #[test]

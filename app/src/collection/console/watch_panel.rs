@@ -78,13 +78,9 @@ impl CollectionView {
                 );
         let kinds: Vec<(SharedString, Option<usize>)> =
             [(tr!("All"), 0usize), (tr!("Movies"), 1), (tr!("Series"), 2)].into_iter().map(|(label, _)| (label.into(), None)).collect();
-        let sorts: Vec<(SharedString, Option<usize>)> =
-            [(tr!("Popular"), 0usize), (tr!("Title"), 1), (tr!("Year"), 2), (tr!("Recently watched"), 3)]
-                .into_iter()
-                .map(|(label, _)| (label.into(), None))
-                .collect();
-        let genre = f.genre.checked_sub(1).and_then(|i| genres.get(i)).cloned().unwrap_or_else(|| tr!("Any genre").to_string());
-        let provider = f.provider.checked_sub(1).and_then(|i| providers.get(i)).cloned().unwrap_or_else(|| tr!("Any provider").to_string());
+        let sorts: Vec<(SharedString, Option<usize>)> = super::layouts::WATCH_SORT.iter().map(|label| (tr(label).into(), None)).collect();
+        let genre = f.genre.clone().unwrap_or_else(|| tr!("Any genre").to_string());
+        let provider = f.provider.clone().unwrap_or_else(|| tr!("Any provider").to_string());
         let row = |item: Item, label: String, ic: Icon, value: AnyElement| {
             let on = focus == item;
             kit::row_base(on)
@@ -197,6 +193,7 @@ impl CollectionView {
                     .into_any_element(),
             ));
             if !genres.is_empty() {
+                let at = f.genre.as_ref().and_then(|chosen| genres.iter().position(|genre| genre == chosen));
                 let on = focus == Item::Genre;
                 rows.push((
                     Some(Item::Genre),
@@ -207,8 +204,8 @@ impl CollectionView {
                         kit::choice_clickable(
                             genre,
                             on,
-                            f.genre > 0,
-                            f.genre < genres.len(),
+                            at.is_some(),
+                            at.is_none_or(|i| i + 1 < genres.len()),
                             140.,
                             to(Item::Genre, &[Pad::Left]),
                             to(Item::Genre, &[Pad::Right]),
@@ -219,6 +216,7 @@ impl CollectionView {
                 ));
             }
             if !providers.is_empty() {
+                let at = f.provider.as_ref().and_then(|chosen| providers.iter().position(|provider| provider == chosen));
                 let on = focus == Item::Provider;
                 rows.push((
                     Some(Item::Provider),
@@ -229,8 +227,8 @@ impl CollectionView {
                         kit::choice_clickable(
                             provider,
                             on,
-                            f.provider > 0,
-                            f.provider < providers.len(),
+                            at.is_some(),
+                            at.is_none_or(|i| i + 1 < providers.len()),
                             140.,
                             to(Item::Provider, &[Pad::Left]),
                             to(Item::Provider, &[Pad::Right]),

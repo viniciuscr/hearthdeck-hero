@@ -293,6 +293,10 @@ pub fn load(chain: &[ImageRef], target_w: u32, target_h: u32, variant: Variant, 
         return Err(ImageError::Decode("zero-sized target".into()));
     }
     let mut errors = Vec::new();
+    // Whether every candidate so far failed because the picture is not there
+    // (a 404, an HTML page, bytes no decoder accepts) rather than because this
+    // machine could not fetch it. The caller tells the two apart.
+    let mut missing = true;
     for cand in chain {
         // A `Find` is looked up once; the rest of the loop sees the file.
         let found;
@@ -334,6 +338,9 @@ pub fn load(chain: &[ImageRef], target_w: u32, target_h: u32, variant: Variant, 
             }
             Err(e) => {
                 log::debug!("candidate {cand:?} failed: {e}");
+                if !is_missing(&e) {
+                    missing = false;
+                }
                 // Only remember definitive failures of remote sources
                 // (404, HTML, undecodable) - not offline/timeouts.
                 if let (ImageRef::Url(_), Some(dir)) = (cand, &opts.thumbs_dir) {
@@ -345,7 +352,7 @@ pub fn load(chain: &[ImageRef], target_w: u32, target_h: u32, variant: Variant, 
             }
         }
     }
-    Err(ImageError::AllFailed(errors))
+    Err(ImageError::AllFailed { errors, missing })
 }
 
 /// A file's bytes, or its first frame's when it is a video.
@@ -396,6 +403,17 @@ pub fn backdrop_frame_rolloff(frame: &mut Decoded, rolloff: f32) {
     let (knee, cap) = backdrop_knee_cap(rolloff);
     fx::compress_highlights(px, knee, cap);
     fx::swap_rb(px);
+}
+
+/// Whether a candidate failed because the picture is **not there**: a 404, an
+/// HTML page where an image should be, bytes no decoder accepts. A timeout, a
+/// 5xx or an offline machine is a fault of the load, not a missing picture.
+fn is_missing(e: &ImageError) -> bool {
+    match e {
+        ImageError::NotAnImage(_) | ImageError::Decode(_) => true,
+        ImageError::Http(m) => m.contains("status 404"),
+        _ => false,
+    }
 }
 
 fn is_definitive(e: &ImageError) -> bool {

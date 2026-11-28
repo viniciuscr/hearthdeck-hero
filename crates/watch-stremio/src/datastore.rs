@@ -154,21 +154,37 @@ pub fn new_progress_item(id: &str, name: &str, kind: &str, poster: Option<String
 }
 
 /// Reads the current record, merges progress, and returns the full item to put.
-pub fn progress_changes(client: &DatastoreClient<'_>, progress: &MovieProgress) -> Result<Vec<LibraryItem>> {
+///
+/// `title` names the film or show as the library knows it. Stremio's item keeps
+/// a name besides the position, and a record created without one used to spell
+/// the id (`stremio:tt35538033` on a card): the name is used for a new record,
+/// and replaces a name that is empty or only the id.
+pub fn progress_changes(client: &DatastoreClient<'_>, progress: &MovieProgress, title: &str) -> Result<Vec<LibraryItem>> {
     let items = client.get_all()?;
     let now = Utc::now();
+    let title = title.trim();
     let mut item = match items.into_iter().find(|item| item.id == progress.id) {
         Some(item) => item,
-        None => new_progress_item(&progress.id, &progress.id, "movie", None, now),
+        None => new_progress_item(&progress.id, title, "movie", None, now),
     };
+    name_record(&mut item, title);
     merge_progress(&mut item, progress, now);
     Ok(vec![item])
 }
 
+/// Names a record after the title, when it has no name or only its id — what a
+/// record an earlier build created carries. A real name is never replaced.
+fn name_record(item: &mut LibraryItem, title: &str) {
+    let title = title.trim();
+    if !title.is_empty() && (item.name.trim().is_empty() || item.name.trim() == item.id) {
+        item.name = title.to_owned();
+    }
+}
+
 /// Reads, merges and writes one record. On failure the caller keeps the local
 /// progress and retries later; nothing is deleted or partially updated.
-pub fn write_progress(client: &DatastoreClient<'_>, progress: &MovieProgress) -> Result<LibraryItem> {
-    let changes = progress_changes(client, progress)?;
+pub fn write_progress(client: &DatastoreClient<'_>, progress: &MovieProgress, title: &str) -> Result<LibraryItem> {
+    let changes = progress_changes(client, progress, title)?;
     client.put(&changes)?;
     changes.into_iter().next().ok_or_else(|| anyhow!("progress produced no change"))
 }
@@ -256,6 +272,21 @@ mod tests {
         assert_eq!(original.state.flagged_watched, 1);
         assert_eq!(original.state.extra.get("futureState"), Some(&json!(7)));
         assert_eq!(original.state.video_id.as_deref(), Some("tt1"));
+    }
+
+    #[test]
+    fn an_id_named_record_takes_the_title_it_is_given() {
+        let mut record = item(r#"{"_id":"tt35538033","name":"tt35538033","type":"movie"}"#);
+        name_record(&mut record, "Resident Evil");
+        assert_eq!(record.name, "Resident Evil", "a record an earlier build named after its id is repaired");
+        name_record(&mut record, "Some Other Film");
+        assert_eq!(record.name, "Resident Evil", "a real name is never replaced");
+
+        let mut unnamed = item(r#"{"_id":"tt1","name":"  ","type":"movie"}"#);
+        name_record(&mut unnamed, " A Film ");
+        assert_eq!(unnamed.name, "A Film", "the title arrives trimmed");
+        name_record(&mut unnamed, "");
+        assert_eq!(unnamed.name, "A Film", "an unknown title leaves the name alone");
     }
 
     #[test]

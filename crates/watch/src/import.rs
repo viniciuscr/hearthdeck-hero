@@ -8,11 +8,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 
 use heronite_data::paths::AppPaths;
-use heronite_watch_core::http::UreqTransport;
+use heronite_watch_core::http::{http_status, UreqTransport};
 use heronite_watch_core::personal::ShelfTitle;
 use heronite_watch_core::personal::{ListDecision, Membership, FAVOURITES, WATCHLIST};
 use heronite_watch_core::provider::Ctx;
@@ -103,7 +103,19 @@ pub fn run(app: &AppPaths, sync: &dyn WatchSync) -> Result<Report> {
     let http = UreqTransport::with_limits(Duration::from_secs(60), 64 << 20);
     let credentials = StoreCredentials::new(app);
     let ctx = Ctx { http: &http, credentials: &credentials };
-    let mut report = run_with(app, sync, &ctx)?;
+    let mut report = match run_with(app, sync, &ctx) {
+        // A stored token can be refused before its stamp says it ran out (a
+        // session revoked elsewhere, a clock out of step). Replace it once, then
+        // ask again instead of failing with a 401 nobody can explain.
+        Err(error) if http_status(&error) == Some(401) => {
+            if !sync.reauthenticate(&ctx).with_context(|| format!("{}: replacing the refused session", sync.id()))? {
+                return Err(error);
+            }
+            log::info!("{}: the session was refused; refreshed it and asking once more", sync.id());
+            run_with(app, sync, &ctx)?
+        }
+        result => result?,
+    };
     // The list changes the reconciliation derived, delivered here rather than in
     // an outbox: a failure stays owed (the ledger still says `in`/`out`) and the
     // next tick derives it again.
@@ -1427,5 +1439,50 @@ mod tests {
         let cursor = cursor::read(&app, "fake");
         assert_eq!(cursor.snapshot, sync.snapshot, "the snapshot was saved");
         assert!(cursor.last_pull_at.is_some());
+    }
+
+    /// A puller that refuses the first look with a 401, as an expired token does.
+    struct Refused {
+        looks: std::sync::atomic::AtomicUsize,
+        refreshed: std::sync::atomic::AtomicUsize,
+    }
+
+    impl WatchSync for Refused {
+        fn id(&self) -> &'static str {
+            "simkl"
+        }
+        fn name(&self) -> &'static str {
+            "Simkl"
+        }
+        fn snapshot(&self, _: &Ctx<'_>) -> Result<Value> {
+            if self.looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                let url = url::Url::parse("https://api.simkl.com/sync/activities")?;
+                return Err(heronite_watch_core::http::HttpStatus::new(&url, 401).into());
+            }
+            Ok(serde_json::json!({"all": "2026-01-05T00:00:00Z"}))
+        }
+        fn unchanged(&self, _: &Value, _: &Value) -> bool {
+            false
+        }
+        fn pull(&self, _: &Ctx<'_>, _: Option<&Value>, _: &Value) -> Result<Pulled> {
+            Ok(Pulled::default())
+        }
+        fn reauthenticate(&self, _: &Ctx<'_>) -> Result<bool> {
+            self.refreshed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn a_refused_session_is_replaced_and_the_pull_asks_once_more() {
+        use std::sync::atomic::Ordering;
+        let root = tempfile::tempdir().unwrap();
+        let app = app(root.path());
+        let sync = Refused { looks: 0.into(), refreshed: 0.into() };
+        let report = run(&app, &sync).expect("the second look succeeds");
+        assert!(!report.unchanged);
+        assert_eq!(sync.looks.load(Ordering::Relaxed), 2, "one refused look, one retry");
+        assert_eq!(sync.refreshed.load(Ordering::Relaxed), 1, "the session was replaced once");
+        assert_eq!(cursor::read(&app, "simkl").snapshot["all"], "2026-01-05T00:00:00Z", "the retried pull's snapshot is kept");
     }
 }

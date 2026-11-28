@@ -207,13 +207,33 @@ fn progress_writes_the_full_record_and_the_probe_is_a_no_op() {
         episodes: Default::default(),
         ..Default::default()
     };
-    let item = write_progress(&client, &progress).unwrap();
+    let item = write_progress(&client, &progress, "Backrooms").unwrap();
     assert_eq!(item.id, "tt26657236");
     assert_eq!(item.state.time_offset, 100);
     let body = fake.body("datastorePut");
     assert_eq!(body["changes"][0]["futureTop"], true);
     assert_eq!(body["changes"][0]["state"]["timeOffset"], 100);
     assert_eq!(probe_put(&client).unwrap(), Probe::Verified { items: 1 });
+}
+
+#[test]
+fn a_new_progress_record_is_named_for_the_title_and_never_for_its_id() {
+    let fake = Fake::new();
+    let endpoints = Endpoints::default();
+    let client = DatastoreClient::new(&fake, &endpoints, AuthKey::new("test-session-key"));
+    let progress = MovieProgress {
+        provider: "stremio".into(),
+        id: "tt35538033".into(),
+        position_ms: 100,
+        duration_ms: 200,
+        updated_at: chrono::Utc::now(),
+        ..Default::default()
+    };
+    let item = write_progress(&client, &progress, "Resident Evil").unwrap();
+    assert_eq!(item.id, "tt35538033");
+    assert_eq!(item.name, "Resident Evil", "the record names the film, not its id");
+    let body = fake.body("datastorePut");
+    assert_eq!(body["changes"][0]["name"], "Resident Evil");
 }
 
 #[test]

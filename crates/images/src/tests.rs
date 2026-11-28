@@ -135,13 +135,31 @@ fn chain_falls_through_missing_and_garbage() {
     ];
     let d = load_cover(&chain, 5, 5, &o).unwrap();
     assert_eq!(&d.bgra[..4], [3, 2, 1, 255]);
-    // all bad => AllFailed with one message per candidate
+    // all bad => AllFailed with one message per candidate; the offline URL is a
+    // load fault, so the failure is not "the pictures are not there".
     let err = load_cover(&chain[..3], 5, 5, &o).unwrap_err();
     match err {
-        ImageError::AllFailed(v) => assert_eq!(v.len(), 3),
+        ImageError::AllFailed { errors, missing } => {
+            assert_eq!(errors.len(), 3);
+            assert!(!missing, "an unreachable URL is not a missing picture");
+        }
         e => panic!("{e}"),
     }
     assert!(matches!(load_cover(&[], 5, 5, &o), Err(ImageError::NoCandidates)));
+}
+
+#[test]
+fn a_chain_of_pictures_that_are_not_there_says_so() {
+    // A source without art answers 404, or a page where an image should be: the
+    // caller says so at information, not as a fault (the addon host's
+    // id-derived poster, which does not exist for a title it does not know).
+    let dir = tempfile::tempdir().unwrap();
+    let page = dir.path().join("page.png");
+    std::fs::write(&page, b"<html>404 Not Found</html>").unwrap();
+    let o = opts(dir.path());
+    let err = load_cover(&[ImageRef::File(dir.path().join("nope.png")), ImageRef::File(page)], 5, 5, &o).unwrap_err();
+    assert!(err.all_missing(), "{err}");
+    assert!(err.to_string().contains("all candidates failed"), "the message still names each candidate: {err}");
 }
 
 #[test]
