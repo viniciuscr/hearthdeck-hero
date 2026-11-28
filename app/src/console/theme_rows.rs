@@ -28,13 +28,14 @@ use gpui_kit::SharedString;
 use heronite_data::categories::{Categories, UNCATEGORIZED};
 use heronite_data::console_theme::{
     parse_hex, presets, slug, AButton, AutoConsole, BackgroundMotion, BackgroundSource, Badges, Clock, ConfirmButton, ConsoleButton,
-    ConsoleFont, ConsolePrefs, ConsoleTheme, Corners, FactStyle, FocusStyle, GamePage, Glyphs, GridPanel, Headings, HeroAlign, HeroTitle,
-    Hints, Idle, LaunchScreen, LaunchShade, Layout, MenuStyle, Motion, OpenIn, ShelfSpec, Side, Size3, SoundStyle, SpotActions, StartOn,
-    TabBar, TabSpec, TileShape, TileSize, TileTitles, WheelItems, MAX_TABS, MENU_LOCKED,
+    ConsoleFont, ConsolePrefs, ConsoleTheme, Corners, FactStyle, FocusStyle, GamePage, Glyphs, GridPanel, GridPanelArt, Headings,
+    HeroAlign, HeroTitle, Hints, Idle, LaunchScreen, LaunchShade, Layout, MenuStyle, Motion, OpenIn, ShelfSpec, Side, Size3, SoundStyle,
+    SpotActions, StartOn, TabBar, TabSpec, TileShape, TileSize, TileTitles, WheelItems, MAX_TABS, MENU_LOCKED,
 };
 use heronite_data::smart_groups::SmartGroups;
 use heronite_data::{CollectionGame, Library};
 use heronite_i18n::{n_, tr, trc};
+pub use heronite_themes::console::InstalledLook;
 
 use super::list::{Row, Value};
 use super::look::ACCENTS;
@@ -105,6 +106,27 @@ pub struct Data {
     /// The space being edited: its sources, shelves and words. `Default` is
     /// Games, which is what an editor reading no space means.
     pub space: Space,
+    /// The themes installed as packages (`heronite_themes::console`), ready
+    /// to apply; picked as [`PACKAGE`]`<id>`.
+    pub installed: Vec<InstalledLook>,
+}
+
+/// The prefix of an installed theme's key in the pickers and in
+/// `based_on`: a package's id never clashes with a saved theme's.
+pub const PACKAGE: &str = "package:";
+
+/// The key the pickers and `based_on` use for `look`.
+pub fn package_key(look: &InstalledLook) -> String {
+    format!("{PACKAGE}{}", look.theme.id)
+}
+
+/// The theme of a key of [`theme_list`]: a preset's id, [`PACKAGE`]`<id>`
+/// for an installed one, or a saved theme's id.
+pub fn find_theme(key: &str, data: &Data) -> Option<ConsoleTheme> {
+    if let Some(id) = key.strip_prefix(PACKAGE) {
+        return data.installed.iter().find(|l| l.theme.id == id).map(|l| l.theme.clone());
+    }
+    presets::by_id(key).or_else(|| data.saved.iter().find(|t| t.id == key).cloned())
 }
 
 pub struct Ctx<'a> {
@@ -247,6 +269,9 @@ fn opt_row(o: &Opt, cx: &Ctx) -> Row {
     if matches!(o.id, "controls.sound_style" | "controls.sound_volume") {
         row = row.enabled(p.theme.controls.sounds);
     }
+    if o.id == "layouts.grid_panel_art" {
+        row = row.enabled(p.theme.layouts.grid_panel == GridPanel::Right);
+    }
     if !applies(o.id, &p.theme) {
         row = row.enabled(false).desc(tr!("No tab uses a layout this applies to."));
     }
@@ -266,23 +291,26 @@ pub fn uses_shelves(theme: &ConsoleTheme) -> bool {
 }
 
 /// The theme in use differs from the preset or saved theme it started from.
-pub fn is_edited(prefs: &ConsolePrefs, saved: &[ConsoleTheme]) -> bool {
-    is_edited_for(crate::console::themes::active_space(), prefs, saved)
+pub fn is_edited(prefs: &ConsolePrefs, data: &Data) -> bool {
+    is_edited_for(crate::console::themes::active_space(), prefs, data)
 }
 
 /// [`is_edited`] against what the space can draw: taking a built-in in Watch
 /// adds its watch tabs and rails (that is not an edit), and a value the space
 /// ignores (a Games menu entry, say) is not one either.
-pub fn is_edited_for(space: Space, prefs: &ConsolePrefs, saved: &[ConsoleTheme]) -> bool {
+pub fn is_edited_for(space: Space, prefs: &ConsolePrefs, data: &Data) -> bool {
     let present = crate::fork::watch::space_theme::present;
     let validate = crate::fork::watch::space_theme::validate;
-    base_theme(prefs, saved).is_none_or(|base| structure(present(base, space)) != structure(validate(prefs.theme.clone(), space)))
+    base_theme(prefs, data).is_none_or(|base| structure(present(base, space)) != structure(validate(prefs.theme.clone(), space)))
 }
 
 /// The theme without the words of the tabs a space presents there itself: those
 /// follow the language (and switch with it), so a language switch is not an
 /// edit. A tab of the theme's own keeps its name, and a rename is one.
 fn structure(mut theme: ConsoleTheme) -> ConsoleTheme {
+    // The shell prepends the space switch (Collection, Watch) whatever the
+    // theme says, and upstream's presets carry a copy: not an edit either way.
+    theme.menu.items.retain(|item| !matches!(item.item.as_str(), "collection" | "watch" | "games"));
     for tab in &mut theme.tabs {
         if matches!(tab.source.as_str(), "all" | "type:movie" | "type:series" | "shelf") {
             tab.name.clear();
@@ -291,11 +319,12 @@ fn structure(mut theme: ConsoleTheme) -> ConsoleTheme {
     theme
 }
 
-/// The preset or saved theme the prefs started from (`None` once it was deleted).
-pub fn base_theme(prefs: &ConsolePrefs, saved: &[ConsoleTheme]) -> Option<ConsoleTheme> {
+/// The preset, installed or saved theme the prefs started from (`None`
+/// once it was deleted or uninstalled).
+pub fn base_theme(prefs: &ConsolePrefs, data: &Data) -> Option<ConsoleTheme> {
     // Fork-Seam: F-008 — Watch starts from Classic, which upstream no longer
     // lists among the offered presets.
-    crate::fork::watch::prefs::preset(&prefs.based_on).or_else(|| saved.iter().find(|t| t.id == prefs.based_on).cloned())
+    crate::fork::watch::prefs::preset(&prefs.based_on).or_else(|| find_theme(&prefs.based_on, data))
 }
 
 /// The saved theme the prefs are based on, when there is one.
@@ -303,26 +332,28 @@ pub fn based_on_saved<'a>(prefs: &ConsolePrefs, saved: &'a [ConsoleTheme]) -> Op
     saved.iter().find(|t| t.id == prefs.based_on)
 }
 
-/// Built-in themes, then the saved ones, as `(id, name)`.
-pub fn theme_list(saved: &[ConsoleTheme]) -> Vec<(String, String)> {
+/// Built-in themes, then the installed ones, then the saved ones, as
+/// `(key, name)` ([`find_theme`]).
+pub fn theme_list(data: &Data) -> Vec<(String, String)> {
     presets::all()
         .into_iter()
         .map(|t| (t.id.clone(), tr(&t.name).to_string()))
-        .chain(saved.iter().map(|t| (t.id.clone(), t.name.clone())))
+        .chain(data.installed.iter().map(|l| (package_key(l), l.theme.name.clone())))
+        .chain(data.saved.iter().map(|t| (t.id.clone(), t.name.clone())))
         .collect()
 }
 
 fn theme_rows(cx: &Ctx) -> Vec<Row> {
     let (p, saved) = (cx.prefs, &cx.data.saved);
-    let list = theme_list(saved);
-    let edited = is_edited_for(cx.data.space, p, saved);
+    let list = theme_list(cx.data);
+    let edited = is_edited_for(cx.data.space, p, cx.data);
     let current = list.iter().position(|(id, _)| *id == p.based_on).filter(|_| !edited);
     let mut names: Vec<SharedString> = list.iter().map(|(_, n)| SharedString::from(n.clone())).collect();
     if current.is_none() {
         names.push(tr!("Customised").into());
     }
     let index = current.unwrap_or(names.len() - 1);
-    let mut v = vec![Row::choice("theme.use", tr!("Theme"), names, index).desc(theme_note(p, saved, edited))];
+    let mut v = vec![Row::choice("theme.use", tr!("Theme"), names, index).desc(theme_note(p, cx.data, edited))];
     let own = based_on_saved(p, saved);
     if let Some(t) = own.filter(|_| edited) {
         v.push(Row::action("theme.save", tr!("Save changes to “{name}”", name = t.name)).icon(Icon::Save));
@@ -340,8 +371,8 @@ fn theme_rows(cx: &Ctx) -> Vec<Row> {
 }
 
 /// The line under the theme row: what it is, and whether it was changed.
-pub fn theme_note(p: &ConsolePrefs, saved: &[ConsoleTheme], edited: bool) -> String {
-    let base = base_theme(p, saved);
+pub fn theme_note(p: &ConsolePrefs, data: &Data, edited: bool) -> String {
+    let base = base_theme(p, data);
     let text = base.as_ref().map(|b| if b.description.is_empty() { String::new() } else { tr(&b.description).to_string() });
     match (edited, text) {
         (true, Some(t)) if !t.is_empty() => tr!("Changed from the theme it started from. {description}", description = t),

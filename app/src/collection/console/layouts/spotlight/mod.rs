@@ -528,7 +528,7 @@ impl CollectionView {
             .text_size(u(15.))
             .text_color(theme::text_muted())
             .whitespace_nowrap()
-            .child(super::super::hero::played_line(self.space, g, true));
+            .child(super::super::hero::played_line(self.space, g, self.console_last_played(g).as_deref(), true));
         div().flex().items_center().gap(u(12.)).mt(u(18.)).h(u(BUTTON_H)).children(buttons).child(when)
     }
 

@@ -151,16 +151,17 @@ pub(crate) fn played_time(g: &CollectionGame) -> Option<String> {
     super::super::watch_facts::watched_time(g)
 }
 
-/// "3 days ago · 12h 40m"; `long` says "Last played 3 days ago · 12h 40m"
-/// ("Last watched" and "watched" in the Watch space). "Not played yet" (or
-/// "Not watched yet") for a title never started.
-pub(crate) fn played_line(space: crate::collection::Space, g: &CollectionGame, long: bool) -> String {
-    super::super::watch_facts::played_line(space, g, long)
-}
-
 /// "{time} watched" in Watch, "{time} played" in Games.
 pub(crate) fn watched_or_played(space: crate::collection::Space, time: &str) -> String {
     super::super::watch_facts::time_label(space, time)
+}
+
+/// "3 days ago · 12h 40m"; `last` is when it was last played (across the
+/// game's copies when they are grouped); `long` says "Last played 3 days
+/// ago · 12h 40m" ("Last watched" and "watched" in the Watch space).
+/// "Not played yet" (or "Not watched yet") for a title never started.
+pub(crate) fn played_line(space: crate::collection::Space, g: &CollectionGame, last: Option<&str>, long: bool) -> String {
+    super::super::watch_facts::played_line(space, g, last, long)
 }
 
 /// A card's surface: a soft dark panel with a thin edge.
@@ -292,7 +293,7 @@ impl CollectionView {
                 if let Some(time) = played_time(g) {
                     lines.push((Icon::AccessTime, time, None));
                 }
-                if let Some(ago) = g.last_played.as_deref().and_then(played_ago) {
+                if let Some(ago) = self.console_last_played(g).as_deref().and_then(played_ago) {
                     lines.push((Icon::History, ago, None));
                 }
                 if let Some(size) = g.details.install_size.as_deref().filter(|s| g.installed && !s.is_empty() && *s != "0") {
@@ -374,7 +375,7 @@ impl CollectionView {
             self.console_name(&g, size, window)
         };
         let mut line = self.console_facts(&g);
-        if let Some(ago) = g.last_played.as_deref().and_then(played_ago).filter(|_| how.last_played) {
+        if let Some(ago) = self.console_last_played(&g).as_deref().and_then(played_ago).filter(|_| how.last_played) {
             let when = match self.space {
                 crate::collection::Space::Games => tr!("Last played {when}", when = ago.to_lowercase()),
                 crate::collection::Space::Watch => tr!("Last watched {at}", at = ago.to_lowercase()),

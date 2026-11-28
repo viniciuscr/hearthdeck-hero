@@ -152,7 +152,7 @@ what the Cover aspect asks for and the Cover shapes card counts it) and "Review 
   arrive" it has the same Cover shapes: a header, a switch per family (its aspects and who draws it in the description,
   locked while in use), the automatic download and a row per "Download <family> covers". The Settings search
   finds the sources, their options, "Get more sources" and "Order for one field (advanced)" and opens the row that holds them.
-  **Extensions** (sources the community writes, `docs/EXTENSIONS.md`; `extension.rs`, `more.rs`) are rows among the
+  **Extensions** (sources the community writes, `docs/extension/metadata-reference.md`; `extension.rs`, `more.rs`) are rows among the
   others, in the card of their kind, drawn from the same descriptor. After its name a row has a small grey pill,
   "Extension · 1.2.0" ("Extension" when the version is not known); a details extension has the drag handle and takes part
   in the order like a built-in one, and its fields feed the merge. Its open row adds, under "Fills": who made it ("Made by
@@ -1361,7 +1361,10 @@ keeps its desktop render and, when `crate::console::active()`, returns its conso
   first change switches to it), else a results grid over the tab (`ConsoleUi::results`, B leaves it), so every theme has them.
   Colours go through `theme::console_*` / `text_primary` / `text_muted`, which read the theme only while console
   mode is on. Change the theme only with `console::themes::update` (installs it live, saves off the UI thread);
-  Settings → Console mode and ☰ → Customize share their rows (`console::theme_rows`). On the desktop, Settings → Console
+  Settings → Console mode and ☰ → Customize share their rows (`console::theme_rows`). ☰ → Customize (`collection/console/
+  customize.rs`) is a side panel whose groups LB / RB switch: when they do not all fit across it, a ‹ / › on that side
+  says more are hidden (a click goes there), and a dot per group under them (the current one a longer pill in the focus
+  colour, a click goes to that group) says how many there are. On the desktop, Settings → Console
   mode (`pages/settings/console_mode/`) has three views: Home (the themes on one row that scrolls sideways, however many
   there are: ‹ › and the filters All / Built-in / Yours in its title, a swipe, or the mouse wheel while the row can
   still move, like Related; about three cards in view, the next one cut at the edge, and under the row a dot per page
@@ -1439,13 +1442,19 @@ keeps its desktop render and, when `crate::console::active()`, returns its conso
   when a cover download finds every game with that cover (the hub's `nothing_to_download`). A job that brought nothing
   says "No new square covers" (never "0 updated"). `HERONITE_DEBUG_CONSOLE_ACTIVITY=metadata|download|many|done|error|nothing`
   shows made-up states (nothing runs); `=start:square|wide` starts the real download the Settings row starts.
-- Navigation sounds (`controls.sounds`, off by default; `console/sound.rs`): four short tones (move, confirm, back,
+- Navigation sounds (`controls.sounds`, on by default; `console/sound.rs`): four short sounds (move, confirm, back,
   tab) written as WAV files in `cache/console-sounds` and played by `pw-play`, `paplay` or `aplay` from a worker thread
-  (Linux only). `controls.soundStyle` is `soft` (the default: ~320-590 Hz with a round start, quiet) or `classic` (the
-  first one: a 1150 Hz tick); `controls.soundVolume` is 10-100 % (a gain steeper than linear). Both sit under the
-  switch in the Controls card, and are off while the switch is. The file names hold the style, the volume and a
-  version (`VERSION`, bumped when a tone changes; files of other versions are deleted), so a change never plays a
-  stale file. Switching the sounds on or changing the style or the volume plays a preview.
+  (Linux only). They come from JC Sounds' "UI Utility Pack Vol 1" (CC BY 4.0, credited in THIRD-PARTY-NOTICES.md), one set
+  of the pack per style, cut, faded, low-passed (nothing sharp above ~4 kHz) and levelled by
+  `scripts/console-sounds.py <the pack's folder>` into `app/assets/sounds/console/<style>-<sound>.wav`, embedded with
+  `include_bytes!`. `controls.soundStyle` is `classic` (the default: set 11, quick ticks and blips) or `soft` (shown
+  as Retro: set 1, low notes like an old game console's); a style no longer offered reads as `classic`. The `classic-sounds` migration (`console.json`'s
+  `migrated`) once turned the sounds on, in Classic, for the theme in use, whatever it had. `controls.soundVolume` is 10-100 % (a gain
+  steeper than linear). Volume and style are in the Controls card under the switch (off while it is), and the switch
+  and the volume are also in Settings → Console mode's Quick changes (the volume only while the sounds are on). The
+  file names hold the style, the volume and a version (`VERSION`, bumped when a sound changes; files of other
+  versions are deleted), so a change never plays a stale file. Switching the sounds on or changing the style or the
+  volume plays a preview.
 - Debug: `HERONITE_DEBUG_CONSOLE=1` (or `=game:<key>` for a game page, `=menu`, `=customize`, `=filters`) starts in console mode
   without saving it; `HERONITE_DEBUG_CONSOLE_PRESET=<theme id>` / `HERONITE_DEBUG_CONSOLE_LAYOUT=<layout>` start with
   that theme / every tab in that layout (not saved); `HERONITE_DEBUG_IDLE_SECS=<n>` shows the idle screen sooner;
@@ -1617,8 +1626,9 @@ Replay controls, live Linux FPS controls and Bluetooth disconnect are hidden.
   (word order differs); never translate ids, keys or values that are saved or
   parsed. Add the Portuguese to `crates/i18n/locales/pt-BR/<area>.json`, the
   Spanish to `crates/i18n/locales/es/<area>.json`, the German to
-  `crates/i18n/locales/de/<area>.json` and the French (`vous`) to
-  `crates/i18n/locales/fr/<area>.json`;
+  `crates/i18n/locales/de/<area>.json`, the French (`vous`) to
+  `crates/i18n/locales/fr/<area>.json` and the Chinese to
+  `crates/i18n/locales/zh-CN/<area>.json`;
   `cargo test -p heronite-i18n` fails on a missing or unused key in any.
   Community terms stay in English in every language (Wine, Proton, DXVK,
   shaders, frame generation, overlay, runner, launcher, preset, backlog,
@@ -1720,9 +1730,9 @@ Replay controls, live Linux FPS controls and Bluetooth disconnect are hidden.
   (the "Lists…" manager open), `pick:<id>`, `busy` / `error` (the picked entry installing, or its install failed;
   installing from a made-up list always fails as a download would). `HERONITE_EXTENSIONS_INDEX=<https address|path
   of an index.json>` replaces the app's own list in any build (an entry of a list on this computer is read from
-  `<its folder>/<id>/`). Without it a debug build reads the repository's `extensions/metadata/index.json` (found from the `app`
+  `<its folder>/<id>/`). Without it a debug build reads `heronite-addons/mirror/metadata/index.json` beside the repository (found from the `app`
   crate's folder; "From this copy of the repository") and a release build
-  `heronite_metadata_ext::lists::HERONITE_LIST` (which answers 404 until the list is published on the main branch);
+  `heronite_metadata_ext::lists::HERONITE_LIST` (heronite-addons' `metadata/index.json`);
   with `HERONITE_DEBUG_EXTENSIONS` the made-up lists stand for that one.
 - Main Collection screen: compare with the reference PNG (crop the same region with PIL, view both). Dialogs/menus/settings: one sanity check is enough — they need to work and be consistent, not pixel-identical (user decision).
 - Anything that WRITES data must be exercised only against a copy:

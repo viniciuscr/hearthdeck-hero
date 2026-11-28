@@ -118,7 +118,10 @@ mod tests {
         assert_eq!(prefs.based_on, base_id(), "the Theme row can name the theme it started from");
         assert!(prefs.theme.tabs.iter().any(|tab| tab.source == "type:movie"));
         assert!(prefs.theme.tabs.iter().any(|tab| tab.source == "shelf"));
-        assert!(!crate::console::theme_rows::is_edited_for(Space::Watch, &prefs, &[]), "a fresh Watch is not Customised");
+        assert!(
+            !crate::console::theme_rows::is_edited_for(Space::Watch, &prefs, &crate::console::theme_rows::Data::default()),
+            "a fresh Watch is not Customised"
+        );
     }
 
     /// The space's file and the Games file are separate: loading the Watch prefs

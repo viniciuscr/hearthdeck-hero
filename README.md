@@ -174,7 +174,7 @@ A controller-first layout for the couch or a TV. Turn it on from the ☰ menu, t
 ## Make it yours
 
 - **Appearance:** dark or light, accent colour, fonts, density, and a background picture.
-- **Language:** English, Portuguese (Brazil), Spanish, German, and French.
+- **Language:** English, Portuguese (Brazil), Spanish, German, French, and Chinese (Simplified).
 - **Saves and backups:** Ludusavi save backups after each session (and, if you choose, every 15 minutes to 2 hours while you play), and scheduled Collection backups.
 - **Sync:** status, ratings, notes, and play time stay the same across your PCs or both sides of a dual boot, through a shared folder or a cloud account ([rclone](https://rclone.org/)), which can also keep your backups, saves, and screenshots.
 - **Storage:** see what your games take on each disk and clean up leftovers.
@@ -186,6 +186,12 @@ A controller-first layout for the couch or a TV. Turn it on from the ☰ menu, t
     <td width="50%" align="center"><a href="assets/screenshots/storage.webp"><img src="assets/screenshots/storage-panel.webp" width="100%" alt="Storage settings with disk usage bars, space to free up, and a treemap of installed games by size" /></a><br /><sub><b>Storage</b></sub></td>
   </tr>
 </table>
+
+## Community add-ons
+
+Install desktop themes, console themes, and metadata sources made by the community from inside Heronite, or build your own and share them in [heronite-addons](https://github.com/RafaelGoulartB/heronite-addons).
+
+**Docs:** [Desktop themes](docs/extension/themes.md) · [Console themes](docs/extension/console-themes.md) · [Metadata sources](docs/extension/metadata.md) · Extensions *(coming soon)*
 
 ## Light on your PC
 

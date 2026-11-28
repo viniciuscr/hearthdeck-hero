@@ -41,11 +41,12 @@ pub(super) fn when_label(space: Space, ago: Option<&str>, long: bool) -> String 
     }
 }
 
-/// "3 days ago · 12h 40m"; `long` says "Last played 3 days ago · 12h 40m"
-/// ("Last watched" and "watched" in the Watch space). "Not played yet" (or
-/// "Not watched yet") for a title never started.
-pub(super) fn played_line(space: Space, g: &CollectionGame, long: bool) -> String {
-    let when = when_label(space, g.last_played.as_deref().and_then(played_ago).as_deref(), long);
+/// "3 days ago · 12h 40m"; `last` is when it was last played (across a
+/// game's copies when they are grouped); `long` says "Last played 3 days
+/// ago · 12h 40m" ("Last watched" and "watched" in the Watch space).
+/// "Not played yet" (or "Not watched yet") for a title never started.
+pub(super) fn played_line(space: Space, g: &CollectionGame, last: Option<&str>, long: bool) -> String {
+    let when = when_label(space, last.and_then(played_ago).as_deref(), long);
     let time = watched_time(g).map(|time| time_label(space, &time));
     let parts: Vec<String> = Some(when).into_iter().chain(time).collect();
     parts.join(" \u{b7} ")

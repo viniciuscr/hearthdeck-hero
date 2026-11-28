@@ -34,7 +34,9 @@ pub fn validate(mut theme: ConsoleTheme, space: Space) -> ConsoleTheme {
     match space {
         Space::Games => {
             // The space switch is shell-level; the theme keeps pages only.
-            theme.menu.items.retain(|item| !matches!(item.item.as_str(), "collection" | "watch" | "games"));
+            // `collection` is a page (the shell prepends it in every space and
+            // skips a theme's copy), and upstream's presets carry it.
+            theme.menu.items.retain(|item| !matches!(item.item.as_str(), "watch" | "games"));
             // A Watch theme's tabs and rails are not games'.
             theme.tabs.retain(|tab| !tab.source.starts_with("type:") && tab.source != "shelf");
             theme.shelves.retain(|shelf| !shelf.kind.starts_with("provider:"));

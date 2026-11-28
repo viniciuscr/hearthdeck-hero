@@ -145,7 +145,7 @@ const SEAMS: &[Seam] = &[
     Seam {
         file: "app/src/collection/console/layouts/spotlight/mod.rs",
         register: &["F-012", "F-010"],
-        sites: &["Fork-Seam: F-012", "played_line(self.space, g, true)", "watch_facts::store_line"],
+        sites: &["Fork-Seam: F-012", "played_line(self.space, g, self.console_last_played(g).as_deref(), true)", "watch_facts::store_line"],
         why: "the film page's own line and its trailer hint",
     },
     Seam {

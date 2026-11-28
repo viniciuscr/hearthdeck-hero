@@ -1,5 +1,7 @@
 //! Scans the workspace sources for `tr!`, `trn!`, `trc!` and `n_!` and checks
-//! them against every `locales/<lang>/*.json` (`pt-BR`, `es`, `de`, `fr`):
+//! them against every complete `locales/<lang>/*.json` (`pt-BR`, `es`, `de`,
+//! `fr`). `zh-CN` is upstream's new language and stays partial until the fork's
+//! strings are translated into it (`Lang::COMPLETE`, `docs/FORK.md` F-020):
 //!
 //! - every key has a translation, and every translation is a key in use;
 //! - a key translated in two files gets the same text;
@@ -224,7 +226,7 @@ fn every_key_is_translated_and_every_translation_used() {
     }
     assert!(uses.len() > 10, "the scan found almost nothing ({} keys)", uses.len());
     let mut problems = Vec::new();
-    for lang in Lang::TRANSLATED {
+    for lang in Lang::COMPLETE {
         check_language(lang, &uses, &mut problems);
     }
     assert!(problems.is_empty(), "{} problem(s):\n{}", problems.len(), problems.join("\n"));

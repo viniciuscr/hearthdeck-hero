@@ -33,7 +33,7 @@ mod tests {
     fn selecting_a_preset_in_watch_is_not_edited() {
         let mut prefs = ConsolePrefs { theme: presets::classic(), based_on: "classic".into(), ..Default::default() };
         prefs.theme = present(presets::classic(), Space::Watch);
-        assert!(!crate::console::theme_rows::is_edited_for(Space::Watch, &prefs, &[]));
+        assert!(!crate::console::theme_rows::is_edited_for(Space::Watch, &prefs, &crate::console::theme_rows::Data::default()));
     }
 
     #[test]
@@ -42,7 +42,10 @@ mod tests {
         let mut prefs = ConsolePrefs { theme: present(presets::classic(), Space::Watch), based_on: "classic".into(), ..Default::default() };
         prefs.theme.tabs.push(TabSpec::new("Drama", Layout::Grid, "genre:Drama"));
         assert!(prefs.theme.tabs.len() > 2);
-        assert!(crate::console::theme_rows::is_edited_for(Space::Watch, &prefs, &[]), "a tab the theme did not bring is an edit");
+        assert!(
+            crate::console::theme_rows::is_edited_for(Space::Watch, &prefs, &crate::console::theme_rows::Data::default()),
+            "a tab the theme did not bring is an edit"
+        );
     }
 
     #[test]
@@ -67,7 +70,7 @@ mod tests {
         }
         assert!(presets::by_id("classic").is_none(), "Classic is the base, not an offered theme");
         assert!(crate::fork::watch::prefs::preset("classic").is_some(), "and Watch can still name it");
-        let list = crate::console::theme_rows::theme_list(&[]);
+        let list = crate::console::theme_rows::theme_list(&crate::console::theme_rows::Data::default());
         assert!(list.len() >= 6, "the Theme picker lost the built-in themes");
     }
 }

@@ -210,7 +210,7 @@ impl CollectionView {
         let dash = || "\u{2014}".to_string();
         // Fork-Seam: F-008 — in the Watch space a film is watched, not played.
         let played = played_time(g).map(|time| super::super::hero::watched_or_played(self.space, &time)).unwrap_or_else(dash);
-        let last = g.last_played.as_deref().and_then(played_ago).unwrap_or_else(|| tr!("Never").to_string());
+        let last = self.console_last_played(g).as_deref().and_then(played_ago).unwrap_or_else(|| tr!("Never").to_string());
         let icon = super::super::super::store_badges::game_icons(&self.with_copies(&g.key)).first().copied();
         let platform = div().children(icon.map(|i| crate::ui::icon(i, u(17.), theme::text_primary()))).child(g.source_label.to_string());
         let mut row = div()

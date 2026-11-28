@@ -24,7 +24,7 @@ the UI.
 
 ```
 app (bin heronite-rs) ── GPUI UI, desktop integration
- ├─ heronite-i18n       interface language: tr!/trn! and the pt-BR, es, de and fr strings (no GPUI)
+ ├─ heronite-i18n       interface language: tr!/trn! and the pt-BR, es, de, fr and zh-CN strings (no GPUI)
  ├─ heronite-data       data folder files, paths, Heroic migration, safe writes, processes
  ├─ heronite-backup     backups of the data folder and app state:
  │                      incremental snapshots, retention, restore    → data
@@ -62,7 +62,13 @@ app (bin heronite-rs) ── GPUI UI, desktop integration
  │                      (`store_media`: list, HLS, kept starts)      → data, images
  ├─ heronite-metadata-ext metadata sources as extensions: manifest,
  │                      package (folder / zip), installed ones, the
- │                      QuickJS sandbox that runs their scripts      → data, metadata, images
+ │                      QuickJS sandbox that runs their scripts      → data, metadata, images, package
+ ├─ heronite-package    shared extension/theme packaging: ids, safe
+ │                      zip extraction, atomic store, list index     → data
+ ├─ heronite-themes     desktop community themes: theme.toml, XML
+ │                      layouts (shell/focus/card/drawer), assets,
+ │                      WCAG contrast guard, lists & crash guard;
+ │                      console theme packages (`console`)          → data, package, images
  ├─ heronite-achievements achievements of Steam (the client's files),
  │                      GOG, Epic and RetroAchievements (ROM hashes
  │                      by the vendored rcheevos), the trophies of
@@ -196,7 +202,8 @@ text size) and applies it.
   version wrote are kept as read, and a condition on a value the game lacks never matches).
 - **heronite-i18n:** English text is the key (`tr!("Play")`); Portuguese
   lives in `locales/pt-BR/*.json`, Spanish (neutral, `tú`) in
-  `locales/es/*.json`, German (`du`) in `locales/de/*.json` and French (`vous`) in `locales/fr/*.json`, embedded at build time (one folder per language) and
+  `locales/es/*.json`, German (`du`) in `locales/de/*.json`, French (`vous`) in
+  `locales/fr/*.json` and Chinese (Simplified) in `locales/zh-CN/*.json`, embedded at build time (one folder per language) and
   loaded the first time it is needed. The language follows the system unless one is
   picked in Settings → General (`language` in `appearance.json`); switching
   redraws the windows. `tests/coverage.rs` scans the workspace: every key
@@ -991,7 +998,7 @@ text size) and applies it.
      download), offline, and the debug states that show it in a capture
      (`dialogs/metadata/fake.rs`, `HERONITE_DEBUG_SOURCE_DOWNLOAD`).
 - **heronite-metadata-ext:** metadata sources the community writes
-  (`docs/EXTENSIONS.md` is the authors' reference). `manifest` parses and
+  (`docs/extension/metadata-reference.md` is the authors' reference). `manifest` parses and
   checks `source.toml` into the `SourceDescriptor` (contract version
   `API_VERSION`; unknown keys refused in `[network]`, left out with a
   warning elsewhere; `[applies]` gives `applies_to` — `pc` is
@@ -1041,12 +1048,14 @@ text size) and applies it.
   compared with the entry) and `install_prepared` / `install_approved`
   (records the list in `install.json`), `updates` (never applied by itself) and `Origin`
   (file, the app's list, a list added, a list removed).
-  `scripts/extensions-index.py` writes `extensions/metadata/index.json` from the
-  folders; `tests/lists.rs` fails when it is out of date. The app's
+  The list itself is built in heronite-addons (`scripts/addons.py`) from
+  entries pinned to each author's repository; `tests/lists.rs` checks the
+  list of the official sources against their copies. The app's
   screens are `app/src/dialogs/extensions/` (gallery and installer) and
   Settings → Metadata's `extension.rs` / `more.rs`. `examples/run.rs` runs an extension against a
-  title. The example extensions are in `extensions/metadata/` (Wikipedia, VNDB,
-  DLsite), each tested against recorded answers (`tests/examples.rs`,
+  title. The official sources live in heronite-addons-official; their
+  copies in `tests/fixtures/sources/` (Wikipedia, VNDB, DLsite) are each
+  tested against recorded answers (`tests/examples.rs`,
   `tests/vndb.rs`, `tests/dlsite.rs`).
 - **heronite-achievements:** every game's achievements, whatever its store.
   `target` says which sources a Collection game has (its store, its Steam

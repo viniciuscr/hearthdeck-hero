@@ -204,7 +204,7 @@ impl CollectionView {
             crate::collection::Space::Watch => (tr!("Watched"), played_time(g).unwrap_or_else(dash)),
             crate::collection::Space::Games => (tr!("Playtime"), played_time(g).unwrap_or_else(dash)),
         };
-        let last = g.last_played.as_deref().and_then(played_ago).unwrap_or_else(|| tr!("Never").to_string());
+        let last = self.console_last_played(g).as_deref().and_then(played_ago).unwrap_or_else(|| tr!("Never").to_string());
         let icon = store_badges::game_icons(&self.with_copies(&g.key)).first().copied();
         let platform =
             div().gap(u(7.)).children(icon.map(|i| crate::ui::icon(i, u(17.), theme::text_primary()))).child(g.source_label.to_string());
@@ -227,8 +227,7 @@ impl CollectionView {
     /// journal; the last one only once the journal of the focused game is read.
     pub(super) fn spotlight_cards(&self, g: &CollectionGame) -> Vec<Card> {
         let watch = self.space == crate::collection::Space::Watch;
-        let last = match g.last_played.as_deref().and_then(played_ago) {
-            Some(when) if watch => tr!("Last watched {at}", at = when.to_lowercase()),
+        let last = match self.console_last_played(g).as_deref().and_then(played_ago) {
             Some(when) => tr!("Last played: {when}", when = when),
             None if watch => tr!("Not watched yet").to_string(),
             None => tr!("Never played").to_string(),

@@ -7,7 +7,7 @@
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::categories::{Categories, UNCATEGORIZED};
-use heronite_data::console_theme::{GridPanel, KeptFilters, TabSpec};
+use heronite_data::console_theme::{GridPanel, GridPanelArt, KeptFilters, TabSpec, TileShape};
 use heronite_data::{CollectionGame, Library};
 use heronite_i18n::{n_, tr};
 
@@ -415,7 +415,9 @@ impl CollectionView {
     /// The keys the Grid of a tab shows now (also for the layouts that reuse its filters).
     pub(crate) fn grid_keys(&mut self, tab: usize, spec: &TabSpec) -> Vec<SharedString> {
         let Some(lib) = self.lib.clone() else { return Vec::new() };
-        let mut games = self.console_games(&spec.source);
+        // Every copy, so a filter that only one copy of a game passes
+        // ("Installed", a store's smart category) still shows that copy.
+        let mut games = self.console_copies(&spec.source);
         let group = self.console.tab_navs.get(tab).map_or(0, |n| n.grid.filters.group);
         if let Some(group) = group.checked_sub(1).and_then(|i| self.smart_groups.groups.get(i)) {
             let facts = self.group_facts(&lib.statuses);
@@ -427,7 +429,7 @@ impl CollectionView {
         let watch = self.space == crate::collection::Space::Watch;
         let keys = self.tab_nav(tab).grid.keys(&games, &lib, &cats, &search, watch, fixed_kind);
         self.categories = cats;
-        keys
+        self.collapse_keys(&lib, keys)
     }
 
     /// LT / RT jump by letter: the theme asks for it and the games are
@@ -654,18 +656,23 @@ impl CollectionView {
         grid.child(glide.driver())
     }
 
-    /// The focused game on the right of the grid: its wide art, name,
-    /// facts, when it was last played (watched, in Watch), the time to beat
-    /// (the time to finish, for a film or a series), genres, overview.
+    /// The focused game on the right of the grid: its picture (background or
+    /// wide cover), name, facts, when it was last played (watched, in Watch),
+    /// the time to beat (the time to finish, for a film or a series), genres,
+    /// overview.
     fn grid_panel(&mut self, g: &CollectionGame, w: f32, window: &Window) -> AnyElement {
         let theme = look::theme();
         let watch = self.space == crate::collection::Space::Watch;
         let dash = || "\u{2014}".to_string();
         let key = SharedString::from(g.key.clone());
-        let art = self.console_wide_art(&key, w, (w * 9. / 16.).round(), 200, window);
+        let h = (w * 9. / 16.).round();
+        let art = match theme.layouts.grid_panel_art {
+            GridPanelArt::Background => self.console_wide_art(&key, w, h, 200, window),
+            GridPanelArt::Wide => self.console_shaped_art(&key, TileShape::Landscape, w, h, 200, window).0,
+        };
         let size = HeroSize { title: 26., logo: (w, 64.), max_w: w, overview: 0 };
         let name = self.console_name(g, size, window);
-        let last = match g.last_played.as_deref().and_then(played_ago) {
+        let last = match self.console_last_played(g).as_deref().and_then(played_ago) {
             Some(ago) => ago,
             None if watch => tr!("Not watched yet").to_string(),
             None => tr!("Never").to_string(),
