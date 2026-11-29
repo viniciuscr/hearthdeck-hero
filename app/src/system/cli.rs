@@ -33,8 +33,8 @@
 //! show it in console mode and/or fullscreen.
 //!
 //! `--safe-mode` starts without the desktop theme; `--theme-dev <dir>` draws
-//! the theme folder `dir` and again each time it changes. `heronite-rs theme
-//! new|check|pack ...` makes, checks or packs a theme and exits
+//! the theme folder `dir` and again each time it changes. The `theme
+//! new|check|pack ...` subcommands make, check or pack a theme and exit
 //! ([`run_theme_command`]).
 
 use std::path::{Path, PathBuf};
@@ -116,7 +116,14 @@ pub struct Cli {
     pub errors: Vec<String>,
 }
 
-pub const HELP: &str = "\
+/// The help text: [`HELP_TEMPLATE`] with this build's executable name in
+/// place of upstream's, so its usage lines can be copied as they are.
+pub fn help() -> String {
+    HELP_TEMPLATE.replace("heronite-rs", fork_brand::BIN)
+}
+
+/// Upstream's usage text; every `heronite-rs` in it is the executable.
+const HELP_TEMPLATE: &str = "\
 heronite-rs - game Collection
 
 Usage:
@@ -173,13 +180,19 @@ pub fn wants_theme_command(args: &[String]) -> bool {
     args.first().is_some_and(|a| a == THEME_COMMAND)
 }
 
-const THEME_USAGE: &str = "\
-usage: heronite-rs theme new <dir> [--id <id>] [--name <name>] [--author <author>]
-       heronite-rs theme check <dir|file> [--strict]
-       heronite-rs theme pack <dir> [<out.heronite-theme>]
-A folder with a console-theme.json is a console theme: check and pack
-read it as one (pack writes <id>-<version>.heronite-console-theme).
-";
+/// `theme ...`'s usage lines, with this build's executable name.
+fn theme_usage() -> String {
+    format!(
+        concat!(
+            "usage: {bin} theme new <dir> [--id <id>] [--name <name>] [--author <author>]\n",
+            "       {bin} theme check <dir|file> [--strict]\n",
+            "       {bin} theme pack <dir> [<out.heronite-theme>]\n",
+            "A folder with a console-theme.json is a console theme: check and pack\n",
+            "read it as one (pack writes <id>-<version>.heronite-console-theme).\n",
+        ),
+        bin = fork_brand::BIN
+    )
+}
 
 /// `--name value` or `--name=value` among `args`.
 fn flag_value(args: &[String], name: &str) -> Option<String> {
@@ -278,7 +291,7 @@ fn run_console_theme(sub: &str, path: &Path, out: Option<PathBuf>) -> i32 {
     let pkg = match console::read(path) {
         Ok(pkg) => pkg,
         Err(e) => {
-            eprintln!("heronite-rs theme: {e}");
+            eprintln!("{} theme: {e}", fork_brand::BIN);
             return 1;
         }
     };
@@ -294,18 +307,18 @@ fn run_console_theme(sub: &str, path: &Path, out: Option<PathBuf>) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("heronite-rs theme: {e}");
+            eprintln!("{} theme: {e}", fork_brand::BIN);
             1
         }
     }
 }
 
-/// `heronite-rs theme <new|check|pack> ...` (`args` without `theme`):
+/// The `theme <new|check|pack> ...` subcommand (`args` without `theme`):
 /// prints what it did or why it could not, and gives the exit code.
 pub fn run_theme_command(args: &[String]) -> i32 {
     use heronite_themes::package;
     let fail = |e: &dyn std::fmt::Display| {
-        eprintln!("heronite-rs theme: {e}");
+        eprintln!("{} theme: {e}", fork_brand::BIN);
         1
     };
     let sub = args.first().map(String::as_str);
@@ -313,7 +326,7 @@ pub fn run_theme_command(args: &[String]) -> i32 {
     match sub {
         Some("new") => {
             let [dir] = positional(rest, &["--id", "--name", "--author"])[..] else {
-                eprint!("{THEME_USAGE}");
+                eprint!("{}", theme_usage());
                 return 2;
             };
             let dir = Path::new(dir);
@@ -324,7 +337,7 @@ pub fn run_theme_command(args: &[String]) -> i32 {
             match package::scaffold_new(dir, &id, &name, &author, None) {
                 Ok(()) => {
                     println!("wrote the theme \"{name}\" ({id}) into {}", dir.display());
-                    println!("try it: heronite-rs --theme-dev {}", dir.display());
+                    println!("try it: {} --theme-dev {}", fork_brand::BIN, dir.display());
                     0
                 }
                 Err(e) => fail(&e),
@@ -332,7 +345,7 @@ pub fn run_theme_command(args: &[String]) -> i32 {
         }
         Some("check") => {
             let [path] = positional(rest, &[])[..] else {
-                eprint!("{THEME_USAGE}");
+                eprint!("{}", theme_usage());
                 return 2;
             };
             if heronite_themes::console::is_console_package(Path::new(path)) {
@@ -342,7 +355,7 @@ pub fn run_theme_command(args: &[String]) -> i32 {
                 Ok(pkg) => {
                     let warnings = report(&pkg);
                     if !pkg.manifest.supported() {
-                        return fail(&format!("it needs a later Heronite (theme api {})", pkg.manifest.api));
+                        return fail(&format!("it needs a newer {} (theme api {})", fork_brand::NAME, pkg.manifest.api));
                     }
                     if warnings > 0 && rest.iter().any(|a| a == "--strict") {
                         return fail(&format!("{warnings} warning(s)"));
@@ -358,7 +371,7 @@ pub fn run_theme_command(args: &[String]) -> i32 {
                 [dir] => (dir, None),
                 [dir, out] => (dir, Some(PathBuf::from(out))),
                 _ => {
-                    eprint!("{THEME_USAGE}");
+                    eprint!("{}", theme_usage());
                     return 2;
                 }
             };
@@ -384,7 +397,7 @@ pub fn run_theme_command(args: &[String]) -> i32 {
             }
         }
         _ => {
-            eprint!("{THEME_USAGE}");
+            eprint!("{}", theme_usage());
             2
         }
     }
@@ -664,6 +677,16 @@ mod tests {
         assert!(!p(&[]).hide_window(true), "the setting only applies to launches");
         assert!(p(&["--launch", "gog_1"]).hide_window(true));
         assert!(!p(&["--launch", "gog_1"]).hide_window(false));
+    }
+
+    #[test]
+    fn the_help_and_theme_usage_name_this_builds_binary() {
+        let help = help();
+        assert!(help.starts_with(fork_brand::BIN), "{help}");
+        assert!(!help.contains("heronite-rs"), "the help keeps upstream's binary name");
+        let usage = theme_usage();
+        assert!(usage.contains(&format!("usage: {} theme new", fork_brand::BIN)), "{usage}");
+        assert!(!usage.contains("heronite-rs"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Captures a desktop theme's previews from the real app. Heronite opens on a
+# Captures a desktop theme's previews from the real app. Hearthdeck Hero opens on a
 # hidden Hyprland workspace (it never takes the focus) with a throwaway copy
 # of your library, draws the theme folder (--theme-dev) on the game page of
 # one of your games at 1920x1200, and the capture is scaled to the 960x600
@@ -15,7 +15,7 @@
 #   usage: scripts/theme-previews.sh <theme folder> <game key> [binary]
 #     game key   the game shown, as the library names it (sideload_steam_1627720,
 #                legendary_<id>...): an installed game you played lately
-#     binary     default target/quick/heronite-rs (cargo build --profile quick -p heronite)
+#     binary     default target/quick/hearthdeck-hero (cargo build --profile quick -p heronite)
 #
 # Needs Hyprland, grim, rsync and python3 (3.11+) with Pillow. Workspace 17
 # gets a `render_unfocused` rule so the hidden window keeps drawing; it lasts
@@ -24,15 +24,15 @@ set -euo pipefail
 [ $# -ge 2 ] || { sed -n '14,18p' "$0" >&2; exit 2; }
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 THEME=$(cd "$1" && pwd); KEY=$2
-BIN=${3:-$ROOT/target/quick/heronite-rs}
+BIN=${3:-$ROOT/target/quick/hearthdeck-hero}
 [ -x "$BIN" ] || { echo "$BIN not found: cargo build --profile quick -p heronite" >&2; exit 1; }
 [ -f "$THEME/theme.toml" ] || { echo "$THEME has no theme.toml" >&2; exit 1; }
 
-DATA_SRC=${XDG_DATA_HOME:-$HOME/.local/share}/heronite
-CONFIG_SRC=${XDG_CONFIG_HOME:-$HOME/.config}/heronite
-WORK=$(mktemp -d /tmp/heronite-previews-XXXX)
+DATA_SRC=${XDG_DATA_HOME:-$HOME/.local/share}/hearthdeck
+CONFIG_SRC=${XDG_CONFIG_HOME:-$HOME/.config}/hearthdeck
+WORK=$(mktemp -d /tmp/hearthdeck-previews-XXXX)
 DATA=$WORK/data
-CONFIG=$WORK/data.heronite/config
+CONFIG=$WORK/data.hearthdeck/config
 APP_PID=""
 cleanup() {
   if [ -n "$APP_PID" ] && kill -0 "$APP_PID" 2>/dev/null; then kill "$APP_PID" 2>/dev/null || true; sleep 1; fi

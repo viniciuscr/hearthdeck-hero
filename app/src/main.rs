@@ -81,11 +81,11 @@ fn main() {
 
     let cli = system::cli::parse(std::env::args().skip(1));
     if cli.help {
-        print!("{}", system::cli::HELP);
+        print!("{}", system::cli::help());
         return;
     }
     for err in &cli.errors {
-        eprintln!("heronite-rs: {err}");
+        eprintln!("{}: {err}", fork_brand::BIN);
     }
     if !cli.errors.is_empty() && cli.launch.is_none() && cli.open_client.is_none() {
         std::process::exit(2);
@@ -99,7 +99,7 @@ fn main() {
             // Starting a second, unlocked instance on the same data would
             // double-run the Epic queue, the tray and every game record.
             let text = heronite_i18n::tr!("Hearthdeck Hero is already running but is not responding ({reason})", reason);
-            eprintln!("heronite-rs: {text}");
+            eprintln!("{}: {text}", fork_brand::BIN);
             system::notify::send_and_wait("Hearthdeck Hero", text, std::time::Duration::from_secs(3));
             std::process::exit(1);
         }
@@ -175,7 +175,7 @@ fn migrate_from_heroic() -> heronite_data::migrate::Outcome {
                 path = data_paths.root.display(),
                 err = format!("{err:#}")
             );
-            eprintln!("heronite-rs: {text}");
+            eprintln!("{}: {text}", fork_brand::BIN);
             system::notify::send_and_wait("Hearthdeck Hero", text, std::time::Duration::from_secs(5));
             std::process::exit(1);
         }

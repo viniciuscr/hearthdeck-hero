@@ -379,8 +379,10 @@ pub(crate) fn render_image(bgra: image::RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(bgra)]))
 }
 
-/// The guide to making a theme, in the repository's docs.
-const THEMES_GUIDE: &str = "https://github.com/RafaelGoulartB/Heronite/blob/main/docs/extension/themes.md";
+/// The guide to making a theme for this build, in this repository's docs.
+fn themes_guide() -> String {
+    format!("{}/blob/main/docs/THEMES.md", fork_brand::REPO_PAGE)
+}
 
 /// "Make your own theme": a quiet link to the guide, next to the tabs.
 fn make_your_own() -> Stateful<Div> {
@@ -398,7 +400,7 @@ fn make_your_own() -> Stateful<Div> {
         .text_color(ink)
         .cursor_pointer()
         .hover(|s| s.bg(theme::ink_a(0.05)).text_color(theme::text_primary()))
-        .on_click(|_, _, _| crate::ui::open_external(THEMES_GUIDE))
+        .on_click(|_, _, _| crate::ui::open_external(&themes_guide()))
         .child(icon(Icon::Edit, px(14.), ink))
         .child(tr!("Make your own theme"))
         .child(icon(Icon::OpenInNew, px(12.), ink))
