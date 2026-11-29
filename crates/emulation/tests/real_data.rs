@@ -69,6 +69,7 @@ fn scan_preview_of_the_real_rom_folders() {
                 directory: s.directory.clone(),
                 scan_subfolders: Some(s.scan_subfolders),
                 merge_related_files: Some(s.merge_related_files),
+                rom_glob: s.rom_glob.clone(),
             },
         )
         .unwrap();
