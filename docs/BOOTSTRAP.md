@@ -2,7 +2,7 @@
 
 `scripts/bootstrap.sh` turns a fresh Arch-based machine (Arch, CachyOS,
 EndeavourOS, Manjaro…) into the console the project is made for: tty1 boots
-into `cage` and `hearthdeck-hero --console`, with RetroArch and its cores,
+into `sway` and `hearthdeck-hero --console`, with RetroArch and its cores,
 Stremio, mpv (with `yt-dlp`, which plays a YouTube trailer in Watch's Trailer
 tab), Dolphin, PCSX2, rclone, luakit and Ludusavi installed and
 configured.
@@ -54,7 +54,7 @@ names, comma separated (`--only app,retroarch`, `--skip audio,mounts`).
 | `mounts` | Offers the unmounted filesystems it finds (or takes `--mount UUID=<uuid>=/path`) and adds them to fstab with `nofail` and `x-systemd.automount` | `/etc/fstab`, `/mnt/…` |
 | `tmdb` | Asks for this app's TMDB API key (free from themoviedb.org → Settings → API → Developer) and the optional v4 read token, and stores both 0600; each is skipped when its file already has one | `~/.config/hearthdeck/tmdb-api-key`, `~/.config/hearthdeck/tmdb-access-token` |
 | `simkl` | Asks for this app's Simkl client id (free from simkl.com → Apps → Developers; an AUTH V2 *TV, devices & command line* app) and stores it 0600; skipped when the file already has one | `~/.config/hearthdeck/simkl-client-id` |
-| `session` | Disables display managers (asks first), turns `seatd` off, enables tty1 autologin and adds the kiosk block to the account's profile | `/etc/systemd/system/getty@tty1.service.d/autologin.conf`, `~/.bash_profile`, `~/.hushlogin` |
+| `session` | Disables display managers (asks first), turns `seatd` off, writes the sway kiosk session, enables tty1 autologin and adds the kiosk block to the account's profile | `/etc/systemd/system/getty@tty1.service.d/autologin.conf`, `~/.config/hearthdeck-session/sway.conf`, `~/.config/hearthdeck-session/console.sh`, `~/.bash_profile`, `~/.hushlogin` |
 | `lockdown` | Takes the console account out of `wheel`, but only when another account can still administer the machine | `/etc/group` |
 
 A few deliberate choices:
@@ -67,15 +67,26 @@ A few deliberate choices:
   or a program trips on when it needs to create a settings folder there; the
   summary ends by naming anything that is still root's, with the one `chown -R`
   command that fixes it (mounts inside the home are left out).
-- **`seatd` is not installed.** `cage` uses `systemd-logind` on these systems;
+- **`seatd` is not installed.** `sway` uses `systemd-logind` on these systems;
   an old `seatd` that is enabled is turned off instead.
+- **The kiosk session is sway, not cage.** The in-game overlay, its notices and
+  the controller notice are Wayland *layer-shell* surfaces; cage does not
+  implement that protocol, so the overlay could not open on a cage session
+  (Settings → Overlay said the desktop could not draw over games). sway is the
+  smallest wlroots compositor that does implement it, and the app already reads
+  displays through `wlr-randr`. Its config
+  (`~/.config/hearthdeck-session/sway.conf`) opens every toplevel fullscreen
+  without a frame and hides the pointer after a second, and
+  `console.sh` records the console's exit status and ends sway, so the retry
+  below still works.
 - **Stremio needs no service of its own.** The app finds and starts the headless
   Stremio runtime when Watch needs it (`crates/watch/src/service.rs`), so the
   package is all the setup it needs.
 - **The kiosk block restarts the console at most three times.** After a crash
-  the log is on screen and in `~/.local/state/hearthdeck/kiosk.log`; after three
-  failures the login shell stays, so the machine is debuggable instead of
-  flickering.
+  the console's own exit status is in
+  `~/.local/state/hearthdeck/console.status`; the log is on screen and in
+  `~/.local/state/hearthdeck/kiosk.log`; after three failures the login shell
+  stays, so the machine is debuggable instead of flickering.
 - **libretro profiles are matched by device name**, so installing both the Xbox
   and PlayStation families is harmless: a profile for a pad you do not own is
   never used.
@@ -142,9 +153,17 @@ at the machine first and the rest is a question. Three things are worth knowing:
   enabled display managers. On a box that is working, answer no to either; the
   rest still runs. `--no-update` skips the upgrade without asking.
 - **An older, hand-written kiosk block is reported, not touched.** If
-  `~/.bash_profile` already starts cage without the bootstrap's markers, it runs
-  before the managed block and `exec`s, so the managed one is never reached. The
-  run warns and prints the `mv` that gets you onto the managed block.
+  `~/.bash_profile` already starts `cage` or `sway` without the bootstrap's
+  markers, it runs before the managed block and `exec`s, so the managed one is
+  never reached. The run warns and prints the `mv` that gets you onto the
+  managed block.
+- **A TV box that still boots cage switches with one run.** `cage` has no
+  layer-shell, so the overlay cannot open there. Re-run
+  `sudo scripts/bootstrap.sh --only packages,session`: the `packages` step
+  installs `sway` and the `session` step replaces the managed kiosk block and
+  writes `~/.config/hearthdeck-session/`; the display-manager and autologin
+  settings are left as they are. An unmanaged cage block in `~/.bash_profile`
+  is reported, not deleted (the bullet above).
 
 If the app was installed by hand (a binary in `~/.local/bin` rather than a
 package), a run that includes the `app` step installs the system package into
@@ -266,6 +285,7 @@ Each part is independent; remove only what you want to undo.
 | Display managers disabled | `sudo systemctl enable --now sddm` (or `gdm`, `lightdm`, `cosmic-greeter`…) |
 | tty1 autologin | `sudo rm /etc/systemd/system/getty@tty1.service.d/autologin.conf && sudo systemctl daemon-reload` |
 | Kiosk block | Delete the `# >>> hearthdeck-hero kiosk >>>` … `# <<< hearthdeck-hero kiosk <<<` block from `~/.bash_profile` |
+| Kiosk session files | `rm -r ~/.config/hearthdeck-session` (the sway config and the console launcher) |
 | Sound card profile | `rm ~/.config/systemd/user/hearthdeck-audio-profile.service ~/.config/systemd/user/default.target.wants/hearthdeck-audio-profile.service` |
 | External mount | Remove the `UUID=… /mnt/…` line and its `# Hearthdeck Hero:` comment from `/etc/fstab`, then `sudo systemctl daemon-reload` |
 | Ludusavi emulator manifests | Remove the `secondary` entries and the emulator roots from `~/.config/ludusavi/config.yaml` (or restore its `.bak` file); `~/.config/ludusavi/manifests/` can be deleted |
@@ -282,10 +302,17 @@ whole transcript is in `/var/log/hearthdeck-bootstrap.log`.
 
 **The console does not start.** On a keyboard, `Ctrl+Alt+F2` gives a second
 terminal (autologin is only on tty1) and `Ctrl+Alt+F1` goes back. The app's own
-output is in `~/.local/state/hearthdeck/kiosk.log`; the session units are in
+output is in `~/.local/state/hearthdeck/kiosk.log`; the console's exit status is
+in `console.status` beside it; the session units are in
 `journalctl -b -u getty@tty1`. The usual causes are a missing Vulkan driver, a
-display manager that is still enabled, or `cage` failing on a machine without a
+display manager that is still enabled, or `sway` failing on a machine without a
 usable DRM node (`/dev/dri`).
+
+**The overlay says the desktop cannot draw over games.** That message means the
+compositor has no layer-shell. On the TV the session must be the sway one from
+`~/.config/hearthdeck-session/sway.conf` (a box that still starts `cage` — the
+old session — needs `sudo scripts/bootstrap.sh --only packages,session`). The
+`Session:` line of the app's log names the compositor it is running on.
 
 **RetroArch is windowed or the picture is wrong.** The bootstrap sets
 `video_fullscreen = "true"` and `video_windowed_fullscreen = "false"`. If the

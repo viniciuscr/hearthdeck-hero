@@ -7,7 +7,7 @@
 # (RetroArch and cores, Stremio, mpv with yt-dlp, Dolphin, PCSX2, rclone, luakit,
 # Ludusavi), installs Hearthdeck Hero itself, sets up RetroArch (controller
 # profiles and screen settings), picks the sound card profile, mounts external
-# disks, and makes tty1 boot straight into `cage` + `hearthdeck-hero --console`.
+# disks, and makes tty1 boot straight into `sway` + `hearthdeck-hero --console`.
 # At the end it can take the admin rights away from the console account.
 #
 # Root installs packages and writes under /etc; everything in the console
@@ -44,7 +44,7 @@ HD_SUDO_DROPIN="${HD_SUDO_DROPIN:-/etc/sudoers.d/99-hearthdeck-bootstrap}"
 # `pacman -S` argument lists. Every name is in Arch's `extra` (or CachyOS,
 # which mirrors it); the AUR ones are handled separately.
 readonly -a HD_PKGS_SESSION=(
-  cage xorg-xwayland dbus polkit xdg-desktop-portal xdg-desktop-portal-gtk
+  sway xorg-xwayland dbus polkit xdg-desktop-portal xdg-desktop-portal-gtk
   pipewire pipewire-alsa pipewire-pulse wireplumber ttf-dejavu noto-fonts
 )
 readonly -a HD_PKGS_EMULATION=(
@@ -1875,19 +1875,20 @@ mount_add() {
   run findmnt --target "$path" --noheadings --output SOURCE,TARGET,FSTYPE || true
 }
 
-# A profile that starts cage without the bootstrap's markers came from the
-# hand-written setup (or someone's own attempt). It runs first and `exec`s, so
-# the managed block below it would never run. It is not ours to delete, so say
-# exactly what to do instead of guessing.
+# A profile that starts the console session (cage or sway) without the
+# bootstrap's markers came from the hand-written setup (or someone's own
+# attempt). It runs first and `exec`s, so the managed block below it would
+# never run. It is not ours to delete, so say exactly what to do instead of
+# guessing.
 detect_legacy_kiosk() {
   local file="$1"
   [[ -f $file ]] || return 0
   grep -qxF -- "$HD_MARK_BEGIN" "$file" && return 0
-  if grep -qE 'dbus-run-session[[:space:]]+cage|cage[[:space:]]+(-s|--)' "$file"; then
-    warn "$file already starts cage, without the bootstrap's markers"
+  if grep -qE 'dbus-run-session[[:space:]]+(cage|sway)|(^|[[:space:]])(cage|sway)[[:space:]]+(-s|--|-c)' "$file"; then
+    warn "$file already starts the console session without the bootstrap's markers"
     warn "that block runs first and execs, so the new block below it will not run"
     warn "rename it aside (mv $file $file.old) and re-run --only session to switch"
-    note "kept the unmanaged cage block already in $file"
+    note "kept the unmanaged console block already in $file"
   fi
 }
 
@@ -1897,8 +1898,8 @@ step_session() {
   local -a managers=()
   home=$(home_or_default "$user")
 
-  if ! command -v cage >/dev/null 2>&1; then
-    warn "cage is not installed; the console session will not start"
+  if ! command -v sway >/dev/null 2>&1; then
+    warn "sway is not installed; the console session will not start"
   fi
 
   mapfile -t managers < <(enabled_display_managers)
@@ -1917,10 +1918,52 @@ step_session() {
   fi
 
   if systemctl is-enabled --quiet seatd.service 2>/dev/null; then
-    info "cage uses systemd-logind here, so seatd is not needed"
+    info "sway uses systemd-logind here, so seatd is not needed"
     run systemctl disable --now seatd.service
     note "disabled seatd"
   fi
+
+  # The kiosk session itself. sway is what makes the in-game overlay possible:
+  # it implements layer-shell (cage does not), which the overlay panel, its
+  # notices and the controller notice are drawn on.
+  local owner="$user:$user" session_dir="$home/.config/hearthdeck-session" wrote=0
+  info "kiosk session files: $session_dir"
+  write_if_changed "$session_dir/sway.conf" "$owner" "0644" <<CONF
+# Hearthdeck Hero kiosk session. Managed by scripts/bootstrap.sh: re-run
+# "sudo scripts/bootstrap.sh --only session" to update it, or delete the
+# folder for a plain login shell back.
+#
+# The console is the only UI, as it was under cage: every toplevel it starts
+# (a game, RetroArch, mpv, Stremio) opens fullscreen without a frame. Unlike
+# cage, sway implements layer-shell, so the in-game overlay, its notices and
+# the controller notice can float above them.
+default_border none
+default_floating_border none
+focus_follows_mouse no
+mouse_warping none
+seat seat0 hide_cursor 1000
+
+for_window [shell="xdg_shell"] fullscreen enable
+for_window [shell="xwayland"] fullscreen enable
+
+exec $home/.config/hearthdeck-session/console.sh
+CONF
+  [[ $HD_WROTE -eq 1 ]] && wrote=1
+  write_if_changed "$session_dir/console.sh" "$owner" "0755" <<'CONSOLE'
+#!/bin/sh
+# Started by the kiosk sway config in this folder. Runs the console, records
+# the status it exits with (the tty1 profile decides whether to retry) and
+# ends sway, which cage used to do by itself.
+state="${XDG_STATE_HOME:-$HOME/.local/state}/hearthdeck"
+mkdir -p "$state"
+status_file="$state/console.status"
+rm -f "$status_file"
+/usr/bin/hearthdeck-hero --console
+printf '%s\n' "$?" >"$status_file"
+swaymsg exit >/dev/null 2>&1 || true
+CONSOLE
+  [[ $HD_WROTE -eq 1 ]] && wrote=1
+  [[ $wrote -eq 1 ]] && note "kiosk session in $session_dir (sway config and console launcher)"
 
   local block="$WORK_DIR/bash-profile.$$"
   detect_legacy_kiosk "$home/.bash_profile"
@@ -1928,23 +1971,31 @@ step_session() {
 # >>> hearthdeck-hero kiosk >>>
 # Managed by the Hearthdeck Hero bootstrap. Re-run it to update this block;
 # delete the block to get a plain login shell back.
-# On the first virtual terminal, hand the screen to cage and the console.
+# On the first virtual terminal, hand the screen to sway and the console.
 if [ -z "${WAYLAND_DISPLAY:-}" ] && [ "$(tty 2>/dev/null)" = "/dev/tty1" ] && [ -x /usr/bin/hearthdeck-hero ]; then
   export LIBSEAT_BACKEND=logind
   export BROWSER=luakit
-  console_log="$HOME/.local/state/hearthdeck/kiosk.log"
-  mkdir -p "$HOME/.local/state/hearthdeck"
+  session_dir="$HOME/.config/hearthdeck-session"
+  state_dir="$HOME/.local/state/hearthdeck"
+  console_log="$state_dir/kiosk.log"
+  console_status="$state_dir/console.status"
+  mkdir -p "$state_dir"
   # The DRM node can appear a moment after getty starts; give it up to 10s.
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     if [ -e /dev/dri/card0 ] || [ -e /dev/dri/card1 ]; then break; fi
     sleep 1
   done
   # A crash is retried, but not forever: after three tries the shell stays,
-  # so the log can be read instead of watching the screen flicker.
+  # so the log can be read instead of watching the screen flicker. The status
+  # is the console's own (console.sh writes it); sway's would only say that it
+  # was asked to end.
   attempt=0
   while [ "$attempt" -lt 3 ]; do
-    dbus-run-session cage -s -- /usr/bin/hearthdeck-hero --console >>"$console_log" 2>&1
-    status=$?
+    rm -f "$console_status"
+    dbus-run-session sway -c "$session_dir/sway.conf" >>"$console_log" 2>&1
+    status=$(cat "$console_status" 2>/dev/null || echo 1)
+    case "$status" in '' | *[!0-9]*) status=1 ;; esac
+    rm -f "$console_status"
     [ "$status" -eq 0 ] && break
     attempt=$((attempt + 1))
     printf '%s console exited with %s; retry %s/3\n' "$(date '+%F %T')" "$status" "$attempt" >>"$console_log"
@@ -1964,7 +2015,7 @@ PROFILE
 
   # Only after the block is in place: otherwise tty1 would autologin into a
   # plain shell and the TV would look broken.
-  info "tty1 will log in $user and start cage + $HD_APP_BIN --console"
+  info "tty1 will log in $user and start sway + $HD_APP_BIN --console"
   write_if_changed "/etc/systemd/system/getty@tty1.service.d/autologin.conf" "root:root" "0644" <<EOF
 [Service]
 ExecStart=
@@ -2203,7 +2254,7 @@ plan() {
   say "  RetroArch   $CONTROLLER controller profiles, fullscreen on"
   say "  sound       the card profile you pick, re-applied at every login"
   say "  storage     ${#MOUNTS[@]} disk(s) given on the command line, or picked interactively"
-  say "  session     tty1 autologin -> cage -> $HD_APP_BIN --console"
+  say "  session     tty1 autologin -> sway -> $HD_APP_BIN --console"
   say "  tmdb        this app's TMDB API key, asked once (free from themoviedb.org), kept 0600"
   say "  simkl       this app's Simkl client id, asked once (free from simkl.com), kept 0600"
   if [[ $LOCKDOWN -eq 1 ]]; then
@@ -2282,7 +2333,7 @@ summary() {
 
   say ""
   local check
-  for check in "$HD_APP_BIN" /usr/bin/cage /usr/bin/retroarch /usr/bin/mpv; do
+  for check in "$HD_APP_BIN" /usr/bin/sway /usr/bin/retroarch /usr/bin/mpv; do
     if [[ -x $check ]]; then
       say "  ${C_GREEN}✓${C_RESET} $check"
     else
