@@ -17,6 +17,7 @@ use heronite_data::smart_groups::SmartGroups;
 use heronite_data::{CollectionGame, Library};
 
 use super::super::CollectionView;
+use super::layouts::DrawnOrder;
 use crate::console::theme_rows;
 
 /// One row of covers.
@@ -120,6 +121,11 @@ pub(super) struct SourceCache {
     view: Option<Arc<Vec<Arc<CollectionGame>>>>,
     games: HashMap<String, Arc<Vec<Arc<CollectionGame>>>>,
     shelves: HashMap<String, Arc<Vec<Shelf>>>,
+    /// The order each shelf of the library was drawn in, by space, source and
+    /// kind. Kept across the rebuilds a reload causes: a page landing appends
+    /// to a row and never re-sorts what the person is scrolling
+    /// ([`DrawnOrder`]).
+    shelf_orders: HashMap<String, DrawnOrder>,
 }
 
 impl SourceCache {
@@ -325,8 +331,9 @@ impl CollectionView {
         let shelves: Vec<Shelf> = specs
             .iter()
             .filter_map(|spec| {
-                let mut keys = keys(self.shelf_games(lib, &games, &spec.kind));
-                let total = keys.len();
+                let fresh = self.drawn_shelf(source, &spec.kind, keys(self.shelf_games(lib, &games, &spec.kind)));
+                let total = fresh.len();
+                let mut keys = fresh;
                 keys.truncate(limit);
                 (!keys.is_empty()).then(|| Shelf {
                     title: theme_rows::shelf_title(self.space, spec, |v| self.shelf_name(lib, v)).into(),
@@ -343,6 +350,16 @@ impl CollectionView {
             return self.watch_home_rails(&games);
         }
         shelves
+    }
+
+    /// The order shelf `kind` of `source` draws in: append-only while the
+    /// library reloads, so a catalogue page landing never re-sorts a row the
+    /// person is scrolling. The sort applies in full when it changes a kept
+    /// title's place (something was played) or the view is new.
+    fn drawn_shelf(&self, source: &str, kind: &str, fresh: Vec<SharedString>) -> Vec<SharedString> {
+        let mut cache = self.console.sources.borrow_mut();
+        let key = format!("{:?}|{source}|{kind}", self.space);
+        cache.shelf_orders.entry(key).or_default().arrange(fresh)
     }
 
     /// The Watch space's first page, in the settings' order: a media provider's

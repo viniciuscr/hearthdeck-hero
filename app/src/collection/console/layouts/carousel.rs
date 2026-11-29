@@ -191,6 +191,15 @@ pub(crate) struct Nav {
     shown: Option<Instant>,
     /// A press ended the fan: the covers are in place.
     fan_done: bool,
+    /// The title the focus is on, by key: a reload rebuilds the covers and the
+    /// focus follows the title, never the index.
+    anchor: super::FocusAnchor,
+    /// The order the covers last drew in: a page landing appends to it instead
+    /// of re-sorting the row under the person (`DrawnOrder`).
+    order: super::DrawnOrder,
+    /// The view that order was built for (the tab's source and the pill): any
+    /// change of them is a new list, sorted in full.
+    order_for: Option<(String, usize)>,
 }
 
 impl Nav {
@@ -606,14 +615,16 @@ impl CollectionView {
         if filter == pill {
             return;
         }
-        let all = self.carousel_keys(spec, filter);
+        let all = self.carousel_keys(tab, spec, filter);
         let keep = all.get(index.min(all.len().saturating_sub(1))).cloned();
-        let at = keep.and_then(|k| self.carousel_keys(spec, pill).iter().position(|x| *x == k)).unwrap_or(0);
+        let at = keep.and_then(|k| self.carousel_keys(tab, spec, pill).iter().position(|x| *x == k)).unwrap_or(0);
         self.tab_nav(tab).carousel.set_filter(pill, at);
     }
 
-    /// The games of the tab that pass pill `filter`, sorted A–Z.
-    fn carousel_keys(&self, spec: &TabSpec, filter: usize) -> Vec<SharedString> {
+    /// The games of the tab that pass pill `filter`, sorted A–Z — then kept in
+    /// the order the covers were drawn in while the library reloads, so a
+    /// catalogue page landing appends instead of turning the carousel.
+    fn carousel_keys(&mut self, tab: usize, spec: &TabSpec, filter: usize) -> Vec<SharedString> {
         let Some(lib) = self.lib.as_ref() else { return Vec::new() };
         let playing = |g: &CollectionGame| {
             self.playing.contains_key(&g.app_name)
@@ -631,7 +642,14 @@ impl CollectionView {
                 _ => true,
             })
             .collect();
-        keys(by_title(self.collapse_copies(lib, picked)))
+        let fresh = keys(by_title(self.collapse_copies(lib, picked)));
+        let nav = &mut self.tab_nav(tab).carousel;
+        let wanted = (spec.source.clone(), filter);
+        if nav.order_for.as_ref() != Some(&wanted) {
+            nav.order.reset();
+            nav.order_for = Some(wanted);
+        }
+        nav.order.arrange(fresh)
     }
 
     /// The rail letter of `key`'s game (`#` for digits and symbols).
@@ -653,11 +671,15 @@ impl CollectionView {
     pub(super) fn render_carousel(&mut self, tab: usize, spec: &TabSpec, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = look::theme();
         let filter = self.tab_nav(tab).carousel.filter.min(FILTERS.len() - 1);
-        let all = self.carousel_keys(spec, filter);
+        let all = self.carousel_keys(tab, spec, filter);
         let n = all.len();
         let loaded = self.lib.is_some();
         let nav = &mut self.tab_nav(tab).carousel;
+        // A reload rebuilds the covers: the focus follows the **title** it was
+        // on, never the index, so the carousel cannot turn under the person.
+        nav.anchor.follow(&all, &mut nav.index);
         nav.index = nav.index.min(n.saturating_sub(1));
+        nav.anchor.record(&all, nav.index);
         let shown = *nav.shown.get_or_insert_with(Instant::now);
         // Nothing to turn: the filters have the focus (worked out, not kept:
         // the list is empty for a moment while the library loads).
@@ -959,11 +981,12 @@ impl CollectionView {
     pub(super) fn carousel_pad(&mut self, tab: usize, spec: &TabSpec, pad: Pad, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let theme = look::theme();
         let filter = self.tab_nav(tab).carousel.filter.min(FILTERS.len() - 1);
-        let all = self.carousel_keys(spec, filter);
+        let all = self.carousel_keys(tab, spec, filter);
         let n = all.len();
         let loaded = self.lib.is_some();
         let (i, pills) = {
-            let nav = &self.tab_nav(tab).carousel;
+            let nav = &mut self.tab_nav(tab).carousel;
+            nav.anchor.follow(&all, &mut nav.index);
             (nav.index.min(n.saturating_sub(1)), nav.on_pills(n, loaded))
         };
         // A new filter: the focused game stays when it passes it.
@@ -1023,6 +1046,7 @@ impl CollectionView {
         if to != i {
             nav.from = if to > i { 1. } else { -1. };
             nav.index = to;
+            nav.anchor.record(&all, to);
             nav.end_fan();
         }
         true

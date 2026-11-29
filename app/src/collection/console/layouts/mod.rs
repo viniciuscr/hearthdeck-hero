@@ -15,6 +15,7 @@ mod spotlight;
 mod wheel;
 mod xbox;
 
+use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -83,6 +84,96 @@ pub(crate) fn step(i: usize, n: usize, delta: isize, wrap: bool) -> usize {
         j.rem_euclid(n as isize) as usize
     } else {
         j.clamp(0, n as isize - 1) as usize
+    }
+}
+
+/// The order a list was drawn in, kept while its view stays the same.
+///
+/// The library is loaded again whenever a catalogue page lands, a mark is kept
+/// or a source sync rewrites a file — often a dozen times while the person is
+/// scrolling a catalogue tab. Sorting from scratch on each load moves every
+/// cover that sorts after a title that just arrived: the screen shuffles under
+/// the person's eyes and their place is lost. So the drawn list is
+/// **append-only** for as long as the view is: a title on screen keeps its
+/// place, a new title joins at the end, and the sort is applied anew only when
+/// the person changes the view (`reset`) or when a kept title's sort value moved
+/// it among the others (something was played).
+#[derive(Debug, Default)]
+pub(crate) struct DrawnOrder {
+    /// The order the list is drawn in.
+    keys: Vec<SharedString>,
+    /// The sorted keys the drawn order was last reconciled against: the two
+    /// answer "did a title on screen change its place in the sort?".
+    sorted: Vec<SharedString>,
+}
+
+impl DrawnOrder {
+    /// Forgets the drawn order: the next list is a new one, sorted in full
+    /// (the person changed the sort, a filter, the search or the tab).
+    pub(crate) fn reset(&mut self) {
+        self.keys.clear();
+        self.sorted.clear();
+    }
+
+    /// The order to draw `fresh` (the newly sorted keys) in.
+    pub(crate) fn arrange(&mut self, fresh: Vec<SharedString>) -> Vec<SharedString> {
+        if self.keys.is_empty() {
+            self.keys = fresh.clone();
+            self.sorted = fresh.clone();
+            return fresh;
+        }
+        let fresh_set: HashSet<&SharedString> = fresh.iter().collect();
+        let drawn_set: HashSet<&SharedString> = self.keys.iter().collect();
+        // The titles on screen, in the sort's order before and after this load:
+        // a difference is a title whose sort value moved (one was played), and
+        // half a sort would read as a list that shuffled itself.
+        let before: Vec<&SharedString> = self.sorted.iter().filter(|key| fresh_set.contains(key)).collect();
+        let after: Vec<&SharedString> = fresh.iter().filter(|key| drawn_set.contains(key)).collect();
+        if before != after {
+            self.keys = fresh.clone();
+            self.sorted = fresh.clone();
+            return fresh;
+        }
+        // Only arrivals and departures: the drawn list keeps its order and what
+        // the reload brought joins at the end.
+        let mut out: Vec<SharedString> = self.keys.iter().filter(|key| fresh_set.contains(key)).cloned().collect();
+        out.extend(fresh.iter().filter(|key| !drawn_set.contains(key)).cloned());
+        self.keys = out.clone();
+        self.sorted = fresh;
+        out
+    }
+}
+
+/// The title a list's focus is on, by key: a reload rebuilds the list, and the
+/// focus follows the **title**, never the index, so what the person is on does
+/// not change under them. `None` for a focus that is not a title (a "View all"
+/// or "My games" tile, a filter chip).
+#[derive(Debug, Default)]
+pub(crate) struct FocusAnchor(Option<SharedString>);
+
+impl FocusAnchor {
+    /// Records the title at `keys[i]` (none when `i` is past the titles: a
+    /// tile that is not a title keeps only its clamped place).
+    pub(crate) fn record(&mut self, keys: &[SharedString], i: usize) {
+        self.0 = keys.get(i).cloned();
+    }
+
+    /// Forgets the title (the view is new, or the focus is not on one).
+    pub(crate) fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    /// Holds `key` (a click or a hover moved the focus there).
+    pub(crate) fn hold(&mut self, key: &SharedString) {
+        self.0 = Some(key.clone());
+    }
+
+    /// Puts `index` back on the title it was on, when `keys` still holds it.
+    /// The caller clamps: a list may allow one past its titles.
+    pub(crate) fn follow(&self, keys: &[SharedString], index: &mut usize) {
+        if let Some(at) = self.0.as_ref().and_then(|anchor| keys.iter().position(|key| key == anchor)) {
+            *index = at;
+        }
     }
 }
 
@@ -333,12 +424,16 @@ fn top_recent(games: &[Arc<CollectionGame>], k: usize) -> Vec<Arc<CollectionGame
 pub(crate) struct ShelfLines {
     cols: Vec<usize>,
     glides: Vec<Glide>,
+    /// The title each shelf's focus is on: a reload rebuilds the rows, and the
+    /// focus follows the **title**, so a page landing never moves it.
+    anchors: Vec<FocusAnchor>,
 }
 
 impl ShelfLines {
     /// Room for `n` shelves.
     fn fit(&mut self, n: usize) {
         self.cols.resize(n, 0);
+        self.anchors.resize_with(n, FocusAnchor::default);
         while self.glides.len() < n {
             self.glides.push(Glide::new(Axis::X));
         }
@@ -353,8 +448,18 @@ impl ShelfLines {
     /// tile, one more column.
     fn sync_with(&mut self, shelves: &[Shelf], more: bool) {
         self.fit(shelves.len());
-        for (col, s) in self.cols.iter_mut().zip(shelves) {
-            *col = (*col).min(columns(s, more) - 1);
+        for ((col, anchor), s) in self.cols.iter_mut().zip(&self.anchors).zip(shelves) {
+            anchor.follow(&s.keys, col);
+            *col = (*col).min(columns(s, more).saturating_sub(1));
+        }
+    }
+
+    /// Records the cover shelf `si` is on (`ci`; past its titles, the "View
+    /// all" tile, which has no key).
+    fn record(&mut self, shelves: &[Shelf], si: usize, ci: usize) {
+        self.fit(shelves.len());
+        if let Some(anchor) = self.anchors.get_mut(si) {
+            anchor.record(&shelves[si].keys, ci);
         }
     }
 }
@@ -451,6 +556,7 @@ impl CollectionView {
         }
         let si = nav.shelf;
         let ci = nav.lines.cols[si].min(columns(&shelves[si], more) - 1);
+        nav.lines.record(&shelves, si, ci);
         if (si, ci) != (before_shelf, before) {
             nav.moves += 1;
             nav.from = match pad {
@@ -490,7 +596,9 @@ impl CollectionView {
 
 #[cfg(test)]
 mod tests {
-    use super::{columns, step, Shelf, ShelfLines};
+    use gpui_kit::SharedString;
+
+    use super::{columns, step, DrawnOrder, FocusAnchor, Shelf, ShelfLines};
 
     fn shelf(shown: usize, total: usize) -> Shelf {
         Shelf { title: "s".into(), keys: (0..shown).map(|i| i.to_string().into()).collect(), total, kind: "installed".into() }
@@ -522,6 +630,84 @@ mod tests {
         // Down to shelf 2, which keeps its column 5, then left to 3.
         assert_eq!(shelf_click(0, &cols, 2, 3), [Pad::Down, Pad::Down, Pad::Left, Pad::Left]);
         assert_eq!(shelf_click(2, &cols, 1, 0), [Pad::Up]);
+    }
+
+    /// A page landing appends: the titles on screen keep their place, so a
+    /// catalogue tab cannot re-sort itself while the person scrolls it (the
+    /// library is reloaded once per page).
+    #[test]
+    fn a_reload_appends_titles_and_never_re_sorts_the_drawn_list() {
+        let keys = |ids: &[&str]| ids.iter().map(|id| SharedString::from(*id)).collect::<Vec<_>>();
+        let mut order = DrawnOrder::default();
+        assert_eq!(order.arrange(keys(&["tt1", "tt3", "tt5"])), keys(&["tt1", "tt3", "tt5"]));
+
+        // Twenty titles arrived sorted between the drawn ones: they join at the
+        // end instead of pushing every cover down a place.
+        assert_eq!(
+            order.arrange(keys(&["tt1", "tt2", "tt3", "tt4", "tt5"])),
+            keys(&["tt1", "tt3", "tt5", "tt2", "tt4"]),
+            "a page landing never re-sorts what the person is scrolling"
+        );
+        // Asking again with the same library changes nothing.
+        assert_eq!(order.arrange(keys(&["tt1", "tt2", "tt3", "tt4", "tt5"])), keys(&["tt1", "tt3", "tt5", "tt2", "tt4"]));
+
+        // A title left: the rest keep their place.
+        assert_eq!(order.arrange(keys(&["tt1", "tt2", "tt3", "tt4"])), keys(&["tt1", "tt3", "tt2", "tt4"]));
+
+        // A kept title was played and its sort value moved it: the sort applies
+        // anew, once, instead of leaving half the list behind.
+        assert_eq!(order.arrange(keys(&["tt4", "tt1", "tt2", "tt3"])), keys(&["tt4", "tt1", "tt2", "tt3"]));
+
+        // The person changes the sort or a filter: a new list, sorted in full.
+        order.reset();
+        assert_eq!(order.arrange(keys(&["tt2", "tt1"])), keys(&["tt2", "tt1"]));
+    }
+
+    /// The focus follows the **title** a reload rebuilds the list under, never
+    /// the index it had.
+    #[test]
+    fn the_focus_follows_the_title_not_the_index() {
+        let keys = |ids: &[&str]| ids.iter().map(|id| SharedString::from(*id)).collect::<Vec<_>>();
+        let mut anchor = FocusAnchor::default();
+        let mut index = 1;
+        anchor.follow(&keys(&["a", "b", "c"]), &mut index);
+        anchor.record(&keys(&["a", "b", "c"]), index);
+        // Two titles landed above the one the person is on.
+        anchor.follow(&keys(&["x", "y", "a", "b", "c"]), &mut index);
+        assert_eq!(index, 3, "still on \"b\"");
+        // The title left: the caller clamps, the anchor moves nothing.
+        anchor.follow(&keys(&["x", "y"]), &mut index);
+        assert_eq!(index, 3);
+        // A click holds another title.
+        anchor.hold(&keys(&["x", "y"])[1]);
+        anchor.follow(&keys(&["z", "y"]), &mut index);
+        assert_eq!(index, 1);
+        // A new view forgets it.
+        anchor.clear();
+        index = 0;
+        anchor.follow(&keys(&["z", "y"]), &mut index);
+        assert_eq!(index, 0);
+    }
+
+    /// A row rebuilt with covers inserted before the focused one keeps the
+    /// focus on that cover: a page landing never moves a shelf's focus.
+    #[test]
+    fn a_shelf_keeps_the_cover_the_focus_was_on() {
+        let shelf = |ids: &[&str]| Shelf {
+            title: "s".into(),
+            keys: ids.iter().map(|id| SharedString::from(*id)).collect(),
+            total: ids.len(),
+            kind: "installed".into(),
+        };
+        let mut lines = ShelfLines::default();
+        let drawn = [shelf(&["a", "b", "c"])];
+        lines.sync_with(&drawn, false);
+        lines.cols[0] = 1;
+        lines.record(&drawn, 0, 1);
+
+        let grown = [shelf(&["x", "y", "a", "b", "c"])];
+        lines.sync_with(&grown, false);
+        assert_eq!(lines.cols[0], 3, "the focus is still on \"b\"");
     }
 
     #[test]

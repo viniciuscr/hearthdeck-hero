@@ -42,7 +42,13 @@ pub(crate) struct Nav {
     /// The title the focus is on, by key. A page landing rebuilds the list; the
     /// focus follows the **title**, never the index, so what the person is on
     /// does not change under them.
-    anchor: Option<SharedString>,
+    anchor: super::FocusAnchor,
+    /// The order the grid last drew. A page landing appends to it instead of
+    /// sorting the whole list again while the person scrolls (`DrawnOrder`).
+    order: super::DrawnOrder,
+    /// The view that order was built for (the search and the filters): any
+    /// change of them is a new list, which sorts in full.
+    order_for: Option<(String, Filters)>,
 }
 
 impl Default for Nav {
@@ -55,7 +61,9 @@ impl Default for Nav {
             reveal: false,
             restart: false,
             cols: 6,
-            anchor: None,
+            anchor: super::FocusAnchor::default(),
+            order: super::DrawnOrder::default(),
+            order_for: None,
         }
     }
 }
@@ -64,18 +72,14 @@ impl Nav {
     /// Records the tile the focus moved to (`keys[i]`): what a later rebuild
     /// follows.
     fn anchor_at(&mut self, keys: &[SharedString], i: usize) {
-        self.anchor = keys.get(i).cloned();
+        self.anchor.record(keys, i);
     }
 
     /// Puts the focus back on the title it was on, when the rebuilt list still
     /// holds it; otherwise the index is only clamped. Called before the grid
     /// draws, never by a press: a press sets both the index and the anchor.
     fn follow_anchor(&mut self, keys: &[SharedString]) {
-        if let Some(anchor) = &self.anchor {
-            if let Some(at) = keys.iter().position(|key| key == anchor) {
-                self.index = at;
-            }
-        }
+        self.anchor.follow(keys, &mut self.index);
         self.index = self.index.min(keys.len().saturating_sub(1));
     }
 }
@@ -215,7 +219,7 @@ impl Nav {
         };
         self.index = 0;
         self.toolbar = None;
-        self.anchor = None;
+        self.anchor.clear();
         self.restart = true;
     }
 
@@ -429,7 +433,18 @@ impl CollectionView {
         let watch = self.space == crate::collection::Space::Watch;
         let keys = self.tab_nav(tab).grid.keys(&games, &lib, &cats, &search, watch, fixed_kind);
         self.categories = cats;
-        self.collapse_keys(&lib, keys)
+        let fresh = self.collapse_keys(&lib, keys);
+        // The library is loaded again on every page landing, mark and sync: a
+        // title already drawn keeps its place and what arrived joins at the end,
+        // so the grid cannot re-sort itself under the person scrolling. A new
+        // search or filter set is a new list and sorts in full (`DrawnOrder`).
+        let nav = &mut self.tab_nav(tab).grid;
+        let wanted = (search, nav.filters.clone());
+        if nav.order_for.as_ref() != Some(&wanted) {
+            nav.order.reset();
+            nav.order_for = Some(wanted);
+        }
+        nav.order.arrange(fresh)
     }
 
     /// LT / RT jump by letter: the theme asks for it and the games are
@@ -486,7 +501,11 @@ impl CollectionView {
         nav.cols = cols;
         if nav.restart {
             nav.restart = false;
-            nav.anchor = None;
+            nav.anchor.clear();
+            // The view is the person's again: the sort is applied in full, even
+            // when it is the same sort picked again.
+            nav.order.reset();
+            nav.order_for = None;
             nav.scroll.reset();
         }
         nav.follow_anchor(&keys);
@@ -567,28 +586,16 @@ impl CollectionView {
                 }
             }
         } else {
-            let loading = crate::collection::watch_catalog::feed_kind(&spec.source).is_some_and(|kind| self.watch_feed_loading(kind));
             let scroller = self.grid_scroller(tab, &keys, cols, grid_focus, window);
             let current = game.as_ref().map_or('#', |g| letter_of(&g.sort_key));
+            // A page landing appends to the grid; nothing is announced over it
+            // (the notice this used to draw only pulled the eye off the covers).
             div()
                 .relative()
                 .flex()
                 .flex_1()
                 .min_h_0()
                 .child(div().flex().flex_1().min_h_0().child(scroller.flex_1().min_w_0()).when(rail, |d| d.child(letter_rail(current))))
-                // The notice floats over the grid: appearing or leaving must
-                // never take room from the scroller, or the page shifts under
-                // the person twice for every page that lands.
-                .children(loading.then(|| {
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom(u(6.))
-                        .flex()
-                        .justify_center()
-                        .child(div().px(u(12.)).py(u(5.)).rounded(u(999.)).bg(kit::ink(0.55)).child(kit::caption(tr!("Loading more…"))))
-                }))
                 .into_any_element()
         };
         let list = div().flex().flex_col().flex_1().min_w_0().child(div().flex_none().children(title_line)).child(body);
@@ -629,7 +636,7 @@ impl CollectionView {
                         let nav = &mut this.tab_nav(tab).grid;
                         let moved = nav.toolbar.is_some() || nav.index != j;
                         (nav.toolbar, nav.index, nav.reveal) = (None, j, true);
-                        nav.anchor = Some(target.clone());
+                        nav.anchor.hold(&target);
                         moved
                     });
                     let on = grid_focus && j == index;
@@ -644,7 +651,7 @@ impl CollectionView {
                             let nav = &mut this.tab_nav(tab).grid;
                             let moved = nav.toolbar.is_some() || nav.index != j;
                             (nav.toolbar, nav.index) = (None, j);
-                            nav.anchor = Some(hover.clone());
+                            nav.anchor.hold(&hover);
                             moved
                         }))
                     };
@@ -978,7 +985,7 @@ mod tests {
         assert_eq!(nav.index, 1);
 
         // A filter change clears the anchor, so the next list starts at its top.
-        nav.anchor = None;
+        nav.anchor.clear();
         nav.index = 0;
         nav.follow_anchor(&keys(&["tt9", "tt8"]));
         assert_eq!(nav.index, 0);

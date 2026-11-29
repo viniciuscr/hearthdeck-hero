@@ -5,9 +5,12 @@
 //! goes into the shelves under the row and the whole screen glides up so the
 //! focused shelf sits where the row was (the art stays behind); ↑ returns.
 
+use std::sync::Arc;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::console_theme::{TabSpec, TileShape};
+use heronite_data::CollectionGame;
 use heronite_i18n::{tr, trn};
 
 use super::super::super::CollectionView;
@@ -43,8 +46,17 @@ pub(crate) struct Nav {
     col: usize,
     /// Focused tile of each shelf, and the glide of each.
     lines: super::ShelfLines,
-    /// The focus is on "My games" (for the hints).
+    /// The focus is on "My games" (for the hints, and kept across a reload:
+    /// the tile moves with the row).
     mine: bool,
+    /// The title the row's focus is on, by key: a reload rebuilds the row and
+    /// the focus follows the title, never the index.
+    anchor: super::FocusAnchor,
+    /// The order the row last drew in: a page landing appends to it instead of
+    /// re-sorting the tiles under the person (`DrawnOrder`).
+    row_order: super::DrawnOrder,
+    /// The tab's source the row's order was built for.
+    row_for: Option<String>,
     row: Glide,
     /// The whole screen, up and down.
     screen: Glide,
@@ -57,6 +69,9 @@ impl Default for Nav {
             col: 0,
             lines: super::ShelfLines::default(),
             mine: false,
+            anchor: super::FocusAnchor::default(),
+            row_order: super::DrawnOrder::default(),
+            row_for: None,
             row: Glide::new(Axis::X),
             screen: Glide::new(Axis::Y),
         }
@@ -114,21 +129,43 @@ impl CollectionView {
         }
     }
 
-    pub(super) fn render_xbox(&mut self, tab: usize, spec: &TabSpec, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The tab's games and the row of tiles over them: the most recently played,
+    /// kept in the order they were drawn while the library reloads, so a page
+    /// landing appends instead of re-sorting the row under the person.
+    fn xbox_row(&mut self, tab: usize, spec: &TabSpec) -> (Vec<Arc<CollectionGame>>, Vec<SharedString>) {
         let games = self.console_games(&spec.source);
+        let fresh: Vec<SharedString> = top_recent(&games, RECENT).into_iter().map(|g| SharedString::from(g.key.clone())).collect();
+        let nav = &mut self.tab_nav(tab).xbox;
+        if nav.row_for.as_deref() != Some(spec.source.as_str()) {
+            nav.row_order.reset();
+            nav.row_for = Some(spec.source.clone());
+        }
+        let recent = nav.row_order.arrange(fresh);
+        (games, recent)
+    }
+
+    pub(super) fn render_xbox(&mut self, tab: usize, spec: &TabSpec, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (games, recent) = self.xbox_row(tab, spec);
         if games.is_empty() {
             return super::no_games();
         }
         let theme = look::theme();
-        let recent: Vec<SharedString> = top_recent(&games, RECENT).into_iter().map(|g| SharedString::from(g.key.clone())).collect();
         let shelves = if theme.layouts.xbox_groups { self.console_shelves(&spec.source) } else { Vec::new() };
         let m = self.xbox_metrics(window);
 
         let nav = &mut self.tab_nav(tab).xbox;
-        nav.lines.sync(&shelves);
+        // A reload rebuilds the row: the focus follows the **title** it was on;
+        // "My games" is the last tile and stays there when the row grows.
+        if nav.mine {
+            nav.col = recent.len();
+        } else {
+            nav.anchor.follow(&recent, &mut nav.col);
+        }
         nav.col = nav.col.min(recent.len());
+        nav.lines.sync(&shelves);
         nav.group = nav.group.filter(|g| *g < shelves.len());
         nav.mine = nav.group.is_none() && nav.col == recent.len();
+        nav.anchor.record(&recent, nav.col);
         let (group, col, mine) = (nav.group, nav.col, nav.mine);
         let (cols, rows) = (nav.lines.cols.clone(), nav.lines.glides.clone());
         let (row, screen) = (nav.row.clone(), nav.screen.clone());
@@ -280,15 +317,20 @@ impl CollectionView {
     }
 
     pub(super) fn xbox_pad(&mut self, tab: usize, spec: &TabSpec, pad: Pad, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let games = self.console_games(&spec.source);
+        let (games, recent) = self.xbox_row(tab, spec);
         if games.is_empty() {
             return false;
         }
-        let recent: Vec<SharedString> = top_recent(&games, RECENT).into_iter().map(|g| SharedString::from(g.key.clone())).collect();
         let shelves = if look::theme().layouts.xbox_groups { self.console_shelves(&spec.source) } else { Vec::new() };
         let m = self.xbox_metrics(window);
         let wrap = look::theme().nav.wrap;
         let nav = &mut self.tab_nav(tab).xbox;
+        if nav.mine {
+            nav.col = recent.len();
+        } else {
+            nav.anchor.follow(&recent, &mut nav.col);
+        }
+        nav.col = nav.col.min(recent.len());
         nav.lines.fit(shelves.len());
         nav.group = nav.group.filter(|g| *g < shelves.len());
         let slots = recent.len() + 1;
@@ -330,6 +372,17 @@ impl CollectionView {
             // Up from the row, Down from the last shelf: nowhere to go.
             (Pad::Up | Pad::Down, _) => {}
             _ => return false,
+        }
+        let (col, group) = {
+            let nav = &self.tab_nav(tab).xbox;
+            (nav.col, nav.group)
+        };
+        let nav = &mut self.tab_nav(tab).xbox;
+        nav.mine = group.is_none() && col >= recent.len();
+        nav.anchor.record(&recent, col);
+        if let Some(g) = group {
+            let ci = nav.lines.cols[g];
+            nav.lines.record(&shelves, g, ci);
         }
         true
     }

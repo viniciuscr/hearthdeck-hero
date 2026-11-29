@@ -4,6 +4,28 @@ Status: specification for Phases 0–5. `docs/FORK.md` owns the fork's
 change-control rules; this document owns the Watch feature's definitions and
 the rules that apply while building it.
 
+> **Revision 2026-11-29 — a screen keeps the order it was drawn in while pages
+> land.**
+> A catalogue tab asks for a page whenever the person nears the end of what is
+> loaded, and every page landing reloads the whole library (the catalogue's
+> records have to become `CollectionGame`s). Sorting the list from scratch on
+> each of those loads moved every cover that sorted after a title that had just
+> arrived — measured on one real session: fourteen reloads in twenty seconds
+> while scrolling, the grid reshuffling under the person each time, so the
+> controls felt like they fought the hand. The console layouts now draw through
+> `layouts::DrawnOrder` (`app/src/collection/console/layouts/mod.rs`): the list
+> is **append-only** for as long as its view is — a title already on screen
+> keeps its place, what the reload brought joins at the end, and the sort is
+> applied in full only when the person changes the view (sort, filter, search,
+> tab) or a kept title's sort value moved it (something was played). Every
+> layout draws through it — Grid, Cinema, Carousel, Spotlight, Wheel, Shelves,
+> Xbox and the Dashboard — and the shelf rows through it too
+> (`console/sources.rs`), because a catalogue page lands in all of them. The
+> focus follows the **title**, never the index, in every layout
+> (`layouts::FocusAnchor`), each shelf's focused cover included. A drawn order
+> that shrank only clamps; it never re-sorts. The grid's "Loading more…" pill
+> is gone: pages append silently instead of a notice pulsing over the covers.
+>
 > **Revision 2026-11-28 — the library's order is the backend's, and it is
 > append-only.**
 > The grid's default order (**Popular**) *is* the projection's order: the front

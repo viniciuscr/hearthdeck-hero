@@ -82,6 +82,14 @@ const LOGO_SLIDE: f32 = -30.;
 /// The focus of a Cinema tab.
 pub(crate) struct Nav {
     index: usize,
+    /// The title the focus is on, by key: a reload that re-sorts the row puts
+    /// the focus back on the title, not on the index it had.
+    anchor: super::FocusAnchor,
+    /// The order the row last drew: a page landing appends to it instead of
+    /// re-sorting the row under the person (`DrawnOrder`).
+    order: super::DrawnOrder,
+    /// The tab's source the order was built for: a new source is a new row.
+    order_source: Option<String>,
     row: Glide,
     /// The focus moved; the game's block stays away until then.
     moving_until: Option<Instant>,
@@ -95,12 +103,18 @@ pub(crate) struct Nav {
     view: Glide,
     glides: Vec<Glide>,
     cols: Vec<usize>,
+    /// The title each shelf's focus is on: a reload rebuilds the rows and the
+    /// focus follows the title, never the column.
+    shelf_anchors: Vec<super::FocusAnchor>,
 }
 
 impl Default for Nav {
     fn default() -> Self {
         Self {
             index: 0,
+            anchor: super::FocusAnchor::default(),
+            order: super::DrawnOrder::default(),
+            order_source: None,
             row: Glide::new(Axis::X),
             moving_until: None,
             returns: 0,
@@ -110,11 +124,26 @@ impl Default for Nav {
             view: Glide::new(Axis::Y),
             glides: Vec::new(),
             cols: Vec::new(),
+            shelf_anchors: Vec::new(),
         }
     }
 }
 
 impl Nav {
+    /// Records the tile the focus moved to (`keys[i]`): what a later rebuild
+    /// follows.
+    fn anchor_at(&mut self, keys: &[SharedString], i: usize) {
+        self.anchor.record(keys, i);
+    }
+
+    /// Puts the focus back on the title it was on, when the row still holds it;
+    /// otherwise the index is only clamped. Called before the row draws, never
+    /// by a press: a press sets both the index and the anchor.
+    fn follow_anchor(&mut self, keys: &[SharedString]) {
+        self.anchor.follow(keys, &mut self.index);
+        self.index = self.index.min(keys.len().saturating_sub(1));
+    }
+
     /// The main row has the focus (the wheel moves along it).
     pub(super) fn on_row(&self) -> bool {
         self.level == 0
@@ -123,13 +152,23 @@ impl Nav {
     /// Room for `shelves`, the columns inside them ("View all" one past a cut one).
     fn fit(&mut self, shelves: &[Shelf]) {
         self.cols.resize(shelves.len(), 0);
+        self.shelf_anchors.resize_with(shelves.len(), super::FocusAnchor::default);
         while self.glides.len() < shelves.len() {
             self.glides.push(Glide::new(Axis::X));
         }
-        for (c, s) in self.cols.iter_mut().zip(shelves) {
+        for ((c, anchor), s) in self.cols.iter_mut().zip(&self.shelf_anchors).zip(shelves) {
+            anchor.follow(&s.keys, c);
             *c = (*c).min(s.keys.len() + usize::from(s.cut()) - 1);
         }
         self.level = self.level.min(shelves.len());
+    }
+
+    /// Records the cover shelf `si` is on (past its titles: its "View all"
+    /// tile, which has no key).
+    fn record_shelf(&mut self, si: usize, shelf: &Shelf, col: usize) {
+        if let Some(anchor) = self.shelf_anchors.get_mut(si) {
+            anchor.record(&shelf.keys, col);
+        }
     }
 }
 
@@ -200,8 +239,14 @@ fn order(source: &str, games: &[std::sync::Arc<CollectionGame>]) -> Vec<SharedSt
 }
 
 impl CollectionView {
-    fn cinema_keys(&self, spec: &TabSpec) -> Vec<SharedString> {
-        order(&spec.source, &self.console_games(&spec.source))
+    fn cinema_keys(&mut self, tab: usize, spec: &TabSpec) -> Vec<SharedString> {
+        let fresh = order(&spec.source, &self.console_games(&spec.source));
+        let nav = &mut self.tab_nav(tab).cinema;
+        if nav.order_source.as_deref() != Some(spec.source.as_str()) {
+            nav.order.reset();
+            nav.order_source = Some(spec.source.clone());
+        }
+        nav.order.arrange(fresh)
     }
 
     /// Playtime, last played, where it plays (the store's icon and name),
@@ -379,14 +424,20 @@ impl CollectionView {
     }
 
     pub(super) fn render_cinema(&mut self, tab: usize, spec: &TabSpec, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let all = self.cinema_keys(spec);
+        let all = self.cinema_keys(tab, spec);
         if all.is_empty() {
             return super::no_games();
         }
         let shelves = self.cinema_shelves(spec);
-        let n = all.len();
         let nav = &mut self.tab_nav(tab).cinema;
-        nav.index = nav.index.min(n - 1);
+        // A reload builds the row again: the focus follows the **title** it was
+        // on, never the index, so nothing moves under the person. A title the
+        // sort moved (one was played) takes the row with it, so the focus is
+        // never left off screen.
+        let was = nav.index;
+        nav.follow_anchor(&all);
+        let followed = nav.index != was;
+        nav.anchor_at(&all, nav.index);
         nav.fit(&shelves);
         let moving = nav.moving_until.is_some_and(|t| Instant::now() < t);
         // The focus came to rest: the block comes back, its entrance anew.
@@ -418,6 +469,14 @@ impl CollectionView {
         let tw = th / self.cover_aspect.max(0.5);
         let geo = Geo::new(body_h, th, self.cover_aspect, shelves.len());
         let width = crate::ui::content_size(window).width;
+
+        let k = kit::scale();
+        if followed && level == 0 {
+            let view = f32::from(width) / k;
+            let current = -f32::from(glide.handle().offset().x) / k;
+            let nav = &mut self.tab_nav(tab).cinema;
+            nav.row.jump(Goal::Offset(row_offset(index, tw, side, view, current) * k));
+        }
 
         // The main row: one scrolling line of covers, the ones out of sight empty boxes.
         let seen = super::in_sight(glide.handle().offset().x, tw + GAP, width);
@@ -567,7 +626,7 @@ impl CollectionView {
     }
 
     pub(super) fn cinema_pad(&mut self, tab: usize, spec: &TabSpec, pad: Pad, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let all = self.cinema_keys(spec);
+        let all = self.cinema_keys(tab, spec);
         let n = all.len();
         if n == 0 {
             return false;
@@ -579,6 +638,7 @@ impl CollectionView {
         let view = super::body_width(window);
         let k = kit::scale();
         let nav = &mut self.tab_nav(tab).cinema;
+        nav.follow_anchor(&all);
         nav.fit(&shelves);
         let level = nav.level.min(shelves.len());
         nav.level = level;
@@ -623,6 +683,7 @@ impl CollectionView {
             };
             if to != c {
                 nav.cols[si] = to;
+                nav.record_shelf(si, shelf, to);
                 let current = -f32::from(nav.glides[si].handle().offset().x) / k;
                 let goal = Goal::Offset(row_offset_with(to, geo.shelf_w, SHELF_GAP, side(view), view, current) * k);
                 nav.glides[si].go(goal);
@@ -656,6 +717,7 @@ impl CollectionView {
             let tw = th / self.cover_aspect.max(0.5);
             let nav = &mut self.tab_nav(tab).cinema;
             nav.index = to;
+            nav.anchor_at(&all, to);
             nav.hidden = true;
             nav.moving_until = Some(Instant::now() + SETTLE);
             // Worked out from the row's fixed geometry (not the last layout's

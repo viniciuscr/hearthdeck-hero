@@ -115,6 +115,16 @@ pub(crate) struct Nav {
     zone: Zone,
     /// Icon of the row; past the games it is the "All games" tile.
     index: usize,
+    /// The title the row's focus is on, by key: a reload rebuilds the row and
+    /// the focus follows the title, never the index.
+    anchor: super::FocusAnchor,
+    /// The order the row last drew in: a page landing appends to it instead of
+    /// re-sorting the icons under the person (`DrawnOrder`).
+    order: super::DrawnOrder,
+    /// The tab's source the order was built for: a new source is a new row.
+    order_for: Option<String>,
+    /// The row as last drawn (`spotlight_hints` reads it with `&self`).
+    drawn: Vec<SharedString>,
     action: usize,
     /// The focus along each section.
     media: usize,
@@ -156,6 +166,10 @@ impl Default for Nav {
         Self {
             zone: Zone::Row,
             index: 0,
+            anchor: super::FocusAnchor::default(),
+            order: super::DrawnOrder::default(),
+            order_for: None,
+            drawn: Vec::new(),
             action: 0,
             media: 0,
             mid: Mid::default(),
@@ -282,6 +296,20 @@ impl CollectionView {
     fn spotlight_keys(&self, spec: &TabSpec) -> Vec<SharedString> {
         let games = self.console_games(&spec.source);
         top_recent(&games, ROW_GAMES).into_iter().map(|g| SharedString::from(g.key.clone())).collect()
+    }
+
+    /// The row as the tab draws it: append-only while the library reloads, so a
+    /// catalogue page landing cannot re-sort the icons under the person.
+    fn spotlight_row_keys(&mut self, tab: usize, spec: &TabSpec) -> Vec<SharedString> {
+        let fresh = self.spotlight_keys(spec);
+        let nav = &mut self.tab_nav(tab).spotlight;
+        if nav.order_for.as_deref() != Some(spec.source.as_str()) {
+            nav.order.reset();
+            nav.order_for = Some(spec.source.clone());
+        }
+        let keys = nav.order.arrange(fresh);
+        nav.drawn.clone_from(&keys);
+        keys
     }
 
     /// Whether the focused game's store media are wanted: a Spotlight tab or
@@ -625,7 +653,7 @@ impl CollectionView {
     }
 
     pub(super) fn render_spotlight(&mut self, tab: usize, spec: &TabSpec, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let found = self.spotlight_keys(spec);
+        let found = self.spotlight_row_keys(tab, spec);
         if found.is_empty() {
             return super::no_games();
         }
@@ -650,7 +678,15 @@ impl CollectionView {
             self.spotlight_debug(host, found, cx);
         }
         let nav = &mut self.spot_nav(host);
+        // A reload rebuilds the row: the focus follows the **title** it was on,
+        // never the index (the "All games" tile only clamps).
+        if !game_page {
+            nav.anchor.follow(found, &mut nav.index);
+        }
         nav.index = if game_page { 0 } else { nav.index.min(n) };
+        if !game_page {
+            nav.anchor.record(found, nav.index);
+        }
         let index = nav.index;
         let game_key = found.get(index).cloned();
         self.console_focus_game(Some(game_key.clone().unwrap_or_else(|| found[0].clone())), cx);
@@ -1526,7 +1562,7 @@ impl CollectionView {
     }
 
     pub(super) fn spotlight_pad(&mut self, tab: usize, spec: &TabSpec, pad: Pad, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let found = self.spotlight_keys(spec);
+        let found = self.spotlight_row_keys(tab, spec);
         if found.is_empty() {
             return false;
         }
@@ -1606,6 +1642,7 @@ impl CollectionView {
                     nav.from = if to > index { 1. } else { -1. };
                 }
                 nav.index = to;
+                nav.anchor.record(found, to);
             }
             (Zone::Row, Pad::Down | Pad::A) if game.is_some() => {
                 nav.zone = Zone::Actions;
@@ -1705,6 +1742,7 @@ impl CollectionView {
                     Some(i) => {
                         nav.from = if i > nav.index { 1. } else { -1. };
                         nav.index = i;
+                        nav.anchor.record(found, i);
                         nav.zone = Zone::Row;
                     }
                     None => self.open_game_page(other, cx),
@@ -1741,7 +1779,9 @@ impl CollectionView {
     }
 
     pub(super) fn spotlight_hints(&self, tab: usize, spec: &TabSpec) -> Vec<Hint> {
-        self.spot_page_hints(Host::Tab(tab), &self.spotlight_keys(spec))
+        // The row as drawn; before its first frame, the fresh one.
+        let found = self.console.tab_navs.get(tab).map(|n| n.spotlight.drawn.clone()).filter(|drawn| !drawn.is_empty());
+        self.spot_page_hints(Host::Tab(tab), &found.unwrap_or_else(|| self.spotlight_keys(spec)))
     }
 
     /// The hints of the page of `host`.

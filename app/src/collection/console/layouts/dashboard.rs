@@ -158,6 +158,12 @@ struct Note {
 #[derive(Default)]
 pub(crate) struct Nav {
     focus: Id,
+    /// The order the mosaic's recent games were drawn in: a page landing
+    /// appends instead of re-sorting the tiles under the person
+    /// (`DrawnOrder`).
+    recent_order: super::DrawnOrder,
+    /// The tab's source that order was built for.
+    recent_for: Option<String>,
     digest: Option<Digest>,
     loading: bool,
     /// Redraws the tab while a download moves.
@@ -316,17 +322,28 @@ impl CollectionView {
         let Some(lib) = self.lib.clone() else { return Vec::new() };
         let widgets = look::theme().layouts.dashboard.clone();
         let games = self.console_games(&spec.source);
-        let recent = top_recent(&games, RECENT);
+        let fresh = top_recent(&games, RECENT);
+        // The mosaic keeps the order it was drawn in while the library
+        // reloads: a page landing appends to it instead of re-sorting the
+        // tiles under the person.
+        let recent: Vec<SharedString> = {
+            let nav = &mut self.tab_nav(tab).dashboard;
+            if nav.recent_for.as_deref() != Some(spec.source.as_str()) {
+                nav.recent_order.reset();
+                nav.recent_for = Some(spec.source.clone());
+            }
+            nav.recent_order.arrange(fresh.iter().map(|g| SharedString::from(g.key.clone())).collect())
+        };
+        let shown: std::collections::HashSet<&str> = recent.iter().map(|key| &**key).collect();
         let note = self.tab_nav(tab).dashboard.digest.as_ref().and_then(|d| d.note.as_ref()).map(|n| n.key.clone());
         let note = note.filter(|k| lib.get(k).is_some());
         let day = Local::now().date_naive().num_days_from_ce() as u64;
         let random = widgets.random.then(|| {
-            let pool: Vec<&Arc<CollectionGame>> =
-                games.iter().filter(|g| in_backlog(&lib, g) && !recent.iter().any(|r| r.key == g.key)).collect();
+            let pool: Vec<&Arc<CollectionGame>> = games.iter().filter(|g| in_backlog(&lib, g) && !shown.contains(g.key.as_str())).collect();
             let i = daily_pick(pool.iter().map(|g| g.key.as_str()), day)?;
             Some(SharedString::from(pool[i].key.clone()))
         });
-        plan(&widgets, recent.iter().map(|g| SharedString::from(g.key.clone())), random.flatten(), note)
+        plan(&widgets, recent.into_iter(), random.flatten(), note)
     }
 
     fn dashboard_download(cx: &App) -> Option<Download> {

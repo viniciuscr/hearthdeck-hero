@@ -54,6 +54,9 @@ pub(crate) struct Nav {
     /// Index in the filters (see [`CollectionView::wheel_data`]).
     filter: usize,
     index: usize,
+    /// The title the focus is on, by key: a reload rebuilds the list and the
+    /// focus follows the title, never the index.
+    anchor: super::FocusAnchor,
     scroll: Glide,
     /// The filter changed: back to the top at once.
     restart: bool,
@@ -61,7 +64,7 @@ pub(crate) struct Nav {
 
 impl Default for Nav {
     fn default() -> Self {
-        Self { filter: 0, index: 0, scroll: Glide::new(Axis::Y), restart: false }
+        Self { filter: 0, index: 0, anchor: super::FocusAnchor::default(), scroll: Glide::new(Axis::Y), restart: false }
     }
 }
 
@@ -69,6 +72,7 @@ impl Nav {
     /// The Filters panel changed the list: back to its first game, at once.
     pub(crate) fn restart_list(&mut self) {
         self.index = 0;
+        self.anchor.clear();
         self.restart = true;
     }
 }
@@ -171,7 +175,9 @@ impl CollectionView {
         }
         let nav = &mut self.tab_nav(tab).wheel;
         nav.filter = data.active;
+        nav.anchor.follow(&data.keys, &mut nav.index);
         nav.index = nav.index.min(n - 1);
+        nav.anchor.record(&data.keys, nav.index);
         if std::mem::take(&mut nav.restart) {
             nav.scroll.reset();
         }
@@ -444,11 +450,13 @@ impl CollectionView {
             return false;
         }
         let nav = &mut self.tab_nav(tab).wheel;
+        nav.anchor.follow(&data.keys, &mut nav.index);
         let i = nav.index.min(n - 1);
         let to = match pad {
             Pad::Left | Pad::Right => {
                 nav.filter = super::step(data.active, data.filters.len(), pad.dir(), true);
                 nav.index = 0;
+                nav.anchor.clear();
                 nav.restart = true;
                 return true;
             }
@@ -467,6 +475,7 @@ impl CollectionView {
             _ => return false,
         };
         nav.index = to;
+        nav.anchor.record(&data.keys, to);
         let goal = Goal::Offset(to as f32 * f32::from(u(ROW)));
         if to.abs_diff(i) > GLIDE_MAX {
             nav.scroll.jump(goal);
