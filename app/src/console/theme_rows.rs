@@ -308,6 +308,9 @@ pub fn is_edited_for(space: Space, prefs: &ConsolePrefs, data: &Data) -> bool {
 /// follow the language (and switch with it), so a language switch is not an
 /// edit. A tab of the theme's own keeps its name, and a rename is one.
 fn structure(mut theme: ConsoleTheme) -> ConsoleTheme {
+    // The film page's style hint is not a layout edit: it must not make a stock
+    // theme read "Customised", and reverting must not lose it from the theme.
+    crate::fork::watch::page_config::strip_hint(&mut theme);
     // The shell prepends the space switch (Collection, Watch) whatever the
     // theme says, and upstream's presets carry a copy: not an edit either way.
     theme.menu.items.retain(|item| !matches!(item.item.as_str(), "collection" | "watch" | "games"));

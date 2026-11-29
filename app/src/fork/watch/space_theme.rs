@@ -40,6 +40,8 @@ pub fn validate(mut theme: ConsoleTheme, space: Space) -> ConsoleTheme {
             // A Watch theme's tabs and rails are not games'.
             theme.tabs.retain(|tab| !tab.source.starts_with("type:") && tab.source != "shelf");
             theme.shelves.retain(|shelf| !shelf.kind.starts_with("provider:"));
+            // A Watch hint does not belong in the games' copy.
+            super::page_config::strip_hint(&mut theme);
             theme
         }
         Space::Watch => {
@@ -284,6 +286,16 @@ mod tests {
         theme.tabs.push(TabSpec::new("Favourites", Layout::Grid, "favourites"));
         let watch = validate(theme, Space::Watch);
         assert_eq!(watch.tabs.iter().filter(|tab| tab.source == "shelf").count(), 1);
+    }
+
+    #[test]
+    fn a_watch_style_hint_never_reaches_the_games() {
+        let mut theme = presets::classic();
+        theme.extra.insert("watchPage".into(), serde_json::json!({ "style": "poster" }));
+        let watch = validate(theme.clone(), Space::Watch);
+        assert!(watch.extra.contains_key("watchPage"), "the film page keeps the theme's hint");
+        let games = validate(theme, Space::Games);
+        assert!(!games.extra.contains_key("watchPage"), "the games' copy never carries it");
     }
 
     #[test]

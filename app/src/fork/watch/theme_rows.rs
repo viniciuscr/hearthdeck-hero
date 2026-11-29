@@ -49,6 +49,16 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_style_hint_is_not_an_edit() {
+        let mut prefs = ConsolePrefs { theme: present(presets::classic(), Space::Watch), based_on: "classic".into(), ..Default::default() };
+        prefs.theme.extra.insert("watchPage".into(), serde_json::json!({ "style": "poster" }));
+        assert!(
+            !crate::console::theme_rows::is_edited_for(Space::Watch, &prefs, &crate::console::theme_rows::Data::default()),
+            "the film page's hint is not a layout edit"
+        );
+    }
+
+    #[test]
     fn watch_hides_only_the_game_cards() {
         for card in [Card::Menu, Card::GamePage, Card::Shelves] {
             assert!(locked_in(Space::Watch, card), "{card:?} is not lockable in Watch");

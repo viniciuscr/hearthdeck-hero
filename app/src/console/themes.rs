@@ -179,6 +179,9 @@ pub fn apply_for(app: &AppPaths, space: Space, theme: ConsoleTheme, based_on: Op
     let theme = present(theme.normalized(), space);
     update_for(app, space, |p| {
         p.theme = theme;
+        if space == Space::Watch {
+            crate::fork::watch::page_config::on_theme_taken(p);
+        }
         if let Some(b) = based_on {
             p.based_on = b.to_string();
         }

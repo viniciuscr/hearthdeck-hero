@@ -251,9 +251,10 @@ impl CollectionView {
     /// The console page of a film or a series. The title, its marks and its list
     /// keep the left column; the details panel beside them runs from the page's
     /// top edge to its bottom — the room the header band used to sit in.
-    /// The page in the space's arrangement. Stage and Stage Wide today; a new
-    /// style adds an arm here, and the engine and the sections do not change
-    /// (`style.rs`, `docs/WATCH-PAGE.md` §6).
+    /// The page in the space's arrangement. Stage, Stage Wide, Tabbed,
+    /// Marquee, Poster and Sheet today; a new style adds an arm here, and the
+    /// engine and the sections do not change (`style.rs`, `docs/WATCH-PAGE.md`
+    /// §6).
     pub(super) fn render_watch_game_page(&mut self, key: &SharedString, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let layout = style::current(&self.app_paths);
         self.render_watch_page(layout, key, window, cx)
@@ -319,7 +320,7 @@ impl CollectionView {
             (Some(details), Some(selection)) => picked_episode(details, selection).cloned(),
             _ => None,
         };
-        let header = self.watch_header(key, &g, &facts, watched, &*window);
+        let header = self.watch_header(key, &g, &facts, watched.as_deref(), &*window);
 
         // The row's shape, decided here for the render and by the same function
         // for the pad: the icon a press lands on is the icon that was drawn.
@@ -458,21 +459,7 @@ impl CollectionView {
                         // wrapper, or the scroll area is sized by its content.
                         .child(list.flex_1().min_h_0()),
                 )
-                .child(
-                    card_surface()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .p(u(PANEL_PAD))
-                        .rounded(u(PANEL_RADIUS))
-                        .shadow(kit::shadow(0.5, 12., 44.))
-                        .flex()
-                        .flex_col()
-                        .gap(u(16.))
-                        .when(pane == Pane::Card, |card| card.border_color(theme::console_focus()))
-                        .child(kit::tabs(&tabs, active))
-                        .child(div().flex_1().min_h_0().flex().flex_col().child(body)),
-                ),
+                .child(self.watch_details_card(pane, Some((&tabs, active)), body)),
             // Stage Wide: a title band across the top, then two full-width cards —
             // the details and the list side by side under it.
             crate::fork::watch::page_config::PageStyle::StageWide => div()
@@ -485,37 +472,145 @@ impl CollectionView {
                 .pb(u(BOTTOM_PAD))
                 .child(div().flex().items_end().gap(u(28.)).child(header).child(marks_row))
                 .child(
+                    div().flex().flex_1().min_h_0().gap(u(COLUMN_GAP)).child(self.watch_list_card(list)).child(self.watch_details_card(
+                        pane,
+                        Some((&tabs, active)),
+                        body,
+                    )),
+                ),
+            // Marquee: the title's wide art across the top, with the title,
+            // facts and marks over it, then the list beside the tab body.
+            crate::fork::watch::page_config::PageStyle::Marquee => {
+                let (banner_w, banner_h) = ((kit::vw() - PAGE_PAD * 2.).max(320.), 280.);
+                let art = self.console_wide_art(key, banner_w, banner_h, 300, window);
+                let banner = div()
+                    .relative()
+                    .flex_none()
+                    .w_full()
+                    .h(u(280.))
+                    .overflow_hidden()
+                    .rounded(u(PANEL_RADIUS))
+                    .bg(kit::ink(0.06))
+                    .children(art.map(|art| img(art).size_full().object_fit(ObjectFit::Cover)))
+                    .child(div().absolute().inset_0().bg(linear_gradient(
+                        180.,
+                        linear_color_stop(kit::ink(0.), 0.),
+                        linear_color_stop(kit::ink(0.86), 1.),
+                    )))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .flex_col()
+                            .justify_end()
+                            .gap(u(10.))
+                            .p(u(PAGE_PAD))
+                            .child(kit::title(g.title.clone(), fitted_title(50., g.title.chars().count())).line_clamp(2))
+                            .child(div().text_size(u(15.)).text_color(theme::text_muted()).child(facts))
+                            .children(
+                                watched.as_deref().map(|line| div().text_size(u(13.)).text_color(theme::text_dim()).child(line.to_owned())),
+                            )
+                            .child(marks_row),
+                    );
+                div().relative().size_full().flex().flex_col().gap(u(18.)).px(u(PAGE_PAD)).pb(u(BOTTOM_PAD)).child(banner).child(
                     div()
                         .flex()
                         .flex_1()
                         .min_h_0()
                         .gap(u(COLUMN_GAP))
-                        .child(
-                            card_surface()
-                                .w(u(WIDE_LIST_W))
-                                .min_h_0()
-                                .p(u(18.))
-                                .rounded(u(PANEL_RADIUS))
-                                .shadow(kit::shadow(0.5, 12., 44.))
-                                .flex()
-                                .flex_col()
-                                .child(list.flex_1().min_h_0()),
-                        )
-                        .child(
-                            card_surface()
-                                .flex_1()
-                                .min_w_0()
-                                .min_h_0()
-                                .p(u(PANEL_PAD))
-                                .rounded(u(PANEL_RADIUS))
-                                .shadow(kit::shadow(0.5, 12., 44.))
-                                .flex()
-                                .flex_col()
-                                .gap(u(16.))
-                                .when(pane == Pane::Card, |card| card.border_color(theme::console_focus()))
-                                .child(kit::tabs(&tabs, active))
-                                .child(div().flex_1().min_h_0().flex().flex_col().child(body)),
-                        ),
+                        .child(self.watch_list_card(list))
+                        .child(self.watch_details_card(pane, None, body)),
+                )
+            }
+            // Poster: a large cover-led header, then the list beside the
+            // selected tab's body.
+            crate::fork::watch::page_config::PageStyle::Poster => {
+                let poster = self.watch_poster_header(key, &g, facts, watched.as_deref(), marks_row, window);
+                div().relative().size_full().flex().flex_col().gap(u(18.)).px(u(PAGE_PAD)).pb(u(BOTTOM_PAD)).child(poster).child(
+                    div().flex().flex_1().min_h_0().gap(u(COLUMN_GAP)).child(self.watch_list_card(list)).child(self.watch_details_card(
+                        pane,
+                        Some((&tabs, active)),
+                        body,
+                    )),
+                )
+            }
+            // Sheet: the title's wide art behind the page, with the list and
+            // the selected tab's body on a sheet over it.
+            crate::fork::watch::page_config::PageStyle::Sheet => {
+                let (bg_w, bg_h) = ((kit::vw() - PAGE_PAD * 2.).max(320.), 900.);
+                let art = self.console_wide_art(key, bg_w, bg_h, 200, window);
+                div()
+                    .relative()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(kit::ink(0.05))
+                            .children(art.map(|art| img(art).size_full().object_fit(ObjectFit::Cover))),
+                    )
+                    .child(div().absolute().inset_0().bg(linear_gradient(
+                        180.,
+                        linear_color_stop(kit::ink(0.18), 0.),
+                        linear_color_stop(kit::ink(0.78), 1.),
+                    )))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(u(PAGE_PAD))
+                            .right(u(PAGE_PAD))
+                            .top(u(24.))
+                            .flex()
+                            .items_end()
+                            .justify_between()
+                            .gap(u(24.))
+                            .child(header)
+                            .child(marks_row),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(u(PAGE_PAD))
+                            .right(u(PAGE_PAD))
+                            .top(u(250.))
+                            .bottom(u(BOTTOM_PAD))
+                            .flex()
+                            .flex_col()
+                            .gap(u(14.))
+                            .child(kit::tabs(&tabs, active))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .gap(u(COLUMN_GAP))
+                                    .child(self.watch_list_card(list))
+                                    .child(self.watch_details_card(pane, None, body)),
+                            ),
+                    )
+            }
+            // Tabbed: a title band, a tab bar across the page, then the list
+            // beside the selected tab's body.
+            crate::fork::watch::page_config::PageStyle::Tabbed => div()
+                .relative()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap(u(18.))
+                .px(u(PAGE_PAD))
+                .pb(u(BOTTOM_PAD))
+                .child(div().flex().items_end().gap(u(28.)).child(header).child(marks_row))
+                .child(kit::tabs(&tabs, active))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .gap(u(COLUMN_GAP))
+                        .child(self.watch_list_card(list))
+                        .child(self.watch_details_card(pane, None, body)),
                 ),
         };
         page.child(self.console.game.about.driver()).into_any_element()
@@ -670,7 +765,7 @@ impl CollectionView {
     /// The title's band at the top of the left column: the cover, the title, who
     /// owns it and what the source knows, and the line about what was watched.
     /// It is the page's own header, unchanged by the panel beside it.
-    fn watch_header(&mut self, key: &SharedString, g: &CollectionGame, facts: &str, watched: Option<String>, window: &Window) -> Div {
+    fn watch_header(&mut self, key: &SharedString, g: &CollectionGame, facts: &str, watched: Option<&str>, window: &Window) -> Div {
         let s = kit::scale();
         let (cw, ch) = (136., 136. * self.cover_aspect);
         let cover = self.cover(key, cw * s, ch * s, window.scale_factor(), 300);
@@ -702,11 +797,89 @@ impl CollectionView {
                     .min_w_0()
                     .child(kit::title(g.title.clone(), title).line_clamp(2))
                     .child(div().text_size(u(15.)).text_color(theme::text_muted()).child(facts.to_owned()))
-                    .children(watched.map(|line| div().text_size(u(13.)).text_color(theme::text_dim()).child(line))),
+                    .children(watched.map(|line| div().text_size(u(13.)).text_color(theme::text_dim()).child(line.to_owned()))),
                 320,
                 0.,
                 10.,
             ))
+    }
+
+    /// The list card beside the details in the styles that keep it as a card.
+    fn watch_list_card(&self, list: Stateful<Div>) -> Div {
+        card_surface()
+            .w(u(WIDE_LIST_W))
+            .min_h_0()
+            .p(u(18.))
+            .rounded(u(PANEL_RADIUS))
+            .shadow(kit::shadow(0.5, 12., 44.))
+            .flex()
+            .flex_col()
+            .child(list.flex_1().min_h_0())
+    }
+
+    /// The details card: the tab bar when it belongs inside the card, then the
+    /// selected body. Tabbed and Sheet draw the tab bar themselves, outside it.
+    fn watch_details_card(&self, pane: Pane, tabs: Option<(&[SharedString], usize)>, body: AnyElement) -> Div {
+        let card = card_surface()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .p(u(PANEL_PAD))
+            .rounded(u(PANEL_RADIUS))
+            .shadow(kit::shadow(0.5, 12., 44.))
+            .flex()
+            .flex_col()
+            .gap(u(16.))
+            .when(pane == Pane::Card, |card| card.border_color(theme::console_focus()));
+        match tabs {
+            Some((tabs, active)) => card.child(kit::tabs(tabs, active)).child(div().flex_1().min_h_0().flex().flex_col().child(body)),
+            None => card.child(div().flex_1().min_h_0().flex().flex_col().child(body)),
+        }
+    }
+
+    /// The Poster header: a large cover, with the title, facts, watched line and
+    /// marks beside it.
+    fn watch_poster_header(
+        &mut self,
+        key: &SharedString,
+        g: &CollectionGame,
+        facts: String,
+        watched: Option<&str>,
+        marks: Div,
+        window: &Window,
+    ) -> Div {
+        let s = kit::scale();
+        let (cw, ch) = (210., 210. * self.cover_aspect);
+        let cover = self.cover(key, cw * s, ch * s, window.scale_factor(), 300);
+        div()
+            .flex()
+            .items_end()
+            .gap(u(34.))
+            .pt(u(56.))
+            .child(
+                div()
+                    .flex_none()
+                    .w(u(cw))
+                    .h(u(ch))
+                    .rounded(u(crate::console::look::tile_radius() + 2.))
+                    .overflow_hidden()
+                    .bg(kit::ink(0.08))
+                    .border_1()
+                    .border_color(kit::ink(0.12))
+                    .shadow(kit::shadow(0.6, 12., 34.))
+                    .children(cover.map(|cover| img(cover).size_full().object_fit(ObjectFit::Cover))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(u(10.))
+                    .min_w_0()
+                    .child(kit::title(g.title.clone(), fitted_title(46., g.title.chars().count())).line_clamp(2))
+                    .child(div().text_size(u(15.)).text_color(theme::text_muted()).child(facts))
+                    .children(watched.map(|line| div().text_size(u(13.)).text_color(theme::text_dim()).child(line.to_owned())))
+                    .child(marks),
+            )
     }
 
     /// A press on one of the marks, or the R3 shortcut: the watchlist's own, and

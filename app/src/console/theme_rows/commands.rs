@@ -192,6 +192,14 @@ pub fn run(prefs: &mut ConsolePrefs, cmd: &Command, data: &Data) -> bool {
     *prefs != before
 }
 
+/// A theme was taken: its Watch page-style hint is a default, and a style the
+/// person picked stays theirs.
+fn taken(prefs: &mut ConsolePrefs, space: crate::collection::Space) {
+    if space == crate::collection::Space::Watch {
+        crate::fork::watch::page_config::on_theme_taken(prefs);
+    }
+}
+
 fn apply(prefs: &mut ConsolePrefs, cmd: &Command, data: &Data) {
     let id = cmd.id.as_str();
     let t = &mut prefs.theme;
@@ -202,6 +210,7 @@ fn apply(prefs: &mut ConsolePrefs, cmd: &Command, data: &Data) {
                 if let Some(next) = find_theme(tid, data) {
                     prefs.theme = crate::fork::watch::space_theme::present(next, data.space);
                     prefs.based_on = tid.clone();
+                    taken(prefs, data.space);
                 }
             }
         }
@@ -209,16 +218,19 @@ fn apply(prefs: &mut ConsolePrefs, cmd: &Command, data: &Data) {
             if let Some(next) = find_theme(tid, data) {
                 prefs.theme = crate::fork::watch::space_theme::present(next, data.space);
                 prefs.based_on = tid.clone();
+                taken(prefs, data.space);
             }
         }
         ("theme.revert", Arg::Press) => {
             if let Some(base) = base_theme(prefs, data) {
                 prefs.theme = crate::fork::watch::space_theme::present(base, data.space);
+                taken(prefs, data.space);
             }
         }
         ("theme.reset", Arg::Press) => {
             prefs.theme = crate::fork::watch::space_theme::present(presets::default_theme(), data.space);
             prefs.based_on = presets::DEFAULT.into();
+            taken(prefs, data.space);
         }
         ("tab.add", Arg::Press) => {
             if t.tabs.len() < MAX_TABS {

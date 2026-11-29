@@ -1472,6 +1472,10 @@ fn page_style_label(style: super::page_config::PageStyle) -> &'static str {
     match style {
         super::page_config::PageStyle::Stage => tr!("Stage"),
         super::page_config::PageStyle::StageWide => tr!("Stage Wide"),
+        super::page_config::PageStyle::Tabbed => tr!("Tabbed"),
+        super::page_config::PageStyle::Marquee => tr!("Marquee"),
+        super::page_config::PageStyle::Poster => tr!("Poster"),
+        super::page_config::PageStyle::Sheet => tr!("Sheet"),
     }
 }
 
@@ -1692,13 +1696,19 @@ pub(crate) fn console_apply(d: &mut SettingsPage, outcome: Outcome, _window: &mu
         Outcome::Activate(id) if id.as_ref() == "watch-reset" => {
             themes::update_for(&d.ctx.app, Space::Watch, |prefs| {
                 prefs.theme = watch_default_theme();
+                super::page_config::on_theme_taken(prefs);
                 prefs.based_on = crate::fork::watch::prefs::base_id().into();
                 prefs.last_tab = 0;
             });
             cx.notify();
         }
         // The page's own choice: the space's file only, never the Games one.
-        Outcome::Activate(id) if id.as_ref() == "watch-page-style-reset" => write(d, super::page_config::PageConfig::default(), cx),
+        Outcome::Activate(id) if id.as_ref() == "watch-page-style-reset" => {
+            themes::update_for(&d.ctx.app, Space::Watch, |prefs| {
+                super::page_config::reset(prefs);
+            });
+            cx.notify();
+        }
         Outcome::Changed(id, crate::console::list::Value::Choice { index, .. }) if id.as_ref() == "watch-page-style" => {
             let style = super::page_config::PageStyle::ALL.get(index).copied().unwrap_or_default();
             write(d, super::page_config::PageConfig { style }, cx);

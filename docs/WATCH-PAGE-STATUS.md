@@ -23,7 +23,7 @@ cargo test -p heronite fork::watch::prefs  # 3 tests
 | 0 — design record, register re-baseline, seam table | **done, reviewed** | `47733049` |
 | 1 — facts view model + film-shaped fixes | **done, reviewed** | `f998c79c`, `4a35719f`, `27437abf`, `a1901289` |
 | 2 — engine + sections | **done, reviewed** | `8fa89b8d`, `b9406d5e`, `711d9c6c`, `97c93b76`, `5018e018`, `70894e35`, `9d1f5798` |
-| 3 — page styles (Film first) | not started | — |
+| 3 — page styles (Film first) | **partly** (Stage, Stage Wide, Tabbed, Marquee, Poster, Sheet; reference screenshots pending) | `8221227d`, `584e7de3` |
 | 4 — page config in `console-watch.json` | **partly** (config + isolation + the page reads it) | `8221227d`, `584e7de3` |
 | 5 — retire the scaffolding | **partly** (style vocabulary collapsed, the marks section moved; the rails renderer remains) | `44445aa2`, `c768056f` |
 
@@ -244,35 +244,56 @@ treadmill; the decision is not re-argued without two of them in a row.
 
 ## Open owner decisions
 
-- Which styles Watch ships besides **Film** (Phase 3), and the parity check's
-  form.
+- Which styles Watch ships besides **Stage**: **Stage Wide**, **Tabbed**,
+  **Marquee**, **Poster** and **Sheet** exist; more are open, and each needs a
+  committed reference screenshot.
 - Whether the engine absorbs `watch_playback.rs`'s view state (it keeps data
   state either way).
 
-## Hold — 2026-11-22, waiting on upstream #277
+## Revision 2026-11-29 — the hold is over
 
-Upstream is reworking how pages are templated (`RafaelGoulartB/Heronite#277`).
-Until that lands the fork adds no page features: wiring their Classic/Tabs/Sheet/
-Showcase as Watch options would be built on the composition model that issue is
-replacing. Nothing is half-built — the last code commit is `5ff3161b`.
+Upstream #277 ("Support custom themes and community-created themes") closed
+with v2.0.0's theme system, merged here at `3cb01acf`. Console pages are still
+code-driven: a theme selects one of the five game pages (`game_page`); it does
+not carry a layout. The hold on page features is lifted, but the decision in
+`docs/WATCH-PAGE.md` §10 stands: the fork does not graft film logic into
+upstream's layouts, and a house style does not borrow an upstream name without a
+side-by-side.
 
 Shipped and settled:
 
-- **Stage** (title, marks and list on the left, details panel beside them) and
-  **Stage Wide** (title band across the top, two full-width cards), chosen per
-  space in Settings → Watch and stored in `console-watch.json`; `film`/`cinema`
-  still parse, so an older file keeps its choice.
+- **Stage** (title, marks and list on the left, details panel beside them),
+  **Stage Wide** (title band across the top, two full-width cards), **Tabbed**
+  (title band, a tab bar across the page, the list beside the selected tab's
+  body), **Marquee** (the title's wide art across the top with the title,
+  facts and marks over it, then the list beside the tab body), **Poster** (a
+  large cover-led header, then the list beside the tab body) and **Sheet** (the
+  title's wide art behind the page, with the list and tab body on a sheet over
+  it), chosen per space in Settings → Watch and stored in `console-watch.json`;
+  `film`/`cinema` still parse, so an older file keeps its choice.
+- **Tabbed is a house name.** It is not upstream's `Tabs`; the blocks and focus
+  order differ, so the parity rule in `docs/WATCH-PAGE.md` §10 forbids borrowing
+  the name.
 - The film page is fork-owned (`app/src/collection/console/watch_page/`); the
   upstream edits are the registered seam set in `app/src/fork/seams.rs`, with
   guards that fail by name when a token moves.
+- **Reference screenshots are still owed** for Stage Wide, Tabbed, Marquee,
+  Poster and Sheet: the ADR asks for a committed picture per style after Film,
+  compared by hand.
+- **A theme can recommend a film page style** with
+  `"watchPage": { "style": "poster" }` in `console-theme.json`: it applies when
+  the theme is taken in Watch, never over a style the person picked, is ignored
+  (and stripped) by Games, and is not counted as an edit. **Reset the film
+  page** follows the theme again. The parser ignores unknown styles.
 
-Open, to be re-decided against #277 rather than built now:
+Open, to be decided against the landed theme system rather than built now:
 
 1. **Upstream layouts as Watch options.** Needs the five shell answers in
    `console/game/mod.rs` to branch on the *layout* rather than the space (7
    sites), `episode:`/`season` presses in `game_pad_classic` (only `stream:` is
-   handled), and one `details_card` helper — it is duplicated in the two Stage
-   arms, so a change today has to be made twice.
+   handled), and one `details_card` helper — `watch_details_card` and
+   `watch_list_card` now exist and all six arrangements share them, so a new
+   style only adds its arrangement.
 2. **`game_rows`'s Watch branch is unreachable** until (1): every layout returns
    early for Watch. `ab8c72ea` claimed it worked and was reverted for it; feed it
    with (1), not before.
@@ -285,11 +306,14 @@ Open, to be re-decided against #277 rather than built now:
 
 ## Restart checklist
 
-1. `git log --oneline -6` — expect `5ff3161b` on top of a revert. That revert is
-   deliberate; do not re-apply `ab8c72ea`.
-2. Read `docs/WATCH-PAGE.md` (the decision), this file (the state), `docs/FORK.md`
-   (the seams and the rules).
+1. `git log --oneline -6` — read the current head; the 2026-11-22 hold commit is
+   history, not a target.
+2. Read `docs/WATCH-PAGE.md` (the decision), this file (the state),
+   `docs/FORK.md` (the seams and the rules) and `docs/THEMES.md` (the landed
+   theme systems).
 3. `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings
    && cargo test --workspace && cargo test -p heronite-i18n --test coverage`.
-4. Look at upstream first: if #277 has landed, read how pages compose now before
-   touching 1–5 above. If it has not, the only safe work here is (4) and (5).
+4. Upstream #277 has landed as v2.0.0's theme system: console pages are still
+   code, and a theme cannot supply a film layout. Before touching the page, read
+   `docs/extension/{themes,console-themes}.md` and the parity rule in
+   `docs/WATCH-PAGE.md` §10.

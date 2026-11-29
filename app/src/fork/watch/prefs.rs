@@ -70,6 +70,7 @@ pub fn defaults(app: &AppPaths) -> ConsolePrefs {
     // a fresh Watch file must not inherit a page choice it never made.
     super::page_config::clear(&mut prefs);
     prefs.theme = default_theme();
+    super::page_config::on_theme_taken(&mut prefs);
     prefs.based_on = base_id().into();
     prefs.last_tab = 0;
     prefs
