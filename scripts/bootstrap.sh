@@ -1875,28 +1875,22 @@ mount_add() {
   run findmnt --target "$path" --noheadings --output SOURCE,TARGET,FSTYPE || true
 }
 
-# A profile that starts the console session (cage or sway) without the
-# bootstrap's markers came from the hand-written setup (or someone's own
-# attempt). It runs first and `exec`s, so the managed block below it would
-# never run. It is not ours to delete, so say exactly what to do instead of
-# guessing.
-detect_legacy_kiosk() {
-  local file="$1"
-  [[ -f $file ]] || return 0
-  grep -qxF -- "$HD_MARK_BEGIN" "$file" && return 0
-  if grep -qE 'dbus-run-session[[:space:]]+(cage|sway)|(^|[[:space:]])(cage|sway)[[:space:]]+(-s|--|-c)' "$file"; then
-    warn "$file already starts the console session without the bootstrap's markers"
-    warn "that block runs first and execs, so the new block below it will not run"
-    warn "rename it aside (mv $file $file.old) and re-run --only session to switch"
-    note "kept the unmanaged console block already in $file"
-  fi
-}
-
 step_session() {
   section "Console session"
-  local user="$HD_APP_USER" home dm
+  local user="$HD_APP_USER" home dm login_shell
   local -a managers=()
   home=$(home_or_default "$user")
+
+  # The kiosk block below is a bash profile. `--only session` skips the `user`
+  # step, which is what normally makes the console account's shell bash; an
+  # account left on fish (or zsh) never reads it, and tty1 keeps booting
+  # whatever its own profile starts instead.
+  login_shell=$(getent passwd "$user" 2>/dev/null | cut -d: -f7)
+  if [[ -n $login_shell && $login_shell != "/bin/bash" ]]; then
+    warn "$user's login shell is $login_shell; the console kiosk is a bash profile"
+    run usermod --shell /bin/bash "$user"
+    note "set $user's shell to /bin/bash"
+  fi
 
   if ! command -v sway >/dev/null 2>&1; then
     warn "sway is not installed; the console session will not start"
@@ -1966,7 +1960,6 @@ CONSOLE
   [[ $wrote -eq 1 ]] && note "kiosk session in $session_dir (sway config and console launcher)"
 
   local block="$WORK_DIR/bash-profile.$$"
-  detect_legacy_kiosk "$home/.bash_profile"
   cat >"$block" <<'PROFILE'
 # >>> hearthdeck-hero kiosk >>>
 # Managed by the Hearthdeck Hero bootstrap. Re-run it to update this block;

@@ -54,7 +54,7 @@ names, comma separated (`--only app,retroarch`, `--skip audio,mounts`).
 | `mounts` | Offers the unmounted filesystems it finds (or takes `--mount UUID=<uuid>=/path`) and adds them to fstab with `nofail` and `x-systemd.automount` | `/etc/fstab`, `/mnt/…` |
 | `tmdb` | Asks for this app's TMDB API key (free from themoviedb.org → Settings → API → Developer) and the optional v4 read token, and stores both 0600; each is skipped when its file already has one | `~/.config/hearthdeck/tmdb-api-key`, `~/.config/hearthdeck/tmdb-access-token` |
 | `simkl` | Asks for this app's Simkl client id (free from simkl.com → Apps → Developers; an AUTH V2 *TV, devices & command line* app) and stores it 0600; skipped when the file already has one | `~/.config/hearthdeck/simkl-client-id` |
-| `session` | Disables display managers (asks first), turns `seatd` off, writes the sway kiosk session, enables tty1 autologin and adds the kiosk block to the account's profile | `/etc/systemd/system/getty@tty1.service.d/autologin.conf`, `~/.config/hearthdeck-session/sway.conf`, `~/.config/hearthdeck-session/console.sh`, `~/.bash_profile`, `~/.hushlogin` |
+| `session` | Disables display managers (asks first), turns `seatd` off, writes the sway kiosk session, makes the account's shell bash (the kiosk block is a bash profile), enables tty1 autologin and adds the kiosk block to the account's profile | `/etc/systemd/system/getty@tty1.service.d/autologin.conf`, `~/.config/hearthdeck-session/sway.conf`, `~/.config/hearthdeck-session/console.sh`, `~/.bash_profile`, `~/.hushlogin` |
 | `lockdown` | Takes the console account out of `wheel`, but only when another account can still administer the machine | `/etc/group` |
 
 A few deliberate choices:
@@ -87,6 +87,10 @@ A few deliberate choices:
   `~/.local/state/hearthdeck/console.status`; the log is on screen and in
   `~/.local/state/hearthdeck/kiosk.log`; after three failures the login shell
   stays, so the machine is debuggable instead of flickering.
+- **The console account's shell is bash.** The `user` step sets it, and
+  `--only session` does too: the kiosk block is a bash profile, so an account
+  left on fish (or zsh) would never read it, and tty1 would keep booting
+  whatever that shell's own profile starts — the old cage block, typically.
 - **libretro profiles are matched by device name**, so installing both the Xbox
   and PlayStation families is harmless: a profile for a pad you do not own is
   never used.
@@ -152,18 +156,19 @@ at the machine first and the rest is a question. Three things are worth knowing:
 - **A full run also asks to upgrade the system** (`pacman -Syu`) and to disable
   enabled display managers. On a box that is working, answer no to either; the
   rest still runs. `--no-update` skips the upgrade without asking.
-- **An older, hand-written kiosk block is reported, not touched.** If
-  `~/.bash_profile` already starts `cage` or `sway` without the bootstrap's
-  markers, it runs before the managed block and `exec`s, so the managed one is
-  never reached. The run warns and prints the `mv` that gets you onto the
-  managed block.
-- **A TV box that still boots cage switches with one run.** `cage` has no
-  layer-shell, so the overlay cannot open there. Re-run
-  `sudo scripts/bootstrap.sh --only packages,session`: the `packages` step
-  installs `sway` and the `session` step replaces the managed kiosk block and
-  writes `~/.config/hearthdeck-session/`; the display-manager and autologin
-  settings are left as they are. An unmanaged cage block in `~/.bash_profile`
-  is reported, not deleted (the bullet above).
+- **An older, hand-written kiosk block is left alone.** If a startup file
+  (`~/.bash_profile`, `~/.bashrc`, `~/.profile`, or fish's `config.fish`/`conf.d`)
+  starts `cage` or `sway` before the managed block, it runs first and `exec`s,
+  so the managed block is never reached. The bootstrap does not edit it: remove
+  those lines by hand and re-run `--only session`.
+- **A TV box that still boots cage.** `cage` has no layer-shell, so the overlay
+  cannot open there. Re-run `sudo scripts/bootstrap.sh --only packages,session`:
+  the `packages` step installs `sway`, and the `session` step replaces the
+  managed kiosk block, writes `~/.config/hearthdeck-session/` and sets the
+  account's shell back to bash; the display-manager and autologin settings are
+  left as they are. (Run `packages,session`, not a single `session`: `sway`
+  must be installed first.) A hand-written block above the managed one is yours
+  to remove (the bullet above).
 
 If the app was installed by hand (a binary in `~/.local/bin` rather than a
 package), a run that includes the `app` step installs the system package into
@@ -313,6 +318,13 @@ compositor has no layer-shell. On the TV the session must be the sway one from
 `~/.config/hearthdeck-session/sway.conf` (a box that still starts `cage` — the
 old session — needs `sudo scripts/bootstrap.sh --only packages,session`). The
 `Session:` line of the app's log names the compositor it is running on.
+
+**It still boots cage.** Two causes: a hand-written block above the managed one
+(remove those lines by hand — `~/.bash_profile`, or fish's `config.fish` if the
+account's shell is fish), or the account's login shell not being bash —
+`getent passwd <user> | cut -d: -f7`; the `session` step sets it to `/bin/bash`
+(`--only packages,session` is enough). Then reboot: `pgrep -a sway` should show
+the compositor and `pgrep cage` nothing.
 
 **RetroArch is windowed or the picture is wrong.** The bootstrap sets
 `video_fullscreen = "true"` and `video_windowed_fullscreen = "false"`. If the
