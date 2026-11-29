@@ -28,30 +28,26 @@ pub enum PageStyle {
     /// A title band across the top, then full-width cards for the details and the
     /// list, the way a cinema screen reads.
     StageWide,
-    /// A title band, a tab bar the width of the page, then the list beside the
-    /// selected tab's body.
-    Tabbed,
-    /// The title's wide art across the top, with the title, facts and marks over
-    /// it, then the list beside the selected tab's body.
-    Marquee,
-    /// A large cover-led header, then the list beside the selected tab's body.
-    Poster,
-    /// The title's wide art behind the page, with the list and the selected
-    /// tab's body on a sheet over it.
+    /// A compact bar with the title and the tab bar; the actions and streams
+    /// live in the Streams tab, and there is no list beside the content.
+    Tabs,
+    /// The title's art full screen with Play, the marks and **More**; no list or
+    /// details until More opens the sheet.
+    Hero,
+    /// The title's art behind a side sheet: Play, the marks and **Full page**;
+    /// no list or details until Full page.
     Sheet,
 }
 
 impl PageStyle {
-    pub const ALL: &'static [PageStyle] =
-        &[PageStyle::Stage, PageStyle::StageWide, PageStyle::Tabbed, PageStyle::Marquee, PageStyle::Poster, PageStyle::Sheet];
+    pub const ALL: &'static [PageStyle] = &[PageStyle::Stage, PageStyle::StageWide, PageStyle::Tabs, PageStyle::Hero, PageStyle::Sheet];
 
     pub fn as_str(self) -> &'static str {
         match self {
             PageStyle::Stage => "stage",
             PageStyle::StageWide => "stage-wide",
-            PageStyle::Tabbed => "tabbed",
-            PageStyle::Marquee => "marquee",
-            PageStyle::Poster => "poster",
+            PageStyle::Tabs => "tabs",
+            PageStyle::Hero => "hero",
             PageStyle::Sheet => "sheet",
         }
     }
@@ -62,9 +58,12 @@ impl PageStyle {
             "film" => Some(PageStyle::Stage),
             "stage-wide" => Some(PageStyle::StageWide),
             "cinema" => Some(PageStyle::StageWide),
-            "tabbed" => Some(PageStyle::Tabbed),
-            "marquee" => Some(PageStyle::Marquee),
-            "poster" => Some(PageStyle::Poster),
+            // The names the four wrappers shipped with keep their closest page.
+            "tabbed" => Some(PageStyle::Tabs),
+            "marquee" => Some(PageStyle::StageWide),
+            "poster" => Some(PageStyle::StageWide),
+            "tabs" => Some(PageStyle::Tabs),
+            "hero" => Some(PageStyle::Hero),
             "sheet" => Some(PageStyle::Sheet),
             _ => None,
         }
@@ -169,23 +168,18 @@ mod tests {
     }
 
     #[test]
-    fn tabbed_has_its_own_name() {
-        assert_eq!(PageStyle::Tabbed.as_str(), "tabbed");
-        assert_eq!(PageStyle::parse("tabbed"), Some(PageStyle::Tabbed));
+    fn tabs_hero_and_sheet_have_their_own_names() {
+        for (style, name) in [(PageStyle::Tabs, "tabs"), (PageStyle::Hero, "hero"), (PageStyle::Sheet, "sheet")] {
+            assert_eq!(style.as_str(), name);
+            assert_eq!(PageStyle::parse(name), Some(style));
+        }
     }
 
     #[test]
-    fn marquee_has_its_own_name() {
-        assert_eq!(PageStyle::Marquee.as_str(), "marquee");
-        assert_eq!(PageStyle::parse("marquee"), Some(PageStyle::Marquee));
-    }
-
-    #[test]
-    fn poster_and_sheet_have_their_own_names() {
-        assert_eq!(PageStyle::Poster.as_str(), "poster");
-        assert_eq!(PageStyle::parse("poster"), Some(PageStyle::Poster));
-        assert_eq!(PageStyle::Sheet.as_str(), "sheet");
-        assert_eq!(PageStyle::parse("sheet"), Some(PageStyle::Sheet));
+    fn the_shed_wrapper_names_read_as_their_successor() {
+        assert_eq!(PageStyle::parse("tabbed"), Some(PageStyle::Tabs));
+        assert_eq!(PageStyle::parse("marquee"), Some(PageStyle::StageWide));
+        assert_eq!(PageStyle::parse("poster"), Some(PageStyle::StageWide));
     }
 
     #[test]
@@ -256,12 +250,12 @@ mod tests {
     #[test]
     fn a_taken_theme_sets_its_recommendation_until_the_person_picks() {
         let mut p = prefs();
-        p.theme = theme(Some("poster"));
-        assert_eq!(on_theme_taken(&mut p), Some(PageStyle::Poster));
-        assert_eq!(read(&p).style, PageStyle::Poster);
+        p.theme = theme(Some("hero"));
+        assert_eq!(on_theme_taken(&mut p), Some(PageStyle::Hero));
+        assert_eq!(read(&p).style, PageStyle::Hero);
 
         write(&mut p, PageConfig { style: PageStyle::Sheet });
-        p.theme = theme(Some("marquee"));
+        p.theme = theme(Some("tabs"));
         assert_eq!(on_theme_taken(&mut p), None, "a person's choice is pinned");
         assert_eq!(read(&p).style, PageStyle::Sheet);
     }
@@ -269,9 +263,9 @@ mod tests {
     #[test]
     fn a_theme_without_a_hint_does_not_leave_another_themes_style() {
         let mut p = prefs();
-        p.theme = theme(Some("tabbed"));
+        p.theme = theme(Some("hero"));
         on_theme_taken(&mut p);
-        assert_eq!(read(&p).style, PageStyle::Tabbed);
+        assert_eq!(read(&p).style, PageStyle::Hero);
 
         p.theme = theme(None);
         on_theme_taken(&mut p);
@@ -281,18 +275,18 @@ mod tests {
     #[test]
     fn reset_follows_the_theme_again() {
         let mut p = prefs();
-        p.theme = theme(Some("poster"));
+        p.theme = theme(Some("hero"));
         write(&mut p, PageConfig { style: PageStyle::Stage });
-        assert_eq!(reset(&mut p).style, PageStyle::Poster);
+        assert_eq!(reset(&mut p).style, PageStyle::Hero);
     }
 
     #[test]
     fn a_person_choice_survives_a_theme_that_has_no_hint() {
         let mut p = prefs();
-        write(&mut p, PageConfig { style: PageStyle::Marquee });
+        write(&mut p, PageConfig { style: PageStyle::Tabs });
         p.theme = theme(None);
         assert_eq!(on_theme_taken(&mut p), None);
-        assert_eq!(read(&p).style, PageStyle::Marquee);
+        assert_eq!(read(&p).style, PageStyle::Tabs);
     }
 
     #[test]

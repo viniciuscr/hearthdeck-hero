@@ -742,6 +742,9 @@ impl CollectionView {
     }
 
     fn close_game_page(&mut self) {
+        if self.space == Space::Watch {
+            self.watch_close_page();
+        }
         self.console.screen = Screen::Tabs;
     }
 

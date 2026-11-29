@@ -23,7 +23,7 @@ cargo test -p heronite fork::watch::prefs  # 3 tests
 | 0 — design record, register re-baseline, seam table | **done, reviewed** | `47733049` |
 | 1 — facts view model + film-shaped fixes | **done, reviewed** | `f998c79c`, `4a35719f`, `27437abf`, `a1901289` |
 | 2 — engine + sections | **done, reviewed** | `8fa89b8d`, `b9406d5e`, `711d9c6c`, `97c93b76`, `5018e018`, `70894e35`, `9d1f5798` |
-| 3 — page styles (Film first) | **partly** (Stage, Stage Wide, Tabbed, Marquee, Poster, Sheet; reference screenshots pending) | `8221227d`, `584e7de3` |
+| 3 — page styles (Film first) | **partly** (Stage, Stage Wide, Tabs, Hero, Sheet; reference screenshots pending) | `8221227d`, `584e7de3` |
 | 4 — page config in `console-watch.json` | **partly** (config + isolation + the page reads it) | `8221227d`, `584e7de3` |
 | 5 — retire the scaffolding | **partly** (style vocabulary collapsed, the marks section moved; the rails renderer remains) | `44445aa2`, `c768056f` |
 
@@ -244,9 +244,9 @@ treadmill; the decision is not re-argued without two of them in a row.
 
 ## Open owner decisions
 
-- Which styles Watch ships besides **Stage**: **Stage Wide**, **Tabbed**,
-  **Marquee**, **Poster** and **Sheet** exist; more are open, and each needs a
-  committed reference screenshot.
+- Which styles Watch ships besides **Stage**: **Stage Wide**, **Tabs**,
+  **Hero** and **Sheet** exist; more are open, and each needs a committed
+  reference screenshot.
 - Whether the engine absorbs `watch_playback.rs`'s view state (it keeps data
   state either way).
 
@@ -263,25 +263,26 @@ side-by-side.
 Shipped and settled:
 
 - **Stage** (title, marks and list on the left, details panel beside them),
-  **Stage Wide** (title band across the top, two full-width cards), **Tabbed**
-  (title band, a tab bar across the page, the list beside the selected tab's
-  body), **Marquee** (the title's wide art across the top with the title,
-  facts and marks over it, then the list beside the tab body), **Poster** (a
-  large cover-led header, then the list beside the tab body) and **Sheet** (the
-  title's wide art behind the page, with the list and tab body on a sheet over
-  it), chosen per space in Settings → Watch and stored in `console-watch.json`;
-  `film`/`cinema` still parse, so an older file keeps its choice.
-- **Tabbed is a house name.** It is not upstream's `Tabs`; the blocks and focus
-  order differ, so the parity rule in `docs/WATCH-PAGE.md` §10 forbids borrowing
-  the name.
+  **Stage Wide** (title band across the top, two full-width cards), **Tabs**
+  (a compact bar and the tab bar; the actions and streams are one list inside
+  the Streams tab, with no list beside the content), **Hero** (the art, title,
+  Play, marks and **More**; no list or details until More opens the sheet) and
+  **Sheet** (the art behind a side sheet with Play, the marks and **Full
+  page**; no list or details until Full page), chosen per space in
+  Settings → Watch and stored in `console-watch.json`; `film`/`cinema` still
+  parse, so an older file keeps its choice. **Full page** shows Stage until the
+  page closes.
+- **Tabs, Hero and Sheet are this fork's arrangements.** Tabs shares the name
+  with upstream's tabbed game page because the shape is a bar and tabs; Hero and
+  Sheet are film pages, not upstream's game layouts.
 - The film page is fork-owned (`app/src/collection/console/watch_page/`); the
   upstream edits are the registered seam set in `app/src/fork/seams.rs`, with
   guards that fail by name when a token moves.
-- **Reference screenshots are still owed** for Stage Wide, Tabbed, Marquee,
-  Poster and Sheet: the ADR asks for a committed picture per style after Film,
-  compared by hand.
+- **Reference screenshots are still owed** for Stage Wide, Tabs, Hero and
+  Sheet: the ADR asks for a committed picture per style after Film, compared by
+  hand.
 - **A theme can recommend a film page style** with
-  `"watchPage": { "style": "poster" }` in `console-theme.json`: it applies when
+  `"watchPage": { "style": "hero" }` in `console-theme.json`: it applies when
   the theme is taken in Watch, never over a style the person picked, is ignored
   (and stripped) by Games, and is not counted as an edit. **Reset the film
   page** follows the theme again. The parser ignores unknown styles.
@@ -292,7 +293,7 @@ Open, to be decided against the landed theme system rather than built now:
    `console/game/mod.rs` to branch on the *layout* rather than the space (7
    sites), `episode:`/`season` presses in `game_pad_classic` (only `stream:` is
    handled), and one `details_card` helper — `watch_details_card` and
-   `watch_list_card` now exist and all six arrangements share them, so a new
+   `watch_list_card` now exist and all five arrangements share them, so a new
    style only adds its arrangement.
 2. **`game_rows`'s Watch branch is unreachable** until (1): every layout returns
    early for Watch. `ab8c72ea` claimed it worked and was reverted for it; feed it

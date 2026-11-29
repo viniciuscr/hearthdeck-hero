@@ -217,11 +217,11 @@ F-015, F-016; `app/src/fork/watch/space_theme.rs`):
 - A theme cannot tell which space will use it; the engine adapts it.
 - The five game-page styles (`classic`, `hero`, `tabs`, `sheet`, `showcase`)
   belong to the games' detail page and the editor locks that row in Watch.
-  The film page's arrangements (Stage, Stage Wide, Tabbed, Marquee, Poster and
-  Sheet) are a Settings → Watch choice stored in `console-watch.json`; a
-  console theme may recommend one with the optional `watchPage` hint (below),
-  but it cannot supply a layout. The console theme format has no layout tree,
-  so a new film-page arrangement is code, not a theme file.
+  The film page's arrangements (Stage, Stage Wide, Tabs, Hero and Sheet) are a
+  Settings → Watch choice stored in `console-watch.json`; a console theme may
+  recommend one with the optional `watchPage` hint (below), but it cannot
+  supply a layout. The console theme format has no layout tree, so a new
+  film-page arrangement is code, not a theme file.
 
 ### A theme can recommend a film-page style
 
@@ -231,14 +231,15 @@ A console theme may carry this optional key in its `console-theme.json`:
 {
   "id": "my-theme",
   "name": "My Theme",
-  "watchPage": { "style": "poster" }
+  "watchPage": { "style": "hero" }
 }
 ```
 
 It is a **recommendation**, not a layout:
 
 - When the theme is **taken in Watch**, the film page switches to that style
-  (one of `stage`, `stage-wide`, `tabbed`, `marquee`, `poster`, `sheet`).
+  (one of `stage`, `stage-wide`, `tabs`, `hero`, `sheet`; the old `tabbed`,
+  `marquee` and `poster` names still read as their successors).
 - The moment the person picks a style in **Settings → Watch → Film page**, that
   choice is pinned: later theme takes never overwrite it.
 - **Reset the film page** drops the pinned choice and follows the theme in use

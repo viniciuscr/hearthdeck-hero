@@ -201,6 +201,13 @@ pub(super) struct WatchPlayback {
     opening: Option<String>,
     /// Where the page's rails stand (see [`Rails`]).
     rails: Rails,
+    /// "Full page" from Hero or Sheet: draw the Stage page until this page
+    /// closes. It is a view choice, not a saved style.
+    full: bool,
+    /// Hero's More sheet is open.
+    more: bool,
+    /// The focus of the sheet's rows (Hero's More, Sheet).
+    sheet_nav: ListNav,
 }
 
 impl WatchPlayback {
@@ -917,6 +924,15 @@ impl CollectionView {
         self.watch.tab
     }
 
+    /// LB / RB in Tabs: make the Streams tab (and its list) the one shown.
+    pub(super) fn watch_show_streams(&mut self, game: &CollectionGame, cx: &mut Context<Self>) {
+        self.watch.tab = DetailTab::Streams;
+        self.watch.pane = Pane::List;
+        let video = self.watch_picked_video(game);
+        self.watch_ensure_streams(game, video.as_deref(), cx);
+        cx.notify();
+    }
+
     /// The card of the rail the pad is on (clamped to `len`).
     pub(super) fn watch_rail_focus(&self, len: usize) -> usize {
         self.watch.rail_focus(len)
@@ -1020,6 +1036,45 @@ impl CollectionView {
         self.watch.pane
     }
 
+    /// The page was left: the next open starts on its own style, not on the
+    /// last "Full page" or More sheet.
+    pub(super) fn watch_close_page(&mut self) {
+        self.watch.page = None;
+        self.watch.full = false;
+        self.watch.more = false;
+    }
+
+    /// "Full page" from Hero or Sheet: the Stage page until this page closes.
+    pub(super) fn watch_full(&self) -> bool {
+        self.watch.full
+    }
+
+    pub(super) fn watch_set_full(&mut self, full: bool) {
+        self.watch.full = full;
+        if full {
+            self.watch.more = false;
+            self.watch.pane = Pane::List;
+        }
+    }
+
+    /// Hero's More sheet.
+    pub(super) fn watch_more(&self) -> bool {
+        self.watch.more
+    }
+
+    pub(super) fn watch_set_more(&mut self, more: bool) {
+        self.watch.more = more;
+        self.watch.pane = if more { Pane::List } else { Pane::Marks };
+        if more {
+            self.watch.sheet_nav = ListNav::default();
+        }
+    }
+
+    /// The sheet's rows, for rendering and for its presses.
+    pub(super) fn watch_sheet_nav(&mut self) -> &mut ListNav {
+        &mut self.watch.sheet_nav
+    }
+
     pub(super) fn watch_focus_pane(&mut self, pane: Pane) {
         self.watch.pane = pane;
     }
@@ -1044,6 +1099,18 @@ impl CollectionView {
         self.watch.mark = 0;
         // Until this title is drawn, the row's shape is the previous title's.
         self.watch.drawn = None;
+        // "Full page" and Hero's More last for one page, not one title's file.
+        self.watch.full = false;
+        self.watch.more = false;
+        self.watch.sheet_nav = ListNav::default();
+        let style = crate::console::themes::read_for(&self.app_paths, super::Space::Watch, |prefs| {
+            crate::fork::watch::page_config::read(prefs).style
+        });
+        self.watch.tab = if style == crate::fork::watch::page_config::PageStyle::Tabs { DetailTab::Streams } else { DetailTab::Details };
+        // Hero opens on its marks; the others on the list or the sheet.
+        if style == crate::fork::watch::page_config::PageStyle::Hero {
+            self.watch.pane = Pane::Marks;
+        }
     }
 
     /// The watched mark the page last drew (`None` when the row has none), which

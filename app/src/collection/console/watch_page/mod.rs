@@ -53,6 +53,7 @@ use crate::console::list::{Outcome, Row, Value};
 use crate::console::motion;
 use crate::console::pointer::Clickable;
 use crate::console::{hint, Btn, Hint, Pad};
+use crate::fork::watch::page_config::PageStyle;
 use crate::icons::Icon;
 use crate::theme;
 
@@ -251,12 +252,14 @@ impl CollectionView {
     /// The console page of a film or a series. The title, its marks and its list
     /// keep the left column; the details panel beside them runs from the page's
     /// top edge to its bottom — the room the header band used to sit in.
-    /// The page in the space's arrangement. Stage, Stage Wide, Tabbed,
-    /// Marquee, Poster and Sheet today; a new style adds an arm here, and the
-    /// engine and the sections do not change (`style.rs`, `docs/WATCH-PAGE.md`
-    /// §6).
+    /// The page in the space's arrangement. Stage, Stage Wide, Tabs, Hero and
+    /// Sheet today; a new style adds an arm here, and the engine and the
+    /// sections do not change (`style.rs`, `docs/WATCH-PAGE.md` §6).
     pub(super) fn render_watch_game_page(&mut self, key: &SharedString, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let layout = style::current(&self.app_paths);
+        // Before the style is read: a new page starts on its own saved style,
+        // not on the last page's "Full page".
+        self.watch_open_page(key);
+        let layout = if self.watch_full() { PageStyle::Stage } else { style::current(&self.app_paths) };
         self.render_watch_page(layout, key, window, cx)
     }
 
@@ -271,9 +274,6 @@ impl CollectionView {
             return kit::empty(Icon::Warning, tr!("This title is gone"), tr!("Press B to go back.")).into_any_element();
         };
         self.console_focus_game(Some(key.clone()), cx);
-        // Another title opens on the list, with the first mark focused: no focus
-        // crosses from one page to the next.
-        self.watch_open_page(key);
         self.watch_ensure_details(&g, cx);
         // A page can open on a rail (the card survives a page change), so the
         // titles a rail draws are asked for here and not only when the card is
@@ -303,8 +303,35 @@ impl CollectionView {
             .map(str::to_owned)
             .filter(|text| !text.trim().is_empty());
 
+        let images = details.as_ref().map_or(&[][..], |details| details.images.as_slice());
+        let cards = DetailTab::tabs(images.len());
+        let tab = self.watch_tab_for(images.len());
+        let active = cards.iter().position(|known| *known == tab).unwrap_or(0);
+        let tabs: Vec<SharedString> = cards
+            .into_iter()
+            .map(|tab| {
+                SharedString::from(match tab {
+                    DetailTab::Details => tr!("Details"),
+                    DetailTab::Streams => tr!("Streams"),
+                    DetailTab::Images => tr!("Images"),
+                    DetailTab::Community => tr!("Community"),
+                    DetailTab::Similar => tr!("Similar"),
+                })
+            })
+            .collect();
+
         let pane = self.watch_pane();
-        let rows = self.watch_rows(&g, details.as_deref(), locale);
+        // Tabs puts the page's actions and its streams in the Streams tab, so
+        // that tab's list is the one the pad drives.
+        let rows = if layout == PageStyle::Tabs && tab == DetailTab::Streams {
+            let video = self.watch_picked_video(&g);
+            self.watch_ensure_streams(&g, video.as_deref(), cx);
+            let mut rows = self.watch_rows(&g, details.as_deref(), locale);
+            rows.extend(self.watch_stream_rows(&g, video.as_deref()));
+            rows
+        } else {
+            self.watch_rows(&g, details.as_deref(), locale)
+        };
         let list = self.console.game.list.render("console-game-actions", &rows, pane == Pane::List);
         // After `render`, which clamps the focus to a focusable row: the row the
         // pad is on is the one the card follows.
@@ -371,22 +398,6 @@ impl CollectionView {
         // of L3 (the left stick's click), offered in the hint bar while there is
         // one. The stills are a card of their own only when there are more than
         // fit the details.
-        let images = details.as_ref().map_or(&[][..], |details| details.images.as_slice());
-        let cards = DetailTab::tabs(images.len());
-        let tab = self.watch_tab_for(images.len());
-        let active = cards.iter().position(|known| *known == tab).unwrap_or(0);
-        let tabs: Vec<SharedString> = cards
-            .into_iter()
-            .map(|tab| {
-                SharedString::from(match tab {
-                    DetailTab::Details => tr!("Details"),
-                    DetailTab::Streams => tr!("Streams"),
-                    DetailTab::Images => tr!("Images"),
-                    DetailTab::Community => tr!("Community"),
-                    DetailTab::Similar => tr!("Similar"),
-                })
-            })
-            .collect();
         let body = match tab {
             DetailTab::Details => {
                 let mut about = div()
@@ -478,84 +489,117 @@ impl CollectionView {
                         body,
                     )),
                 ),
-            // Marquee: the title's wide art across the top, with the title,
-            // facts and marks over it, then the list beside the tab body.
-            crate::fork::watch::page_config::PageStyle::Marquee => {
-                let (banner_w, banner_h) = ((kit::vw() - PAGE_PAD * 2.).max(320.), 280.);
-                let art = self.console_wide_art(key, banner_w, banner_h, 300, window);
-                let banner = div()
-                    .relative()
-                    .flex_none()
-                    .w_full()
-                    .h(u(280.))
-                    .overflow_hidden()
-                    .rounded(u(PANEL_RADIUS))
-                    .bg(kit::ink(0.06))
-                    .children(art.map(|art| img(art).size_full().object_fit(ObjectFit::Cover)))
-                    .child(div().absolute().inset_0().bg(linear_gradient(
-                        180.,
-                        linear_color_stop(kit::ink(0.), 0.),
-                        linear_color_stop(kit::ink(0.86), 1.),
-                    )))
+            // Tabs: a compact bar, then the selected card. The actions and the
+            // streams are one list inside the Streams tab; there is no list
+            // beside the content.
+            PageStyle::Tabs => {
+                let s = kit::scale();
+                let small = self.cover(key, 30. * s, 30. * self.cover_aspect * s, window.scale_factor(), 300);
+                let bar = div()
+                    .flex()
+                    .items_center()
+                    .gap(u(20.))
+                    .px(u(PAGE_PAD))
+                    .pt(u(24.))
+                    .pb(u(10.))
                     .child(
                         div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .flex_col()
-                            .justify_end()
-                            .gap(u(10.))
-                            .p(u(PAGE_PAD))
-                            .child(kit::title(g.title.clone(), fitted_title(50., g.title.chars().count())).line_clamp(2))
-                            .child(div().text_size(u(15.)).text_color(theme::text_muted()).child(facts))
-                            .children(
-                                watched.as_deref().map(|line| div().text_size(u(13.)).text_color(theme::text_dim()).child(line.to_owned())),
-                            )
-                            .child(marks_row),
-                    );
-                div().relative().size_full().flex().flex_col().gap(u(18.)).px(u(PAGE_PAD)).pb(u(BOTTOM_PAD)).child(banner).child(
-                    div()
-                        .flex()
+                            .flex_none()
+                            .w(u(30.))
+                            .h(u(30. * self.cover_aspect))
+                            .rounded(u(6.))
+                            .overflow_hidden()
+                            .bg(kit::ink(0.08))
+                            .children(small.map(|cover| img(cover).size_full().object_fit(ObjectFit::Cover))),
+                    )
+                    .child(kit::title(g.title.clone(), fitted_title(22., g.title.chars().count())).max_w(u(340.)).truncate())
+                    .child(kit::tabs(&tabs, active))
+                    .child(div().flex_1())
+                    .child(marks_row);
+                let content = if tab == DetailTab::Streams {
+                    card_surface()
                         .flex_1()
                         .min_h_0()
-                        .gap(u(COLUMN_GAP))
-                        .child(self.watch_list_card(list))
-                        .child(self.watch_details_card(pane, None, body)),
-                )
+                        .mx(u(PAGE_PAD))
+                        .mb(u(BOTTOM_PAD))
+                        .p(u(18.))
+                        .rounded(u(PANEL_RADIUS))
+                        .shadow(kit::shadow(0.5, 12., 44.))
+                        .flex()
+                        .flex_col()
+                        .child(list.flex_1().min_h_0())
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .px(u(PAGE_PAD))
+                        .pb(u(BOTTOM_PAD))
+                        .child(self.watch_details_card(pane, None, body))
+                        .into_any_element()
+                };
+                div().relative().size_full().flex().flex_col().child(bar).child(content)
             }
-            // Poster: a large cover-led header, then the list beside the
-            // selected tab's body.
-            crate::fork::watch::page_config::PageStyle::Poster => {
-                let poster = self.watch_poster_header(key, &g, facts, watched.as_deref(), marks_row, window);
-                div().relative().size_full().flex().flex_col().gap(u(18.)).px(u(PAGE_PAD)).pb(u(BOTTOM_PAD)).child(poster).child(
-                    div().flex().flex_1().min_h_0().gap(u(COLUMN_GAP)).child(self.watch_list_card(list)).child(self.watch_details_card(
-                        pane,
-                        Some((&tabs, active)),
-                        body,
-                    )),
-                )
-            }
-            // Sheet: the title's wide art behind the page, with the list and
-            // the selected tab's body on a sheet over it.
-            crate::fork::watch::page_config::PageStyle::Sheet => {
-                let (bg_w, bg_h) = ((kit::vw() - PAGE_PAD * 2.).max(320.), 900.);
-                let art = self.console_wide_art(key, bg_w, bg_h, 200, window);
+            // Hero: the art, the title, Play, the marks and More. The list and
+            // the details wait behind More (and its Full page).
+            PageStyle::Hero => {
+                let primary = SharedString::from(self.primary_label(&g));
+                let play_key = g.key.clone();
+                let play = pill_button(false, Icon::PlayArrow, Some(primary), Some(theme::accent()), PillSize::LARGE)
+                    .id(SharedString::from("watch-hero-play"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let Some(game) = this.lib.as_ref().and_then(|lib| lib.get(&play_key)).cloned() else { return };
+                        let video = this.watch_picked_video(&game);
+                        this.watch_play_picked(&game, video.as_deref(), cx);
+                    }));
+                let more = pill_button(false, Icon::Menu, Some(SharedString::from(tr!("More"))), None, PillSize::LARGE)
+                    .id(SharedString::from("watch-hero-more"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.watch_set_more(true);
+                        cx.notify();
+                    }));
+                let sheet = self.watch_more().then(|| {
+                    let panel = self.watch_sheet(&g, details.as_deref());
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .child(div().absolute().inset_0().bg(kit::ink(0.55)))
+                        .child(div().absolute().right(u(PAGE_PAD)).top(u(90.)).bottom(u(40.)).child(panel))
+                });
                 div()
                     .relative()
                     .size_full()
                     .overflow_hidden()
+                    .child(self.watch_backdrop(key, window))
                     .child(
                         div()
                             .absolute()
-                            .inset_0()
-                            .bg(kit::ink(0.05))
-                            .children(art.map(|art| img(art).size_full().object_fit(ObjectFit::Cover))),
+                            .left(u(PAGE_PAD))
+                            .right(u(PAGE_PAD))
+                            .top(u(120.))
+                            .flex()
+                            .flex_col()
+                            .gap(u(16.))
+                            .child(kit::title(g.title.clone(), fitted_title(56., g.title.chars().count())).line_clamp(2))
+                            .child(div().text_size(u(16.)).text_color(theme::text_muted()).child(facts))
+                            .children(
+                                watched.as_deref().map(|line| div().text_size(u(13.)).text_color(theme::text_dim()).child(line.to_owned())),
+                            )
+                            .child(marks_row)
+                            .child(div().flex().items_center().gap(u(14.)).child(play).child(more)),
                     )
-                    .child(div().absolute().inset_0().bg(linear_gradient(
-                        180.,
-                        linear_color_stop(kit::ink(0.18), 0.),
-                        linear_color_stop(kit::ink(0.78), 1.),
-                    )))
+                    .children(sheet)
+            }
+            // Sheet: the art behind a side sheet. The sheet holds Play, the
+            // marks and Full page; the list and details wait behind it.
+            PageStyle::Sheet => {
+                let sheet = self.watch_sheet(&g, details.as_deref());
+                div()
+                    .relative()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(self.watch_backdrop(key, window))
                     .child(
                         div()
                             .absolute()
@@ -564,54 +608,12 @@ impl CollectionView {
                             .top(u(24.))
                             .flex()
                             .items_end()
-                            .justify_between()
-                            .gap(u(24.))
+                            .gap(u(28.))
                             .child(header)
                             .child(marks_row),
                     )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(u(PAGE_PAD))
-                            .right(u(PAGE_PAD))
-                            .top(u(250.))
-                            .bottom(u(BOTTOM_PAD))
-                            .flex()
-                            .flex_col()
-                            .gap(u(14.))
-                            .child(kit::tabs(&tabs, active))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .gap(u(COLUMN_GAP))
-                                    .child(self.watch_list_card(list))
-                                    .child(self.watch_details_card(pane, None, body)),
-                            ),
-                    )
+                    .child(div().absolute().right(u(PAGE_PAD)).top(u(230.)).bottom(u(40.)).child(sheet))
             }
-            // Tabbed: a title band, a tab bar across the page, then the list
-            // beside the selected tab's body.
-            crate::fork::watch::page_config::PageStyle::Tabbed => div()
-                .relative()
-                .size_full()
-                .flex()
-                .flex_col()
-                .gap(u(18.))
-                .px(u(PAGE_PAD))
-                .pb(u(BOTTOM_PAD))
-                .child(div().flex().items_end().gap(u(28.)).child(header).child(marks_row))
-                .child(kit::tabs(&tabs, active))
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_h_0()
-                        .gap(u(COLUMN_GAP))
-                        .child(self.watch_list_card(list))
-                        .child(self.watch_details_card(pane, None, body)),
-                ),
         };
         page.child(self.console.game.about.driver()).into_any_element()
     }
@@ -818,7 +820,7 @@ impl CollectionView {
     }
 
     /// The details card: the tab bar when it belongs inside the card, then the
-    /// selected body. Tabbed and Sheet draw the tab bar themselves, outside it.
+    /// selected body. Tabs draws the tab bar itself, outside it.
     fn watch_details_card(&self, pane: Pane, tabs: Option<(&[SharedString], usize)>, body: AnyElement) -> Div {
         let card = card_surface()
             .flex_1()
@@ -837,49 +839,18 @@ impl CollectionView {
         }
     }
 
-    /// The Poster header: a large cover, with the title, facts, watched line and
-    /// marks beside it.
-    fn watch_poster_header(
-        &mut self,
-        key: &SharedString,
-        g: &CollectionGame,
-        facts: String,
-        watched: Option<&str>,
-        marks: Div,
-        window: &Window,
-    ) -> Div {
-        let s = kit::scale();
-        let (cw, ch) = (210., 210. * self.cover_aspect);
-        let cover = self.cover(key, cw * s, ch * s, window.scale_factor(), 300);
-        div()
-            .flex()
-            .items_end()
-            .gap(u(34.))
-            .pt(u(56.))
-            .child(
-                div()
-                    .flex_none()
-                    .w(u(cw))
-                    .h(u(ch))
-                    .rounded(u(crate::console::look::tile_radius() + 2.))
-                    .overflow_hidden()
-                    .bg(kit::ink(0.08))
-                    .border_1()
-                    .border_color(kit::ink(0.12))
-                    .shadow(kit::shadow(0.6, 12., 34.))
-                    .children(cover.map(|cover| img(cover).size_full().object_fit(ObjectFit::Cover))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(u(10.))
-                    .min_w_0()
-                    .child(kit::title(g.title.clone(), fitted_title(46., g.title.chars().count())).line_clamp(2))
-                    .child(div().text_size(u(15.)).text_color(theme::text_muted()).child(facts))
-                    .children(watched.map(|line| div().text_size(u(13.)).text_color(theme::text_dim()).child(line.to_owned())))
-                    .child(marks),
-            )
+    /// The full-page art behind Hero and Sheet, with a scrim that keeps the
+    /// title and the sheet readable.
+    fn watch_backdrop(&mut self, key: &SharedString, window: &Window) -> Div {
+        let (w, h) = ((kit::vw() - PAGE_PAD * 2.).max(320.), 900.);
+        let art = self.console_wide_art(key, w, h, 200, window);
+        div().absolute().inset_0().bg(kit::ink(0.05)).children(art.map(|art| img(art).size_full().object_fit(ObjectFit::Cover))).child(
+            div().absolute().inset_0().bg(linear_gradient(
+                180.,
+                linear_color_stop(kit::ink(0.12), 0.),
+                linear_color_stop(kit::ink(0.82), 1.),
+            )),
+        )
     }
 
     /// A press on one of the marks, or the R3 shortcut: the watchlist's own, and
@@ -932,6 +903,71 @@ impl CollectionView {
             rows.push(episode_row(episode, index, state, resuming, locale));
         }
         rows
+    }
+
+    /// The sheet's rows: the primary action, the three marks and Full page.
+    fn watch_sheet_rows(&mut self, game: &CollectionGame, details: Option<&TitleDetails>) -> Vec<Row> {
+        let mut rows = if crate::fork::watch::sources::imported(game) {
+            vec![Row::info("watch-unavailable", tr!("Playback"), not_present())]
+        } else {
+            let (label, icon) = self.primary_state(game);
+            let mut rows = vec![Row::action("primary", label).icon(icon)];
+            let progress = heronite_watch::progress::local(&self.app_paths, &game.runner, crate::fork::watch::sources::id(game));
+            let picked = details.and_then(|details| {
+                let selection = self.watch_ensure_selection(&game.key, details);
+                picked_episode(details, selection)
+            });
+            let watched_on = watched_mark(
+                crate::fork::watch::sources::imported(game),
+                progress.as_ref(),
+                picked.map(|episode| Picked { id: episode.id.as_str(), season: episode.season, number: episode.number }),
+                crate::fork::watch::sources::kind(game),
+            );
+            for state in self.watch_marks(game, watched_on, picked) {
+                let id = match state.mark {
+                    Mark::Watched => "sheet:watched",
+                    Mark::Watchlist => "sheet:watchlist",
+                    Mark::Favourite => "sheet:favourite",
+                };
+                rows.push(Row::action(id, state.label.clone()).icon(state.mark.icon(state.on)));
+            }
+            rows
+        };
+        rows.push(Row::action("full", tr!("Full page")).icon(Icon::OpenInNew));
+        rows
+    }
+
+    /// The sheet's panel: its rows in a card, focused whenever it is on screen.
+    fn watch_sheet(&mut self, game: &CollectionGame, details: Option<&TitleDetails>) -> Div {
+        let rows = self.watch_sheet_rows(game, details);
+        let list = self.watch_sheet_nav().render("console-watch-sheet", &rows, true);
+        card_surface()
+            .w(u(460.))
+            .min_h_0()
+            .p(u(18.))
+            .rounded(u(PANEL_RADIUS))
+            .shadow(kit::shadow(0.6, 12., 44.))
+            .flex()
+            .flex_col()
+            .child(list.flex_1().min_h_0())
+    }
+
+    /// A on one of the sheet's rows.
+    fn watch_press_sheet(&mut self, game: &CollectionGame, id: &str, cx: &mut Context<Self>) {
+        match id {
+            "primary" => {
+                let video = self.watch_picked_video(game);
+                self.watch_play_picked(game, video.as_deref(), cx);
+            }
+            "sheet:watched" => self.watch_toggle_watched(game, cx),
+            "sheet:watchlist" => self.watch_toggle_personal(game, Flag::Watchlist, cx),
+            "sheet:favourite" => self.watch_toggle_personal(game, Flag::Favourite, cx),
+            "full" => {
+                self.watch_set_full(true);
+                cx.notify();
+            }
+            _ => {}
+        }
     }
 
     /// A on a row of the list: Play starts the best of the picked title or
@@ -1041,6 +1077,33 @@ impl CollectionView {
         if watch_later_press(pad) {
             self.watch_toggle_personal(&game, Flag::Watchlist, cx);
             return true;
+        }
+        let page_style = if self.watch_full() { PageStyle::Stage } else { style::current(&self.app_paths) };
+        if matches!(page_style, PageStyle::Hero | PageStyle::Sheet) {
+            return self.watch_compact_pad(&game, page_style, pad, cx);
+        }
+        if page_style == PageStyle::Tabs {
+            if matches!(pad, Pad::LB | Pad::RB) {
+                let next = self.watch_switch_tab(pad == Pad::RB, images, cx);
+                self.watch_focus_pane(if next == DetailTab::Streams { Pane::List } else { Pane::Card });
+                self.console.game.about.reset();
+                if next == DetailTab::Streams {
+                    let video = self.watch_picked_video(&game);
+                    self.watch_ensure_streams(&game, video.as_deref(), cx);
+                }
+                cx.notify();
+                return true;
+            }
+            if tab == DetailTab::Streams {
+                return self.watch_tabs_streams_pad(&game, pad, cx);
+            }
+            if self.watch_pane() == Pane::List {
+                self.watch_focus_pane(Pane::Card);
+            }
+            if self.watch_pane() == Pane::Card && pad == Pad::Left {
+                self.watch_show_streams(&game, cx);
+                return true;
+            }
         }
         // LB / RB: the card beside this one, with the pad where that card
         // expects it.
@@ -1248,6 +1311,164 @@ impl CollectionView {
         }
     }
 
+    /// Tabs, Streams tab: the actions and the streams are one list.
+    fn watch_tabs_streams_pad(&mut self, game: &CollectionGame, pad: Pad, cx: &mut Context<Self>) -> bool {
+        if self.watch_pane() == Pane::Marks {
+            let drawn = self.watch_drawn().is_some();
+            let len = marks_len(drawn);
+            let focus = self.watch_mark_focus(len);
+            return match pad {
+                Pad::Left => {
+                    self.watch_move_mark(false, len);
+                    cx.notify();
+                    true
+                }
+                Pad::Right => {
+                    self.watch_move_mark(true, len);
+                    cx.notify();
+                    true
+                }
+                Pad::A => {
+                    if let Some(mark) = mark_at(focus, drawn) {
+                        self.watch_press_mark(game, mark, cx);
+                    }
+                    cx.notify();
+                    true
+                }
+                Pad::X => {
+                    let video = self.watch_picked_video(game);
+                    self.watch_play_picked(game, video.as_deref(), cx);
+                    true
+                }
+                Pad::Down | Pad::B => {
+                    self.watch_focus_pane(Pane::List);
+                    cx.notify();
+                    true
+                }
+                _ => true,
+            };
+        }
+        let details = self.watch_details(&game.key);
+        let video = self.watch_picked_video(game);
+        self.watch_ensure_streams(game, video.as_deref(), cx);
+        let locale = self.lib.as_ref().map(|lib| lib.date_locale).unwrap_or_default();
+        let mut rows = self.watch_rows(game, details.as_deref(), locale);
+        rows.extend(self.watch_stream_rows(game, video.as_deref()));
+        match self.console.game.list.on_pad(pad, &rows) {
+            Outcome::Activate(id) => {
+                if let Some(index) = id.strip_prefix("stream:").and_then(|index| index.parse::<usize>().ok()) {
+                    self.watch_play_stream(game, index, cx);
+                } else {
+                    self.watch_press_row(game, &id, cx);
+                }
+                cx.notify();
+                true
+            }
+            Outcome::Changed(id, Value::Choice { index, .. }) if id.as_ref() == "season" => {
+                if let Some(details) = self.watch_details(&game.key) {
+                    self.watch_pick_season(&game.key, &details, index);
+                    self.watch_forget_streams();
+                    cx.notify();
+                }
+                true
+            }
+            Outcome::Edge(Pad::Up) => {
+                self.watch_focus_pane(Pane::Marks);
+                cx.notify();
+                true
+            }
+            Outcome::Edge(Pad::Right) => true,
+            Outcome::Moved | Outcome::Edge(_) | Outcome::Changed(..) => {
+                cx.notify();
+                true
+            }
+            Outcome::Ignored => match pad {
+                Pad::X => {
+                    self.watch_play_picked(game, video.as_deref(), cx);
+                    true
+                }
+                _ => false,
+            },
+        }
+    }
+
+    /// Hero and Sheet: the compact page has no list or details; the sheet's
+    /// rows are the whole navigation.
+    fn watch_compact_pad(&mut self, game: &CollectionGame, style: PageStyle, pad: Pad, cx: &mut Context<Self>) -> bool {
+        let details = self.watch_details(&game.key);
+        let sheet_open = style == PageStyle::Sheet || (style == PageStyle::Hero && self.watch_more());
+        if sheet_open {
+            let rows = self.watch_sheet_rows(game, details.as_deref());
+            return match self.watch_sheet_nav().on_pad(pad, &rows) {
+                Outcome::Activate(id) => {
+                    self.watch_press_sheet(game, &id, cx);
+                    cx.notify();
+                    true
+                }
+                Outcome::Edge(Pad::B) => self.sheet_back(style, cx),
+                Outcome::Ignored if pad == Pad::B => self.sheet_back(style, cx),
+                Outcome::Ignored if pad == Pad::Y && style == PageStyle::Hero => {
+                    self.watch_set_more(false);
+                    cx.notify();
+                    true
+                }
+                Outcome::Moved | Outcome::Edge(_) | Outcome::Changed(..) | Outcome::Ignored => {
+                    cx.notify();
+                    true
+                }
+            };
+        }
+        // Hero, More closed: the marks, Play and More.
+        if self.watch_pane() != Pane::Marks {
+            self.watch_focus_pane(Pane::Marks);
+        }
+        let drawn = self.watch_drawn().is_some();
+        let len = marks_len(drawn);
+        let focus = self.watch_mark_focus(len);
+        match pad {
+            Pad::Left => {
+                self.watch_move_mark(false, len);
+                cx.notify();
+                true
+            }
+            Pad::Right => {
+                self.watch_move_mark(true, len);
+                cx.notify();
+                true
+            }
+            Pad::A => {
+                if let Some(mark) = mark_at(focus, drawn) {
+                    self.watch_press_mark(game, mark, cx);
+                }
+                cx.notify();
+                true
+            }
+            Pad::X => {
+                let video = self.watch_picked_video(game);
+                self.watch_play_picked(game, video.as_deref(), cx);
+                true
+            }
+            Pad::Y | Pad::Down => {
+                self.watch_set_more(true);
+                cx.notify();
+                true
+            }
+            Pad::B => false,
+            _ => true,
+        }
+    }
+
+    /// B in Hero's More or on Sheet: close the overlay, or leave the page.
+    fn sheet_back(&mut self, style: PageStyle, cx: &mut Context<Self>) -> bool {
+        if style == PageStyle::Hero && self.watch_more() {
+            self.watch_set_more(false);
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
     /// The page's hint bar: what A, the bumpers, X, L3 and R3 do on the card
     /// shown. X starts the title, as it does on the list; L3 is the trailer while
     /// the title has one, and R3 adds the title to the watchlist. Each press and
@@ -1257,12 +1478,26 @@ impl CollectionView {
         let has_trailer = self.watch_details(key).is_some_and(|details| !details.trailers.is_empty());
         // On a rail, A opens the card the pad is on rather than selecting a row.
         let primary_hint = if self.watch_tab().is_rail() { tr!("Open") } else { tr!("Select") };
-        let mut hints = vec![hint(Btn::A, primary_hint), hint(Btn::LeftRight, tr!("Panels")), hint(Btn::Bumpers, tr!("Tabs"))];
-        hints.push(hint(Btn::X, primary));
+        let style = if self.watch_full() { PageStyle::Stage } else { style::current(&self.app_paths) };
+        let mut hints = match style {
+            PageStyle::Hero | PageStyle::Sheet => vec![hint(Btn::A, primary_hint), hint(Btn::X, primary)],
+            PageStyle::Tabs => vec![hint(Btn::A, primary_hint), hint(Btn::Bumpers, tr!("Tabs")), hint(Btn::X, primary)],
+            _ => vec![
+                hint(Btn::A, primary_hint),
+                hint(Btn::LeftRight, tr!("Panels")),
+                hint(Btn::Bumpers, tr!("Tabs")),
+                hint(Btn::X, primary),
+            ],
+        };
+        if style == PageStyle::Hero && !self.watch_more() {
+            hints.push(hint(Btn::Y, tr!("More")));
+        }
         hints.extend(trailer_hint(has_trailer));
         hints.extend(watch_later_hint());
         hints.push(hint(Btn::B, tr!("Back")));
-        hints.push(hint(Btn::Start, tr!("Menu")));
+        if !matches!(style, PageStyle::Hero | PageStyle::Sheet) {
+            hints.push(hint(Btn::Start, tr!("Menu")));
+        }
         hints
     }
 }

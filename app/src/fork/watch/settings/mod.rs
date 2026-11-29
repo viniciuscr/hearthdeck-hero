@@ -1472,9 +1472,8 @@ fn page_style_label(style: super::page_config::PageStyle) -> &'static str {
     match style {
         super::page_config::PageStyle::Stage => tr!("Stage"),
         super::page_config::PageStyle::StageWide => tr!("Stage Wide"),
-        super::page_config::PageStyle::Tabbed => tr!("Tabbed"),
-        super::page_config::PageStyle::Marquee => tr!("Marquee"),
-        super::page_config::PageStyle::Poster => tr!("Poster"),
+        super::page_config::PageStyle::Tabs => tr!("Tabs"),
+        super::page_config::PageStyle::Hero => tr!("Hero"),
         super::page_config::PageStyle::Sheet => tr!("Sheet"),
     }
 }
