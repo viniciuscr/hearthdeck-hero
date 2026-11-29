@@ -806,9 +806,7 @@ impl CollectionView {
                     } else if answer.is_ok() {
                         // Kept out of the probe on purpose, which is worth a line
                         // in a debug log when a person asks why nothing greys.
-                        log::debug!(
-                            "watch streams: {provider}:{title_id} is a series; its answer is one episode's, so no probe is kept"
-                        );
+                        log::debug!("watch streams: {provider}:{title_id} is a series; its answer is one episode's, so no probe is kept");
                     }
                     answer
                 })
@@ -820,9 +818,7 @@ impl CollectionView {
                 }
                 this.watch.state = match result {
                     Ok(streams) => StreamsState::Ready(streams),
-                    Err(error) => {
-                        StreamsState::Error(tr!("Could not load streams: {error}", error = format!("{error:#}")).to_string())
-                    }
+                    Err(error) => StreamsState::Error(tr!("Could not load streams: {error}", error = format!("{error:#}")).to_string()),
                 };
                 // A on an episode, or Play: the best stream starts as soon as it
                 // is known.

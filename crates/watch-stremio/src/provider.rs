@@ -131,10 +131,7 @@ impl WatchProvider for Stremio {
         choices.retain(StreamChoice::is_playable);
         // Why a search came back empty is the one thing a report about "no
         // stream" needs: what was asked, what answered, what the picker refused.
-        log::debug!(
-            "watch streams: {kind} {id}: {sources} addon(s) asked, {offered} stream(s) offered, {} playable",
-            choices.len()
-        );
+        log::debug!("watch streams: {kind} {id}: {sources} addon(s) asked, {offered} stream(s) offered, {} playable", choices.len());
         choices.sort_by(|a, b| {
             b.seeders
                 .unwrap_or(0)

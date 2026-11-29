@@ -159,10 +159,7 @@ impl Titles {
             }
         }
         if filled > 0 {
-            log::debug!(
-                "watch art: {filled} of {} titles took their pictures from the metadata cache ({sources})",
-                self.items.len()
-            );
+            log::debug!("watch art: {filled} of {} titles took their pictures from the metadata cache ({sources})", self.items.len());
         }
     }
 
@@ -502,10 +499,8 @@ fn items(http: &dyn Transport, app: &AppPaths, collections: &[(String, Collectio
     // snapshot names none (a tracker's watchlist entry arrives bare). The same
     // provider a catalogue stamps on everything it lists.
     let resolver = registry::providers().first().map(|provider| ProviderId::declared(provider.id()));
-    let mut titles = Titles::from_parts_resolved(
-        Parts { rails, collections, shelf: &kept, placeholders: &imported.items },
-        resolver.as_ref(),
-    );
+    let mut titles =
+        Titles::from_parts_resolved(Parts { rails, collections, shelf: &kept, placeholders: &imported.items }, resolver.as_ref());
     // Art the catalogue could not give: a source's cached answer usually knows
     // the picture (TMDB has no poster yet for an unreleased show, Simkl does).
     titles.fold_cached_art(app);
@@ -959,8 +954,12 @@ mod tests {
         owned.art.poster = Some("https://img/own-poster.jpg".into());
         let bare_key = bare.key.clone();
         let owned_key = owned.key.clone();
-        let mut titles =
-            Titles::from_parts(Parts { rails: vec![rail("new", vec![bare, owned])], collections: Vec::new(), shelf: &[], placeholders: &[] });
+        let mut titles = Titles::from_parts(Parts {
+            rails: vec![rail("new", vec![bare, owned])],
+            collections: Vec::new(),
+            shelf: &[],
+            placeholders: &[],
+        });
 
         // What a page caches for each of the two, in the sources' key.
         let cache_root = app.cache.join(details_cache::ROOT);
@@ -1001,8 +1000,14 @@ mod tests {
             poster: Some("https://live.metahub.space/poster/small/tt42027157/img".into()),
             ..Default::default()
         };
-        details_cache::write(&app.cache.join(details_cache::ROOT), &reference, &crate::metadata::sources_key(&app), &details, chrono::Utc::now())
-            .unwrap();
+        details_cache::write(
+            &app.cache.join(details_cache::ROOT),
+            &reference,
+            &crate::metadata::sources_key(&app),
+            &details,
+            chrono::Utc::now(),
+        )
+        .unwrap();
 
         titles.fold_cached_art(&app);
         assert_eq!(
