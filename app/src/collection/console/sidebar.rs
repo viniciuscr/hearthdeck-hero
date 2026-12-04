@@ -11,6 +11,7 @@ use gpui_kit::*;
 use super::super::CollectionView;
 use super::Screen;
 use crate::collection::Space;
+use crate::console::ext_surface::{ext_menu_entries, ext_menu_entry, ExtMenuEntry};
 use crate::console::kit::{self, u};
 use crate::console::pointer::Clickable;
 use crate::console::Pad;
@@ -18,11 +19,14 @@ use crate::console::{look, motion};
 use crate::icons::Icon;
 use crate::pages::Page;
 use crate::theme;
+use crate::ui::hui::{contribution_slot, ext_icon, Contribution};
 use crate::ui::icon;
 use heronite_data::console_theme::{MenuStyle, Side};
+use heronite_data::ui_state::ExtSlotPrefs;
 use heronite_i18n::tr;
+use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum Item {
     Go(Page),
     /// Switches the Collection between games and movies.
@@ -35,32 +39,38 @@ pub(super) enum Item {
     Desktop,
     /// Suspend, restart, shut down (`power.rs`).
     Power,
+    /// The installed extensions: their commands and settings.
+    Extensions,
+    /// An item an extension contributes (`sidebar` actions and `nav_pages`).
+    Ext(ExtMenuEntry),
     Separator,
 }
 
 impl Item {
-    pub fn page(self) -> Option<Page> {
+    pub fn page(&self) -> Option<Page> {
         match self {
-            Item::Go(p) => Some(p),
+            Item::Go(p) => Some(*p),
             _ => None,
         }
     }
 
-    fn label(self) -> &'static str {
+    fn label(&self) -> SharedString {
         match self {
-            Item::Go(p) => p.title(),
-            Item::Space(Space::Games) => tr!("Games"),
-            Item::Space(Space::Watch) => tr!("Watch"),
-            Item::Stores => crate::pages::stores::title(),
-            Item::AddGame => tr!("Add game"),
-            Item::Customize => tr!("Customize"),
-            Item::Desktop => tr!("Desktop mode"),
-            Item::Power => tr!("Power"),
-            Item::Separator => "",
+            Item::Go(p) => p.title().into(),
+            Item::Space(Space::Games) => tr!("Games").into(),
+            Item::Space(Space::Watch) => tr!("Watch").into(),
+            Item::Stores => crate::pages::stores::title().into(),
+            Item::AddGame => tr!("Add game").into(),
+            Item::Customize => tr!("Customize").into(),
+            Item::Desktop => tr!("Desktop mode").into(),
+            Item::Power => tr!("Power").into(),
+            Item::Extensions => tr!("Extensions").into(),
+            Item::Ext(e) => e.label.clone().into(),
+            Item::Separator => "".into(),
         }
     }
 
-    fn icon(self) -> Icon {
+    fn icon(&self) -> Icon {
         match self {
             Item::Go(p) => p.icon(),
             Item::Space(Space::Games) => Icon::GridView,
@@ -70,6 +80,8 @@ impl Item {
             Item::Customize => Icon::Tune,
             Item::Desktop => Icon::Logout,
             Item::Power => Icon::PowerSettingsNew,
+            Item::Extensions => Icon::Extension,
+            Item::Ext(e) => e.icon.as_deref().map_or(Icon::Extension, ext_icon),
             Item::Separator => Icon::Menu,
         }
     }
@@ -93,14 +105,25 @@ impl Item {
             "settings" => Item::Go(Page::Settings),
             "desktop" => Item::Desktop,
             "power" => Item::Power,
-            _ => return None,
+            name => Item::Ext(ext_menu_entry(name)?),
         })
     }
 }
 
+/// Whether the user switched `entry` off (Settings → Extensions).
+fn ext_hidden(prefs: &BTreeMap<String, ExtSlotPrefs>, entry: &ExtMenuEntry) -> bool {
+    let kind = match entry.target {
+        crate::console::ext_surface::ExtTarget::Command(_) => Contribution::Sidebar,
+        crate::console::ext_surface::ExtTarget::Surface(_) => Contribution::NavPage,
+    };
+    let (slot, key) = contribution_slot(kind, &entry.ext_id, &entry.item_id);
+    prefs.get(slot).is_some_and(|p| p.hidden.contains(&key))
+}
+
 /// The menu of the theme: hidden items left out, no separator at an end or
-/// next to another.
-pub(super) fn items() -> Vec<Item> {
+/// next to another. What extensions contribute and the theme's menu does not
+/// name comes before Settings, with the way into the extensions themselves.
+pub(super) fn items(ext_slots: &BTreeMap<String, ExtSlotPrefs>, show_extensions: bool) -> Vec<Item> {
     let theme = crate::console::look::theme();
     // The space switcher is shell-level, not theme data: Collection and Watch
     // stay at the top of every theme.
@@ -111,18 +134,26 @@ pub(super) fn items() -> Vec<Item> {
     if heronite_watch::available() {
         out.push(Item::Space(Space::Watch));
     }
+    // Every extension entry the theme names, shown or not: the others are added.
+    let mut named: Vec<String> = Vec::new();
     for spec in &theme.menu.items {
         let Some(item) = Item::parse(&spec.item) else { continue };
         // Space items are prepended above; a theme cannot own or duplicate them.
         if matches!(item, Item::Space(_)) || item == Item::Go(Page::Collection) {
             continue;
         }
-        let available = match item {
+        let available = match &item {
             Item::Go(page) => page.available(),
             Item::Space(_) => true,
             Item::Stores => crate::pages::stores::PAGES.iter().any(|p| p.available()),
             _ => true,
         };
+        if let Item::Ext(e) = &item {
+            named.push(e.name());
+            if ext_hidden(ext_slots, e) {
+                continue;
+            }
+        }
         if !available {
             continue;
         }
@@ -140,21 +171,33 @@ pub(super) fn items() -> Vec<Item> {
     while out.last() == Some(&Item::Separator) {
         out.pop();
     }
+    let mut added: Vec<Item> =
+        ext_menu_entries().into_iter().filter(|e| !named.contains(&e.name()) && !ext_hidden(ext_slots, e)).map(Item::Ext).collect();
+    if show_extensions {
+        added.push(Item::Extensions);
+    }
+    if !added.is_empty() {
+        let at = out.iter().position(|i| *i == Item::Go(Page::Settings)).unwrap_or(out.len());
+        if at > 0 && out[at - 1] != Item::Separator {
+            added.insert(0, Item::Separator);
+        }
+        out.splice(at..at, added);
+    }
     out
 }
 
+/// The next item up or down, past the separators: past the last item it goes
+/// back to the first, and above the first to the last.
 fn step(items: &[Item], from: usize, down: bool) -> usize {
+    let n = items.len();
     let mut i = from;
-    loop {
-        let next = if down { i + 1 } else { i.wrapping_sub(1) };
-        if next >= items.len() {
-            return from;
-        }
-        i = next;
+    for _ in 0..n {
+        i = if down { (i + 1) % n } else { (i + n - 1) % n };
         if items[i] != Item::Separator {
             return i;
         }
     }
+    from
 }
 
 /// Width of the sidebar (design px).
@@ -216,9 +259,23 @@ fn navigate(style: MenuStyle, side: Side, items: &[Item], cur: usize, pad: Pad) 
 }
 
 impl CollectionView {
+    /// The menu: the theme's items and what extensions add.
+    fn menu_items(&self, cx: &App) -> Vec<Item> {
+        // Off for this run: the Extensions screen still lists them, to turn one off for the next start.
+        let show = crate::services::extensions::extensions_started(cx).is_some_and(|s| {
+            let s = s.read(cx);
+            if s.disabled() {
+                !s.off_list().is_empty()
+            } else {
+                !s.installed().is_empty()
+            }
+        });
+        items(&self.ui.ext_slots, show)
+    }
+
     /// The menu item of the page shown (where the menu opens).
-    pub(super) fn sidebar_current(&self) -> usize {
-        let items = items();
+    pub(super) fn sidebar_current(&self, cx: &App) -> usize {
+        let items = self.menu_items(cx);
         let wanted = match self.space {
             Space::Games => None,
             Space::Watch => Some(Item::Space(Space::Watch)),
@@ -232,7 +289,7 @@ impl CollectionView {
 
     pub(super) fn sidebar_pad(&mut self, pad: Pad, window: &mut Window, cx: &mut Context<Self>) {
         let Some(cur) = self.console.sidebar else { return };
-        let items = items();
+        let items = self.menu_items(cx);
         let cur = cur.min(items.len().saturating_sub(1));
         let theme = look::theme();
         match navigate(theme.menu.style, theme.menu.side, &items, cur, pad) {
@@ -242,7 +299,7 @@ impl CollectionView {
         }
         if pad == Pad::A {
             self.console.sidebar = None;
-            match items[cur] {
+            match items[cur].clone() {
                 Item::Go(Page::Collection) => {
                     self.set_space(Space::Games, cx);
                     self.navigate(Page::Collection, window, cx);
@@ -263,6 +320,8 @@ impl CollectionView {
                 Item::Customize => self.open_console_customize(),
                 Item::Desktop => self.set_console(false, window, cx),
                 Item::Power => self.console_power_menu(cx),
+                Item::Extensions => self.open_console_extensions(cx),
+                Item::Ext(entry) => self.run_ext_menu_entry(entry, cx),
                 Item::Separator => {}
             }
         }
@@ -277,7 +336,7 @@ impl CollectionView {
             return None;
         }
         let downloads = crate::services::try_downloads(cx).and_then(|s| super::super::nav::downloads_meta(Some(s.read(cx))));
-        let items = items();
+        let items = self.menu_items(cx);
         let focused = open.map(|f| f.min(items.len().saturating_sub(1)));
         Some(match (menu.style, focused) {
             (MenuStyle::Rail, focused) => self.render_menu_rail(&items, focused, menu.side, downloads),
@@ -309,8 +368,8 @@ impl CollectionView {
     }
 
     /// Whether `item` is the page shown (drawn bold).
-    fn menu_current(&self, item: Item) -> bool {
-        item.page() == Some(self.page) || (item == Item::Stores && crate::pages::stores::is_store_page(self.page))
+    fn menu_current(&self, item: &Item) -> bool {
+        item.page() == Some(self.page) || (*item == Item::Stores && crate::pages::stores::is_store_page(self.page))
     }
 
     /// The rows of the sidebar (`focused` none: the menu is closed, only the
@@ -337,7 +396,7 @@ impl CollectionView {
                 continue;
             }
             let on = focused == Some(i);
-            let current = self.menu_current(*item);
+            let current = self.menu_current(item);
             let fg: Hsla = if on {
                 theme::console_on_focus().into()
             } else if current && !rail {
@@ -375,10 +434,10 @@ impl CollectionView {
                     )
                     // The Rail has no room for the count: a dot on the icon.
                     .children(if rail && focused.is_none() {
-                        menu_badge(*item, downloads)
+                        menu_badge(item, downloads)
                             .map(|_| div().absolute().top(u(8.)).left(u(40.)).size(u(10.)).rounded_full().bg(theme::console_btn_a()))
                     } else {
-                        menu_badge(*item, downloads)
+                        menu_badge(item, downloads)
                     }),
             );
         }
@@ -480,7 +539,7 @@ impl CollectionView {
 
     /// Big icon tiles, four to a row, centred over a strong dim.
     fn render_menu_grid(&self, items: &[Item], focused: usize, downloads: Option<String>) -> AnyElement {
-        let tiles: Vec<(usize, Item)> = items.iter().copied().enumerate().filter(|(_, i)| *i != Item::Separator).collect();
+        let tiles: Vec<(usize, Item)> = items.iter().cloned().enumerate().filter(|(_, i)| *i != Item::Separator).collect();
         let mut rows = div().flex().flex_col().gap(u(16.));
         for chunk in tiles.chunks(GRID_COLS) {
             rows = rows.child(div().flex().gap(u(16.)).children(chunk.iter().map(|(i, item)| {
@@ -507,9 +566,9 @@ impl CollectionView {
                 let tile = if on { tile.child(kit::focus_pill(18.)) } else { tile };
                 tile.child(icon(item.icon(), u(38.), if on { fg } else { theme::text_muted().into() }))
                     .child(
-                        div().text_size(u(16.)).when(self.menu_current(*item) && !on, |d| d.font_weight(theme::W_BOLD)).child(item.label()),
+                        div().text_size(u(16.)).when(self.menu_current(item) && !on, |d| d.font_weight(theme::W_BOLD)).child(item.label()),
                     )
-                    .children(menu_badge(*item, &downloads).map(|b| div().absolute().top(u(10.)).right(u(10.)).child(b)))
+                    .children(menu_badge(item, &downloads).map(|b| div().absolute().top(u(10.)).right(u(10.)).child(b)))
             })));
         }
         div()
@@ -562,7 +621,7 @@ impl CollectionView {
                 div().flex().items_center().h(u(92.)).pb(u(if on { 14. } else { 0. })).child(
                     round
                         .child(icon(item.icon(), u(30.), fg))
-                        .children(menu_badge(*item, &downloads).map(|b| div().absolute().top(u(-2.)).right(u(-2.)).child(b))),
+                        .children(menu_badge(item, &downloads).map(|b| div().absolute().top(u(-2.)).right(u(-2.)).child(b))),
                 )
             }));
         let label = items.get(focused).map(|i| i.label()).unwrap_or_default();
@@ -602,7 +661,7 @@ impl CollectionView {
 }
 
 /// The count on the Downloads item.
-fn menu_badge(item: Item, downloads: &Option<String>) -> Option<Div> {
+fn menu_badge(item: &Item, downloads: &Option<String>) -> Option<Div> {
     match item {
         Item::Go(Page::Downloads) => downloads.clone().map(|b| kit::badge(b, theme::console_btn_a())),
         _ => None,
@@ -616,18 +675,25 @@ mod tests {
     use heronite_data::console_theme::{MenuStyle, Side};
 
     #[test]
-    fn steps_skip_separators_and_stop_at_the_ends() {
-        let items = items();
+    fn steps_skip_separators_and_wrap_at_the_ends() {
+        let items = items(&Default::default(), false);
         let add = items.iter().position(|i| *i == Item::AddGame).unwrap();
+        let last = items.len() - 1;
+        assert_eq!(items[0], Item::Go(crate::pages::Page::Collection));
+        assert_eq!(items[last], Item::Power);
         assert_eq!(step(&items, add - 2, true), add);
         assert_eq!(step(&items, add, false), add - 2);
-        assert_eq!(step(&items, 0, false), 0);
-        assert_eq!(step(&items, items.len() - 1, true), items.len() - 1);
+        assert_eq!(step(&items, 0, false), last);
+        assert_eq!(step(&items, last, true), 0);
+        let nav = |cur, pad| navigate(MenuStyle::Sidebar, Side::Left, &items, cur, pad);
+        assert_eq!(nav(0, Pad::Up), Move::To(last));
+        assert_eq!(nav(last, Pad::Down), Move::To(0));
+        assert_eq!(navigate(MenuStyle::Rail, Side::Left, &items, 0, Pad::Up), Move::To(last));
     }
 
     #[test]
     fn the_sidebar_closes_towards_its_side() {
-        let items = items();
+        let items = items(&Default::default(), false);
         let nav = |side, pad| navigate(MenuStyle::Sidebar, side, &items, 0, pad);
         assert_eq!(nav(Side::Left, Pad::Right), Move::Close);
         assert_eq!(nav(Side::Left, Pad::Left), Move::Keep);
@@ -639,8 +705,8 @@ mod tests {
     #[test]
     fn grid_and_dock_skip_separators_and_grid_moves_in_2d() {
         // Six items with separators between: positions 0, 2, 3, 5, 6, 8.
-        let s = Item::Separator;
-        let items = [Item::AddGame, s, Item::Customize, Item::Desktop, s, Item::Power, Item::Stores, s, Item::Customize];
+        let s = || Item::Separator;
+        let items = [Item::AddGame, s(), Item::Customize, Item::Desktop, s(), Item::Power, Item::Stores, s(), Item::Customize];
         let grid = |cur, pad| navigate(MenuStyle::Grid, Side::Left, &items, cur, pad);
         let dock = |cur, pad| navigate(MenuStyle::Dock, Side::Left, &items, cur, pad);
         assert_eq!(dock(0, Pad::Right), Move::To(2));

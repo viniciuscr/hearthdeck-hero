@@ -103,8 +103,14 @@ impl Side {
 /// Store files under `store_cache/` this app cannot fetch again on its own
 /// (`heronite_data::maintenance` keeps them too), or that hold work not yet
 /// sent (GOG play time).
-const KEPT_STORE_CACHE: [&str; 5] =
-    ["gog_library.json", "nile_library.json", "steam_library.json", "gog_playtime_sync_queue.json", "gog_playtime_import.json"];
+const KEPT_STORE_CACHE: [&str; 6] = [
+    "gog_library.json",
+    "nile_library.json",
+    "itch_library.json",
+    "steam_library.json",
+    "gog_playtime_sync_queue.json",
+    "gog_playtime_import.json",
+];
 
 const LOGINS: [&str; 7] = [
     "legendaryConfig/legendary/user.json",
@@ -146,14 +152,34 @@ pub fn classify_data(rel: &str) -> Class {
     if is_temp(rel) || rel == "local_library/running.json" || rel == "local_library/install-mounts.json" {
         return Class::Out(Left::Temp);
     }
-    if LOGINS.contains(&rel) {
+    // butler's database holds the itch.io API key (with what it installed).
+    if LOGINS.contains(&rel) || under(rel, "itch_config") {
         return Class::In(Part::Logins);
     }
-    // The desktop and console themes installed: what the appearance and
-    // console settings point to, so they go with them (their lists' copies
-    // are under `store_cache/`).
-    if under(rel, "extensions/themes") || under(rel, "extensions/console-themes") {
+    // The desktop themes, console themes, and general extensions installed go
+    // with the settings (their cached lists live under `store_cache/`).
+    if under(rel, "extensions/themes") || under(rel, "extensions/console-themes") || under(rel, "extensions/general") {
         return Class::In(Part::Settings);
+    }
+    // Per-extension runtime data: exclude webview/cache directories, guard
+    // secrets and binary credential stores in Logins, and keep settings.json
+    // with Settings.
+    if let Some(rest) = rel.strip_prefix("extensions/data/") {
+        if let Some((_id, sub)) = rest.split_once('/') {
+            if under(sub, "webview") || under(sub, "cache") {
+                return Class::Out(Left::Caches);
+            }
+            let file_name = sub.rsplit('/').next().unwrap_or(sub);
+            if under(sub, "secrets") || sub.starts_with("secrets") || file_name.starts_with("secrets") || file_name.ends_with(".bin") {
+                return Class::In(Part::Logins);
+            }
+            if sub == "settings.json" {
+                return Class::In(Part::Settings);
+            }
+        }
+    }
+    if under(rel, "local_library/extensions") {
+        return Class::In(Part::Collection);
     }
     if under(rel, "local_library/art") || under(rel, "local_library/metadata-art") {
         return Class::In(Part::Art);
@@ -184,8 +210,12 @@ pub fn classify_config(rel: &str) -> Class {
     if under(rel, "logs") {
         return Class::Out(Left::Logs);
     }
-    // `theme-activating.json`: a desktop theme switch in progress.
-    if is_temp(rel) || ["epic-move.json", crate::restore::PENDING_FILE, "wine-releases-fetched", "theme-activating.json"].contains(&rel) {
+    // `theme-activating.json`: a desktop theme switch in progress;
+    // `start-guard.json`: the start in progress (restored, it would read as a failed one).
+    if is_temp(rel)
+        || ["epic-move.json", crate::restore::PENDING_FILE, "wine-releases-fetched", "theme-activating.json", "start-guard.json"]
+            .contains(&rel)
+    {
         return Class::Out(Left::Temp);
     }
     // The library sync's cloud account.
@@ -281,6 +311,9 @@ mod tests {
             ("legendaryConfig/legendary/user.json", In(Part::Logins)),
             ("gog_store/auth.json", In(Part::Logins)),
             ("nile_config/nile/user.json", In(Part::Logins)),
+            ("itch_config/butler.db", In(Part::Logins)),
+            ("itch_config/butler.db-wal", In(Part::Logins)),
+            ("store_cache/itch_library.json", In(Part::Collection)),
             ("local_library/achievement-accounts.json", In(Part::Logins)),
             ("local_library/steam-account.json", In(Part::Logins)),
             ("local_library/ea-account.bin", In(Part::Logins)),
@@ -316,6 +349,22 @@ mod tests {
             ("extensions/console-themes/blade/console-theme.json", In(Part::Settings)),
             ("store_cache/extensions/console-themes/previews/0123.webp", Out(Left::Caches)),
             ("extensions/metadata/vndb/source.js", In(Part::Collection)),
+            ("extensions/general", In(Part::Settings)),
+            ("extensions/general/aniki/manifest.toml", In(Part::Settings)),
+            ("extensions/general/aniki/ext.wasm", In(Part::Settings)),
+            ("extensions/data/aniki/settings.json", In(Part::Settings)),
+            ("extensions/data/aniki/webview", Out(Left::Caches)),
+            ("extensions/data/aniki/webview/IndexedDB/0001.ldb", Out(Left::Caches)),
+            ("extensions/data/aniki/webview/cache.bin", Out(Left::Caches)),
+            ("extensions/data/aniki/cache", Out(Left::Caches)),
+            ("extensions/data/aniki/cache/thumbs/a.webp", Out(Left::Caches)),
+            ("extensions/data/aniki/secrets.json", In(Part::Logins)),
+            ("extensions/data/aniki/secrets.bin", In(Part::Logins)),
+            ("extensions/data/aniki/secrets/oauth.json", In(Part::Logins)),
+            ("extensions/data/aniki/token.bin", In(Part::Logins)),
+            ("local_library/extensions/aniki/data.json", In(Part::Collection)),
+            ("store_cache/extensions/general/index.json", Out(Left::Caches)),
+            ("store_cache/extensions/general/downloads/aniki.zip", Out(Left::Caches)),
             ("store_cache/extensions/themes/0123456789abcdef.json", Out(Left::Caches)),
             ("store_cache/extensions/themes/downloads/nord-1-2/nord.zip", Out(Left::Caches)),
             ("local_library/install-mounts.json", Out(Left::Temp)),
@@ -336,6 +385,7 @@ mod tests {
         assert_eq!(classify_config("logs/x.log"), Class::Out(Left::Logs));
         assert_eq!(classify_config("epic-move.json"), Class::Out(Left::Temp));
         assert_eq!(classify_config("theme-activating.json"), Class::Out(Left::Temp));
+        assert_eq!(classify_config("start-guard.json"), Class::Out(Left::Temp));
         assert_eq!(classify_config(crate::restore::PENDING_FILE), Class::Out(Left::Temp));
         assert_eq!(classify_config("rclone.conf"), Class::In(Part::Logins));
         // Watch: the history, shelves and settings are Settings; the provider keys
@@ -369,5 +419,34 @@ mod tests {
         rels.sort();
         assert_eq!(rels, ["local_library/library.json", "store_cache/gog_library.json", "store_cache/x.json"]);
         assert_eq!(walk(d.path(), Side::Data, true).len(), 4);
+    }
+
+    #[test]
+    fn walk_skips_extension_caches_and_keeps_settings_and_logins() {
+        let d = tempfile::tempdir().unwrap();
+        for p in [
+            "extensions/general/aniki/manifest.toml",
+            "extensions/data/aniki/settings.json",
+            "extensions/data/aniki/secrets.bin",
+            "extensions/data/aniki/webview/cookies.db",
+            "extensions/data/aniki/cache/http.bin",
+            "local_library/extensions/aniki/state.json",
+            "store_cache/extensions/general/index.json",
+        ] {
+            let f = d.path().join(p);
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f, "x").unwrap();
+        }
+        let mut found: Vec<(String, Class)> = walk(d.path(), Side::Data, false).into_iter().map(|f| (f.rel, f.class)).collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            found,
+            [
+                ("extensions/data/aniki/secrets.bin".into(), Class::In(Part::Logins)),
+                ("extensions/data/aniki/settings.json".into(), Class::In(Part::Settings)),
+                ("extensions/general/aniki/manifest.toml".into(), Class::In(Part::Settings)),
+                ("local_library/extensions/aniki/state.json".into(), Class::In(Part::Collection)),
+            ]
+        );
     }
 }

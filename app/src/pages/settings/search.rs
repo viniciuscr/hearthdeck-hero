@@ -127,14 +127,17 @@ const INDEX: &[(Section, &[&str])] = &[
     (
         Section::Integrations,
         &[
-            "Keep my games in Sunshine",
-            "Address of Sunshine's web page",
-            "Games in Sunshine",
+            "Keep my games in Sunshine or Apollo",
+            "Address of the web page",
+            "Games to stream",
             "Quitting in Moonlight closes the game",
             "Add Hearthdeck Hero console mode",
         ],
     ),
-    (Section::Library, &["Show hidden games", "Recent games", "Recent games to show", "Clear recent games"]),
+    (
+        Section::Library,
+        &["Show hidden games", "Recent games", "Recent games to show", "Clear recent games", "Games removed from the Collection"],
+    ),
     (
         Section::Metadata,
         &[
@@ -254,6 +257,7 @@ const INDEX: &[(Section, &[&str])] = &[
         ],
     ),
     (Section::QuickLauncher, &["How it works", "Opening it", "Keyboard shortcut", "Open from a key of the desktop", "Try it"]),
+    (Section::Extensions, &["Configuration", "Permissions & Access", "UI & Activity"]),
     (
         Section::Replay,
         &[
@@ -284,6 +288,8 @@ const INDEX: &[(Section, &[&str])] = &[
         &[
             "Save backups (Ludusavi)",
             "Back up saves when a game closes",
+            "Only notify when a backup fails",
+            "Also back up while playing",
             "Use installed Ludusavi settings",
             "Ludusavi binary",
             "Save backup folder",

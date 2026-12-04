@@ -137,10 +137,16 @@ const SEAMS: &[Seam] = &[
         why: "the page's facts say watched, not played",
     },
     Seam {
+        file: "app/src/collection/console/filters.rs",
+        register: &["F-008"],
+        sites: &["Fork-Seam: F-008", "Item::Provider", "super::watch_panel::filter_panel_opened();"],
+        why: "the Filters panel: a Watch tab lists the fork's own fields (catalogue, media type, sort, genre, provider) and draws its own panel",
+    },
+    Seam {
         file: "app/src/collection/console/layouts/grid.rs",
         register: &["F-008", "F-021"],
-        sites: &["Fork-Seam: F-008", "fn sort_labels"],
-        why: "the grid's three Watch filters and its sort chip labels",
+        sites: &["Fork-Seam: F-008", "fn watch_keys", "const WATCH_CHIPS"],
+        why: "the grid's Watch filters, its own ordering (`watch_keys`) and its chips",
     },
     Seam {
         file: "app/src/collection/console/layouts/spotlight/mod.rs",

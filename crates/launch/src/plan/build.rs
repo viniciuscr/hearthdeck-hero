@@ -8,7 +8,7 @@ use super::{Command, LaunchOptions, LaunchPlan, PlanContext, PrepSpec, ProcessPl
 use crate::args::{split_args, split_args_for};
 use crate::emulators::{node_basename, node_dirname};
 use crate::env::{build_wrappers_in, setup_env_vars, setup_wrapper_env_vars};
-use crate::host::{run_mode, unavailable_reason, RunMode};
+use crate::host::{run_mode, unavailable_reason, Os, RunMode};
 use crate::native::{effective_platform, is_executable_game, Platform};
 use crate::probe::Probe;
 use crate::settings::{load_game_settings, GameSettings};
@@ -43,11 +43,13 @@ pub fn build_plan_with_settings(
         "legendary" => crate::legendary::build(ctx, probe, game, settings, opts),
         "gog" => crate::gog::build(ctx, probe, game, settings, opts),
         "nile" => crate::nile::build(ctx, probe, game, settings, opts),
+        "itch" => build_itch(ctx, probe, game, settings, opts),
         other => LaunchPlan::Unavailable(tr!("Launching {other} games is not supported yet", other)),
     };
     // Every way to start a game puts it in the sandbox itself; one that does
-    // not (Steam, or a new one that forgot) never runs outside instead. A
-    // system without the sandbox ignores the setting (a restored backup).
+    // not (Steam, or a new one that forgot) never runs outside instead. Browser
+    // games only open a URL in the desktop's browser (and have no Sandbox tab).
+    // A system without the sandbox ignores the setting (a restored backup).
     let outside = match &plan {
         LaunchPlan::SteamUri { .. } => true,
         p => p.process().is_some_and(|p| !p.sandboxed),
@@ -77,8 +79,40 @@ pub fn build_plan_with_settings(
     plan
 }
 
+fn browser_url(game: &GameInfo) -> Option<&str> {
+    game.rest.get("browserUrl").and_then(serde_json::Value::as_str).map(str::trim).filter(|u| !u.is_empty())
+}
+
 fn is_browser_game(game: &GameInfo) -> bool {
-    game.rest.get("browserUrl").map(|v| !v.is_null() && v != "").unwrap_or(false) || game.install.platform.as_deref() == Some("Browser")
+    browser_url(game).is_some() || game.install.platform.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("browser"))
+}
+
+fn build_browser(game: &GameInfo) -> LaunchPlan {
+    let Some(raw) = browser_url(game) else {
+        return LaunchPlan::Unavailable(tr!("No URL is configured for this browser game").into());
+    };
+    let lower = raw.to_ascii_lowercase();
+    let url = if let Some(rest) = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")) {
+        if rest.is_empty() {
+            return LaunchPlan::Unavailable(tr!("Unsupported browser game URL: {url}", url = raw));
+        }
+        raw.to_string()
+    } else if !raw.contains("://") && !raw.contains(':') && !raw.starts_with('/') && !raw.starts_with('-') {
+        format!("https://{raw}")
+    } else {
+        return LaunchPlan::Unavailable(tr!("Unsupported browser game URL: {url}", url = raw));
+    };
+    LaunchPlan::Browser { url }
+}
+
+/// An itch.io game: the program butler found in its folder (in
+/// `install.executable`, `heronite_itch::library`), started like a game
+/// added by hand: as it is, or a Windows one under Wine on Linux.
+fn build_itch(ctx: &PlanContext, probe: &dyn Probe, game: &GameInfo, settings: &GameSettings, opts: &LaunchOptions) -> LaunchPlan {
+    if !game.is_installed {
+        return LaunchPlan::Unavailable(tr!("This itch.io game is not installed").into());
+    }
+    executable_plan(ctx, probe, game, None, settings, opts)
 }
 
 fn build_sideload(
@@ -115,7 +149,7 @@ fn build_sideload(
     // 2. Local executables (tryLaunchNativeLocalGame, else Heroic's launchGame).
     if is_executable_game(game, meta) {
         if is_browser_game(game) {
-            return LaunchPlan::Unavailable(tr!("Browser games are not supported").into());
+            return build_browser(game);
         }
         return executable_plan(ctx, probe, game, meta, settings, opts);
     }
@@ -124,7 +158,7 @@ fn build_sideload(
     if let Some(m) = meta.filter(|m| m.launch_kind == "steam-uri") {
         if let Some(app_id) = m.steam_app_id.as_deref().filter(|s| !s.is_empty()) {
             if steam::find_steam_binary(probe).is_none() {
-                return LaunchPlan::Unavailable(tr!("Steam client was not found on PATH").into());
+                return LaunchPlan::Unavailable(steam::not_found_message());
             }
             let uri = steam::steam_uri("rungameid", app_id);
             return LaunchPlan::SteamUri { app_id: app_id.to_string(), uri, extras: Default::default() };
@@ -183,6 +217,10 @@ fn executable_plan(
     // A Linux game started by a command in its folder (targetExe still wins).
     if settings.target_exe.is_empty() {
         if let Some((command, folder)) = heronite_data::sideload::command_of(game) {
+            // The command is a line for a Linux shell (`sh -c`): not on Windows.
+            if run_mode(Os::Linux) != RunMode::Native {
+                return LaunchPlan::Unavailable(unavailable_reason(Os::Linux));
+            }
             let mut extra = split_args(&settings.launcher_args);
             extra.extend(opts.extra_args.iter().cloned());
             return command_plan(ctx, probe, game, settings, command, folder, extra);
@@ -205,8 +243,9 @@ fn executable_plan(
     extra.extend(opts.extra_args.iter().cloned());
 
     match (run_mode(platform.into()), platform) {
-        (RunMode::Native, Platform::Windows) => windows_plan(probe, game, settings, &executable, extra, "sideload"),
-        (RunMode::Native, Platform::Linux) => native_plan(ctx, probe, game, settings, &executable, extra, "sideload"),
+        // An itch.io game's own runner (`build_itch`).
+        (RunMode::Native, Platform::Windows) => windows_plan(probe, game, settings, &executable, extra, &game.runner),
+        (RunMode::Native, Platform::Linux) => native_plan(ctx, probe, game, settings, &executable, extra, &game.runner),
         (RunMode::Wine, _) => crate::wine::build_wine_plan(ctx, probe, game, settings, &executable, &extra),
         (RunMode::Unavailable, _) => LaunchPlan::Unavailable(unavailable_reason(platform.into())),
     }
@@ -229,14 +268,26 @@ pub(crate) fn windows_plan(
     if !probe.exists(executable) {
         return LaunchPlan::Unavailable(tr!("Executable not found: {executable}", executable));
     }
-    let path = std::path::Path::new(executable);
+    // Windows does not start a shortcut as a program: what it names, with
+    // its arguments, in its folder.
+    let (program, extra, link_folder) = if crate::native::is_shortcut(executable) {
+        match crate::native::read_shortcut(executable, probe) {
+            Some(s) => (s.program, s.args.into_iter().chain(extra).collect(), s.folder),
+            None => {
+                return LaunchPlan::Unavailable(tr!("This shortcut does not start a program. Choose the program it opens instead.").into())
+            }
+        }
+    } else {
+        (executable.to_string(), extra, None)
+    };
+    let path = std::path::Path::new(&program);
     let own = heronite_data::sideload::working_dir_of(game).filter(|d| probe.exists(d)).map(str::to_owned);
-    let folder = own.or_else(|| path.parent().map(|d| d.to_string_lossy().into_owned()).filter(|d| !d.is_empty()));
+    let folder = own.or(link_folder).or_else(|| path.parent().map(|d| d.to_string_lossy().into_owned()).filter(|d| !d.is_empty()));
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut env = setup_wrapper_env_vars(&game.app_name, runner);
     env.extend(settings.env_options.iter().cloned());
     LaunchPlan::Native(ProcessPlan {
-        command: Command { program: executable.to_string(), args: extra, env, cwd: folder },
+        command: Command { program, args: extra, env, cwd: folder },
         stop: StopSpec { kill_patterns: vec![name].into_iter().filter(|n| !n.is_empty()).collect(), commands: vec![] },
         ..Default::default()
     })

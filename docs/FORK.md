@@ -110,6 +110,7 @@ Watch space its files are `app/src/collection/console/game/mod.rs`,
 `app/src/collection/console/activity.rs`, `app/src/images.rs`,
 `app/src/collection/render_focus.rs`,
 `app/src/collection/data.rs`, `app/src/collection/actions.rs`,
+`app/src/collection/console/filters.rs`,
 `app/src/collection/console/layouts/carousel.rs`,
 `app/src/collection/console/layouts/cinema.rs`,
 `app/src/collection/console/layouts/grid.rs`,
@@ -143,7 +144,7 @@ implementation rules live in `docs/WATCH.md`.
 | F-002 | app identity: `app.heronite.Heronite`, data folder `heronite`, scheme `heronite` | fork identity from `fork-brand`, so both apps coexist; `scripts/theme-previews.sh` also uses the fork's binary, data and config folders, so theme previews capture this app | active (runtime; binary and packages: F-003) |
 | F-003 | `packaging/*`, `scripts/packages.sh`, `scripts/appimage.sh`, `scripts/install.sh`, `crates/update`, binary and package names | fork Linux/Arch packages, binaries, desktop identity and release channel | active (Linux/Arch; Flatpak/Windows pending) |
 | F-004 | `.github/workflows/fork-ci.yml` | fork verification gate (new file, no upstream conflict) | active |
-| F-005 | user-facing copy in `app/src`, `crates/i18n` locales, `README.md`, `docs/` | "Heronite" replaced by "Hearthdeck Hero" (app and the four complete locales done; README/docs pending; `console_controls.json` in all four locales still carries upstream's two strings; upstream v2.0.0's desktop-themes copy — the dialog and `themes.json` — is not branded yet; the theme CLI's usage and errors name `hearthdeck-hero` and `docs/THEMES.md` is the fork's guide) | active |
+| F-005 | user-facing copy in `app/src`, `crates/i18n` locales, `README.md`, `docs/` | "Heronite" replaced by "Hearthdeck Hero" (app and the four complete locales done; README/docs pending; `console_controls.json` in all four locales still carries upstream's two strings; upstream v2.0.0's desktop-themes copy — the dialog and `themes.json` — is not branded yet; the theme CLI's usage and errors name `hearthdeck-hero` and `docs/THEMES.md` is the fork's guide; upstream v2.1.0's general-extension copy — `crates/ext`'s permission and error texts, the extensions manager and its dialogs, the settings page and `devtools`' template — is upstream's and not branded yet, and `app/src/ui/dialog.rs::make_your_own` takes its URL as `&str` so the fork's guide link reaches it) | active |
 | F-006 | `app/src/collection/{mod,load,nav}.rs`, `app/src/collection/console/sidebar.rs`, `app/src/collection/{actions,game_actions}.rs`, `app/src/pages/settings/console/mod.rs` (the Watch group and its dispatch lines; upstream split the file into `console/`) | Collection `Space::Watch`, console space item, the Watch Play action and Settings → Watch's own sections | active |
 | F-007 | `crates/data/src/library.rs` | `stremio` source label | active |
 | F-008 | `app/src/console/{themes,theme_rows}.rs`, `app/src/console/theme_rows/host.rs`, `app/src/collection/console/{sources,layouts/grid,filters}.rs`, `app/src/pages/settings/{section,mod}.rs`, `app/src/pages/settings/console/mod.rs`, `app/src/fork/watch/{prefs,theme_rows}.rs`, `app/src/pages/settings/controls/mod.rs`, `app/src/collection/mod.rs` | Watch theme preset, Watch settings registration, per-space prefs, editor lock, source/grid-filter helpers, filter panel and one-time migration of game-shaped Watch files; the controller's options are global, so they are read from and written to the Games prefs whatever space is on screen. `console/sources.rs` also draws the Watchlist/Favourites rails: a shelf entry matches its card by id and kind, not by the snapshot's provider, which is provenance (`docs/WATCH-TITLES.md` P4). `layouts/grid.rs` also carries the Watch grid's sort chip labels (`Popular`, `A–Z`, `Newest`, `Last played`), and the three Watch fields of `Filters` (`kind`, `genre`, `provider`); Watch starts from **Classic**, which upstream keeps as the base rather than an offered preset, so `prefs::preset` and `theme_rows::base_theme` resolve it past `presets::by_id`. The order is the one `app/src/fork/watch/filters.rs` applies | active |
@@ -377,6 +378,82 @@ date, upstream commit, files, and resolution.
     runs Comet…", "… Hearthdeck Hero can register Comet's stand-in…"), whose key
     already read that way in the code and in de/es/pt-BR.
   - No new seam, no register change: the merged code touches none of the fork's.
+
+- **2026-12-04, upstream `c584b65f`** (122 commits, v2.1.0: the general-extension
+  system and its host process, safe mode, itch.io, GOG playtime sync, Apollo as a
+  second Sunshine dialect, the console filter lists, the restored-games list and
+  the screenshots' monitor). Thirty-six paths conflicted; three shapes:
+  upstream's rewrite meeting a fork seam, the F-005 rename meeting new copy, and
+  the fork's watch crates building on APIs upstream changed.
+  - `app/src/collection/console/filters.rs`: upstream replaced the fixed
+    Status/Category rows with `Pick` (`super::choices`): every game filter with a
+    list, opened by A. Its file is taken, and the fork's Watch panel re-applied on
+    top (F-008): `Item::{Catalog, Filter(usize), Sort, Kind, Genre, Provider}`
+    beside upstream's `Pick`, the catalogue path's early returns, and the Watch
+    rows in the pad's match and hints. `render_console_filters` dispatches Watch
+    to `watch_panel::render_watch_filters`; `filters_hints` lost its Watch-only
+    "Media type" branch (A on the search field is "Type" in both spaces).
+  - `app/src/collection/console/layouts/grid.rs`: upstream's `Filters` gained
+    `store`, `system` and `genre` (by name) and `SORT` grew a fourth order; the
+    fork's `kind` and `provider` sit beside them (the genre is shared: the games'
+    and the Watch grid's). Upstream moved the game filtering to
+    `choices::filtered_keys`, so the fork's `keys` became `watch_keys` (Watch's
+    own rules, `fork/watch/filters.rs`), called from `grid_keys` when the space is
+    Watch — `DrawnOrder` (F-024) kept around both. `chips` now returns `Vec` with
+    upstream's dynamic `Chip::all` list; a Watch tab still returns its five
+    (media type, sort, genre, provider, search) behind `WATCH_CHIPS`. The pad's
+    chips take `Chip` for games and the fork's index for Watch.
+  - `app/src/collection/console/sidebar.rs`: upstream's extension entries
+    (`Item::Ext`, `Extensions`, the `named` bookkeeping) inside the fork's
+    Collection/Watch space items; `sidebar_current` takes `cx` for
+    `menu_items(cx)` and still prefers the space's item.
+  - `app/src/pages/settings/section.rs`: the App group gains `Section::Extensions`
+    (F-008's Watch group stays), `ALL` is 29, and the blurbs take upstream's
+    Extensions line rebranded.
+  - `app/src/collection/focus/mod.rs`: upstream orders the page's sections
+    through `Block` (its own and the extensions'), so the fork's streams section
+    (F-012) follows the Overview inside that loop and the two-column path keeps
+    `main.children(watch)`; the film-space hiding of screenshots, media, links,
+    HLTB, timeline and achievements is kept.
+  - `app/src/collection/{load,mod}.rs`: upstream's `ext_library_loaded` and
+    `with_ext_overlay` beside the fork's rails reload, opening title and
+    `watch_import_tick`.
+  - `app/src/collection/console/{sources,tile}.rs`, `extras.rs`, `theme_rows.rs`:
+    both sides' additions — upstream's `Shelf::surface` and cached `values`
+    beside `shelf_orders`, the extension card badge beside `CollectionGame`,
+    upstream's extension-shelf kinds inside `Space::Games`, upstream's Wine
+    comment rebranded.
+  - `app/src/collection/console/layouts/mod.rs`: both `SORT` and `WATCH_SORT`
+    re-exported.
+  - `app/src/pages/settings/{about,console/mod,integrations}.rs`,
+    `app/src/dialogs/themes/mod.rs`, `app/src/services/session.rs`,
+    `app/src/system/cli.rs`, `crates/epic-login/src/main.rs`: upstream's rewrite
+    with the fork's identity — the Wine row's `then(...)` with "Hearthdeck Hero
+    {version}", the Extensions console rows beside the five Watch ones, Sunshine's
+    `{host}` strings rebranded, `make_your_own`'s shared helper with the fork's
+    guide URL (its `url` is now `&str`), the game's monitor beside the portal's
+    app id, the help text's `ext` subcommands, and the login window's
+    `hearthdeck-hero-epic-login` name with upstream's `initial_title`.
+  - `crates/i18n/locales/{de,es,fr,pt-BR}/{integrations,settings_pages,collection}.json`:
+    upstream's files taken whole and the rename re-applied — the Sunshine copy's
+    `{host}` keys replaced the fork's "Sunshine" ones, the removed-games keys and
+    the graphics-card row follow, and French's whole collection file (609 keys)
+    came from upstream. `zh-CN` stays upstream's (F-020).
+  - `README.md`, `docs/ARCHITECTURE.md`: upstream's extension docs and the safe-mode
+    paragraph rebranded; the ext-host bin line after the watch crates, before
+    `epic-login`.
+  - `packaging/{nfpm.yaml,copr/heronite.spec}`, `scripts/{appimage,install,package-smoke,packages}.sh`:
+    upstream's `heronite-ext-host` shipped beside the fork's binaries and desktop
+    files. The host keeps upstream's binary name: it is an internal helper found
+    next to the running binary (`crates/ext/src/supervisor.rs`), not user-facing
+    copy, and renaming it would edit two upstream call sites for no visible gain.
+    `packaging/linux/app.heronite.Heronite.desktop` stays deleted (upstream
+    modified it; the fork's `app.hearthdeck.Hero.desktop` is its own).
+  - No new seam: the fork's files stay in the register's rows, `app/src/fork/seams.rs`
+    is unchanged, and its guards pass. Branding outside the conflicts: the About
+    version line and the Sunshine notes (F-005). The general-extension copy
+    upstream added (`crates/ext`, the manager dialogs, the settings page) is not
+    branded yet — recorded in F-005.
 
 ## Releases
 

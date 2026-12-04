@@ -26,6 +26,7 @@ pub mod epic_import;
 pub mod epic_install;
 pub mod epic_modify;
 pub mod extensions;
+pub mod extensions_manager;
 pub mod game_links;
 pub mod game_settings;
 pub mod hidden_pin;
@@ -48,6 +49,7 @@ pub mod pick_rom;
 pub mod play_choice;
 pub mod quit_confirm;
 pub mod remove_game;
+pub mod restore_removed;
 pub mod rom_folder;
 pub mod save_backups;
 pub mod scan_folder;
@@ -133,6 +135,9 @@ pub fn handle_escape(view: &AnyView, window: &mut Window, cx: &mut App) -> bool 
         return d.update(cx, |d, cx| d.on_escape(cx));
     }
     if let Ok(d) = view.clone().downcast::<extensions::ExtensionsDialog>() {
+        return d.update(cx, |d, cx| d.on_escape(cx));
+    }
+    if let Ok(d) = view.clone().downcast::<extensions_manager::ExtensionsManagerDialog>() {
         return d.update(cx, |d, cx| d.on_escape(cx));
     }
     if let Ok(d) = view.clone().downcast::<themes::ThemesDialog>() {

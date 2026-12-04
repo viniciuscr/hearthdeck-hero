@@ -661,7 +661,7 @@ pub fn render(d: &mut SettingsPage, window: &mut Window, cx: &mut Context<Settin
         .child(caption(tr!("Colour")))
         .child(colour)
         .child(footer(
-            tr!("Back to Heronite's own look: the Dark theme, glass panels and the Ice accent. Your custom theme's colours are kept.")
+            tr!("Back to Hearthdeck Hero's own look: the Dark theme, glass panels and the Ice accent. Your custom theme's colours are kept.")
                 .into(),
             reset_theme,
         ))

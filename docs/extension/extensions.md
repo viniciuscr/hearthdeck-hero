@@ -1,0 +1,301 @@
+# Writing a Heronite extension
+
+An extension adds features to Heronite: a command, a page, a widget on a
+game's page, a shelf in console mode, a store of games, an intro video. It is
+a folder with an `extension.toml` (what it is and what it asks for) and a
+JavaScript module; Heronite runs it in a process of its own, sandboxed, and
+answers every request it makes after checking its permissions.
+
+The extensions in [heronite-addons-official](https://github.com/RafaelGoulartB/heronite-addons-official/tree/main/extensions)
+are complete examples: **Library Exporter** (a command, a dialog, saving a
+file), **Boot Video** (an intro at startup: moments, an overlay, a video) and
+**Steam News** (a widget that follows the game, an `http` effect, a card
+badge, a background check).
+
+## Start
+
+```sh
+heronite-rs ext new my-extension --id my-extension --name "My extension"
+heronite-rs ext check my-extension     # read it exactly as an install does
+heronite-rs --ext-dev my-extension     # run it from its folder, reloaded on save
+```
+
+`--ext-dev` registers the folder as if it were installed (without copying it)
+and reloads it whenever a file in it changes. Close Heronite first: a second
+start hands its request to the one already running.
+
+## The package
+
+```text
+my-extension/
+  extension.toml   what it is, what it asks for, what it adds
+  main.js          the entry module (other .js/.mjs modules may sit in folders)
+  assets/          pictures, sounds, videos, fonts and data files (optional)
+  icon.png         256×256, or icon.svg (optional)
+  README.md        LICENSE (optional)
+```
+
+Nothing else is accepted (no executables, no native code). Modules are at
+most 4 MB together; an asset at most 24 MB and all of them 40 MB. Files whose
+name starts with a dot are left out (`.tools/`, `.git/`).
+
+## extension.toml
+
+```toml
+api = 1
+id = "my-extension"            # lowercase letters, digits and -
+name = "My extension"
+version = "1.0.0"
+author = "You"
+license = "MIT"
+homepage = "https://..."
+description = "One or two sentences shown in the store."
+main = "main.js"
+
+[permissions.library]
+read = ["games", "playtime"]
+
+[permissions.files]
+export = true                  # files.saveAs
+
+[[contributes.commands]]
+id = "export"
+label = "Export library…"
+icon = "download"
+```
+
+Unknown keys are refused, so a typo is an error, not a silent no-op.
+`heronite-rs ext check` prints what the user will see before installing.
+
+### Permissions
+
+Every host call needs the permission that covers it; the installer lists
+them in plain words. Most are ordinary and shown without any mark; only
+sensitive ones (accounts, changing or deleting the user's files, adding
+programs that run, running during games, personal library data together
+with the internet) get a "Sensitive access" badge. Ask only for what you use.
+
+| Table | Keys |
+| --- | --- |
+| `[permissions.network]` | `hosts = ["api.example.org", "*.example.org"]`, `rate = "2/s"`, `cookies`, `local = { origins_from = ["serverUrl"], tls = "pin-first-use" }` |
+| `[permissions.files]` | `pick = [{ id, kind = "file"\|"folder", access = "read"\|"read-write"\|"read+trash", purpose }]`, `export` |
+| `[permissions.library]` | `read = ["games","playtime","activity","art","notes","paths","hidden"]`, `write = ["status","categories","metadata","favourite","rating","notes"]`, `create = ["sideload"]`, `store` |
+| `[permissions.launch]` | `observe`, `hook`, `veto`, `control` |
+| `[permissions.auth]` | `web_login = [{ id, start, done, session_for }]`, `secrets`, `oauth` |
+| `[permissions.images]` | `render`, `palette` |
+| `[permissions.background]` | `every = "1h"` (at least 15 minutes), `while_playing` |
+| `[permissions.ui]` | `layout` |
+| `[permissions.optional]` | `list = ["network.hosts", "files.pick.source"]`: asked when first used, not at install |
+
+### Contributions
+
+| Key | What it adds |
+| --- | --- |
+| `commands` | entries of the command palette (and console mode's Extensions screen) |
+| `sidebar` | rows of the ☰ menu (and the console menu) that run a command |
+| `library_add_menu` | rows of the Add-game menu |
+| `header_actions` | buttons beside the search field |
+| `nav_pages` | a page of its own (`surface` draws it) |
+| `game_menu` | items of a game's context menu, with `when`, `checked` and one level of sub-items |
+| `widgets` | panels on a game's page (`targets = ["focus","drawer","shell","console"]`); a frame with an empty `body` takes no room |
+| `console_shelves` | shelves of console mode fed by `data.publishList` |
+| `card_badges` | a badge on game cards from a game-scoped `[[data]]` key |
+| `moments` | a surface opened by Heronite itself: `on = "boot"` (when it starts) or `"console_enter"` |
+| `uri` | handles `heronite://ext/<id>/...` (an OAuth answer, a link) |
+
+### Settings
+
+`[[settings]]` fields get a settings page drawn by Heronite (desktop and
+console), validated before they are saved: `text`, `secret` (kept in the
+system keyring), `number`, `switch`, `select`, `multiselect` (with
+`options_from = "heronite:statuses"` and friends), `local-origin`, `url`,
+`folder`, `file` (with a `pick` and `filters`), `list`, `table`, `button`
+(runs an action), `status`, `info`, `link`, `view` (opens a surface).
+
+## The script
+
+Each exported function is a handler Heronite calls with `(payload, ctx)`.
+`ctx.call(op, args)` asks the host for something and returns a promise.
+
+```js
+export async function onCommand({ command, args }, ctx) {
+  if (command === "export") await ctx.call("ui.openSurface", { surface: "export" });
+}
+
+export async function onEvent({ name, payload }, ctx) {
+  if (name === "game.started") await ctx.call("log.info", { message: `playing ${payload.key}` });
+}
+```
+
+| Handler | Called for |
+| --- | --- |
+| `onCommand({ command, args })` | a command, menu item or button contributed in the manifest |
+| `onSurface({ surface, phase, props, state, msg })` | drawing a surface (see below) |
+| `onEvent({ name, payload })` | every event in `[activation] on` (`event:game.started`, ...) |
+| `onBeforeLaunch({ game, key })` | `launch.hook` / `launch.veto`: answer `{ env }` or `{ cancel, reason }` |
+| `backgroundTick()` | `[permissions.background]`, on its schedule |
+
+Events: `startup`, `shutdown`, `library.loaded`, `games.changed`,
+`game.status_changed`, `game.installed`, `game.uninstalled`, `game.started`,
+`game.stopped`, `session.recorded`, `achievement.unlocked`,
+`selection.changed`, `settings.changed`, `uri`. Listeners can also be added
+with `ctx.on(name, fn)` from any handler.
+
+A game, as `games.get` and `games.query` give it: `key`, `title`, `store`,
+`appName`, `steamAppId` (its own, or the one its metadata matched),
+`installed`, `favourite`, `status`, `categories`, `platforms`, `rating`, and
+what the read scopes add (`playtimeMins`, `lastPlayed`, `notes`, ...).
+
+Host calls (the permission each needs is in the table above):
+`games.get/query/statuses/categories/smartGroups/sessions/achievements/applyBatch/addLocal`,
+`stats.period`, `http.get/post/request/local`, `files.pick/saveAs/list/stat/readText/readJson/writeText/mkdir/findPrograms/moveDir/trash`,
+`storage.get/set/delete/list` and `storage.game.*`, `settings.get/all/getSecret`,
+`secrets.get/set/delete/has`, `data.set/setGame/publishList`, `store.sync/removeOwned`,
+`launch.start/stop`, `images.palette/render`, `assets.list/readText/readBytes`,
+`ui.notify`, `ui.openSurface`, `auth.webLogin`, `auth.openBrowser`,
+`app.navigate/openMetadataEditor/openCovers/openGameSettings`, `log.info/warn/error/debug`.
+Calls that open something or act for the user (`ui.openSurface`, `files.pick`,
+`files.saveAs`, `launch.start`, `app.*`, `auth.*`) only work while answering
+something the user did (a click, a command).
+
+## Surfaces (HUI)
+
+A surface is drawn by Heronite from a JSON frame the script returns; the
+script never touches pixels. `onSurface` answers
+`{ surface, state, effects }`; `state` comes back with the next message.
+
+```js
+export function onSurface({ surface, phase, state, msg }, ctx) {
+  let n = state?.n ?? 0;
+  if (msg?.action === "inc") n += 1;
+  if (msg?.action === "done") return { effects: [{ effect: "close" }] };
+  return {
+    surface: {
+      kind: "dialog", title: "Counter",
+      body: [{ type: "text", text: `Clicked ${n} times` }],
+      footer: [
+        { type: "button", label: "Click", action: "inc" },
+        { type: "button", label: "Done", action: "done", variant: "primary" },
+      ],
+    },
+    state: { n },
+  };
+}
+```
+
+- **Kinds**: `dialog`, `wizard`, `page`, `sheet`, `widget`, `overlay` (the
+  whole window, dismissed by any key, click or controller button). A
+  `widget` opens with `props: { target, gameKey }` and opens again for each
+  game the focus rests on; answer at once (from a cache, or "loading" with
+  an `http` effect) so the last game's frame does not linger. Heronite
+  draws it as one of the page's sections, under its `label`; its
+  `actions` (up to three `button`s with an `icon`, the label as tooltip)
+  sit at the right of that title, like a refresh. Users place it among the
+  page's own sections, or switch it off, in Settings → Appearance → Game
+  sections (by default it follows Achievements).
+- **Nodes**: `stack`, `row`, `section`, `card`, `tabs`, `divider`, `spacer`,
+  `text`, `rich` (markdown), `image` (`ext-asset:`, `game-art:<key>`,
+  `https://`), `video` (`ext-asset:` or `handle:<picked file>`, `onEnd`),
+  `icon`, `badge`, `kv`, `stat`, `banner`, `empty`, `progress`, `list`,
+  `table`, `chart`, `diff`, `gameGrid`, `externalGrid`, `textInput`, `search`,
+  `number`, `switch`, `select`, `segmented`, `checkbox`, `folderPicker`,
+  `filePicker`, `button` (`confirm` asks first), `link`.
+- **Messages**: a button sends `{ action, values }` (the text fields'
+  values); an input with `onChange` sends `{ action, name, value }`.
+- **Effects**: `close`, `toast`, `navigate`, `openSurface`, `schedule`
+  (`delay_ms`, `action`), `startJob`, `http` (`request_id`, `method`, `url`),
+  `pickFolder` / `pickFile` (`pick_id`, `on_result`), `authWebSignIn`,
+  `openMetadataEditor`, `openCovers`, `openGameSettings`. An answer may hold
+  only effects or state: the surface on screen stays as it is.
+
+## Limits
+
+An extension runs in a process of its own, and Heronite keeps it from
+slowing the app. A **turn** is the script running without waiting (from a
+call or an `await`ed answer to the next `await`); host calls and the
+network are not counted in it, only the work in between.
+
+| Handler | Each turn | The whole call |
+| --- | --- | --- |
+| `onSurface` (dialogs, pages, widgets, overlays) | 50 ms | 120 s |
+| `onCommand` (commands, menu items, settings buttons) | 500 ms | 30 s |
+| `onEvent` | 500 ms | 3 s |
+| `onBeforeLaunch` | 500 ms | 3 s (6 s for all extensions together) |
+| `backgroundTick` | 500 ms | 300 s |
+| The handler of a `startJob` effect | 500 ms | 300 s |
+
+A turn that runs over fails the call it is part of, and no other call. That
+counts as a failure; after 5 failures in a row the extension is stopped
+until the user turns it on again. Long work goes in chunks:
+`await new Promise((r) => setTimeout(r, 0))` between them gives each chunk
+a turn of its own, within the same call (a click's permission to open a
+dialog is kept; a timer waits at least 100 ms, so make chunks of a few
+milliseconds of work rather than many tiny ones). Library Exporter writes
+its file this way. Answer a surface at once and fetch with an `http` effect,
+or show "loading" and continue with a `schedule` effect.
+
+| What | Limit |
+| --- | --- |
+| Memory | 32 MB (`memory = "64MB"`, up to 128 MB) |
+| Network, per call | 32 requests and 6 MB of answers (2 MB each) |
+| `storage` | 5 MB per extension, 1 MB per entry |
+| HUI text | 4,000 characters (`rich` markdown 32,768); titles and most labels 120; button labels, `badge` text and `stat` values 64 (a list item's badge 40); a toast 500; no control or invisible characters (zero-width spaces, direction marks): a frame with one is refused whole |
+| Text in one host call or answer (so a file `files.saveAs` writes, as `text` or base64 `bytes`) | 8 MB |
+
+Work that runs while no call is waiting for it (a timer set when the
+module loads, a loop left running after its call returned or timed out)
+may make 100 host calls and take 2 s of work in each 10 s; past that, or
+with a turn over its budget, the extension is started again and a failure
+is counted.
+
+Text from the web (a post, a description) should be cut before it is
+cleaned, and cleaned of invisible characters before it reaches a frame.
+
+## If an extension breaks Heronite
+
+An extension runs in a process of its own, but one can still keep
+Heronite from opening (an intro that never ends, a surface that hangs the
+window). Both ways out leave every extension installed, and on or off as
+it was:
+
+- **Safe mode.** `heronite-rs --safe-mode` starts without extensions (and
+  without the desktop theme) for that run; `--ext-dev` folders do not run
+  either. Metadata sources and console themes still do. ☰ → Add-ons →
+  Extensions still lists what is installed (Settings → Extensions says why
+  they are off and opens it): turn off the one at fault, and it stays off
+  from the next start.
+- **The start guard.** When a start with extensions on does not stay up,
+  and one of them can still run, the next start runs without them and says
+  so, with a button to Extensions. Not staying up means Heronite crashed,
+  froze and was closed, or was ended by force before it had been up about
+  20 seconds after its window showed and 20 seconds after the extensions
+  got `startup`; or it was quit while an extension's boot intro that
+  cannot be skipped still covered the window. Any other quit, a restart for an update included,
+  or a start that stays up clears it: the following start is a normal
+  one. Runs with `HERONITE_NO_SINGLE_INSTANCE` (the screenshot scripts)
+  never use it.
+
+`HERONITE_DISABLE_EXTENSIONS=1` also turns them off for a run (for tests).
+
+To remove an extension by hand, close Heronite and delete its folder,
+`extensions/general/<id>` in the data folder (`~/.local/share/heronite` on
+Linux, `%APPDATA%\heronite\data` on Windows, `data` next to a portable
+copy). What it keeps (settings, storage, grants) is in
+`extensions/data/<id>`: delete it too to remove everything. Secrets it
+saved stay in the system's keyring.
+
+## Sharing it
+
+```sh
+heronite-rs ext pack my-extension dist                      # dist/my-extension-1.0.0.heronite-ext
+heronite-rs ext list /tmp/my-list my-extension other-extension
+```
+
+`ext list` writes a list Heronite can read: add its `index.json` in
+☰ → Add-ons → Extensions → Lists…, or start Heronite with
+`HERONITE_GENERAL_EXTENSIONS_INDEX=/tmp/my-list/index.json` to use it as the
+store. A package can also be installed directly with "Install from file…".
+To reach every user, its package goes in Heronite's own list,
+[heronite-addons](https://github.com/RafaelGoulartB/heronite-addons), by a
+pull request (once that list carries extensions): the list pins each
+package by its SHA-256, so what was reviewed is what installs.

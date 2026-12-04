@@ -92,6 +92,10 @@ impl DataPaths {
     pub fn xbox(&self) -> PathBuf {
         self.j("local_library/xbox.json")
     }
+    /// Games of a store or launcher taken out of the Collection (`removed_games`).
+    pub fn removed_games(&self) -> PathBuf {
+        self.j("local_library/removed-games.json")
+    }
     pub fn sessions(&self) -> PathBuf {
         self.j("local_library/sessions.json")
     }
@@ -148,6 +152,21 @@ impl DataPaths {
     /// desktop themes. Backed up with the settings.
     pub fn console_theme_extensions_dir(&self) -> PathBuf {
         self.j("extensions/console-themes")
+    }
+    /// `extensions/general/`: installed general extensions, one folder per id.
+    /// Backed up with the settings.
+    pub fn general_extensions_dir(&self) -> PathBuf {
+        self.j("extensions/general")
+    }
+    /// `extensions/data/`: per-extension runtime data (`settings.json`,
+    /// secrets, webview storage, caches).
+    pub fn general_extensions_data_dir(&self) -> PathBuf {
+        self.j("extensions/data")
+    }
+    /// `local_library/extensions/`: per-library extension data stored with the
+    /// Collection.
+    pub fn general_extensions_local_dir(&self) -> PathBuf {
+        self.j("local_library/extensions")
     }
     pub fn steam_details_dir(&self) -> PathBuf {
         self.j("local_library/steam-details")
@@ -216,6 +235,10 @@ impl DataPaths {
     pub fn nile_library(&self) -> PathBuf {
         self.j("store_cache/nile_library.json")
     }
+    /// itch.io's games as the Collection shows them (`heronite_itch::library`).
+    pub fn itch_library(&self) -> PathBuf {
+        self.j("store_cache/itch_library.json")
+    }
     /// The Steam library as the client last showed it (`steam_owned`).
     pub fn steam_owned(&self) -> PathBuf {
         self.j("store_cache/steam_library.json")
@@ -272,6 +295,11 @@ impl DataPaths {
     pub fn console_theme_lists_cache_dir(&self) -> PathBuf {
         self.j("store_cache/extensions/console-themes")
     }
+    /// `store_cache/extensions/general/`: cached general extension lists and
+    /// package downloads while checked before installing. A cache.
+    pub fn general_extensions_cache_dir(&self) -> PathBuf {
+        self.j("store_cache/extensions/general")
+    }
     /// `gog_store/<name>.json`.
     pub fn gog_store(&self, name: &str) -> PathBuf {
         self.j("gog_store").join(format!("{name}.json"))
@@ -309,6 +337,11 @@ impl DataPaths {
     /// `NILE_CONFIG_PATH`: nile keeps its files in `nile/` under it.
     pub fn nile_config_dir(&self) -> PathBuf {
         self.j("nile_config")
+    }
+    /// butler's own database (`--dbpath`): the itch.io account, the owned
+    /// games' keys and what it installed.
+    pub fn itch_db(&self) -> PathBuf {
+        self.j("itch_config/butler.db")
     }
     /// `nile_store/<name>.json`.
     pub fn nile_store(&self, name: &str) -> PathBuf {
@@ -457,6 +490,12 @@ impl AppPaths {
     pub fn theme_activating(&self) -> PathBuf {
         self.config.join("theme-activating.json")
     }
+    /// Written as the app starts and removed once it has stayed up or quit:
+    /// found at start, the previous start failed (the app's start guard
+    /// turns the extensions off for the run). Never backed up.
+    pub fn start_guard(&self) -> PathBuf {
+        self.config.join("start-guard.json")
+    }
     /// The picture of Settings → Appearance → Background → "Your own
     /// picture", copied here so it survives the original moving.
     pub fn custom_background(&self) -> PathBuf {
@@ -588,5 +627,14 @@ mod tests {
         assert_eq!(percent_decode("100%–done"), "100%–done");
         assert_eq!(percent_decode("%aé%41"), "%aéA");
         assert_eq!(percent_decode("%+a"), "%+a");
+    }
+
+    #[test]
+    fn general_extension_paths_match_layout() {
+        let p = DataPaths::at("/data");
+        assert_eq!(p.general_extensions_dir(), PathBuf::from("/data/extensions/general"));
+        assert_eq!(p.general_extensions_data_dir(), PathBuf::from("/data/extensions/data"));
+        assert_eq!(p.general_extensions_local_dir(), PathBuf::from("/data/local_library/extensions"));
+        assert_eq!(p.general_extensions_cache_dir(), PathBuf::from("/data/store_cache/extensions/general"));
     }
 }

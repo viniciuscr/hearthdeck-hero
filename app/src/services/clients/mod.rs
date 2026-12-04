@@ -184,7 +184,7 @@ impl EventEmitter<ClientsEvent> for Clients {}
 
 /// `$HOME`, the way the clients' functions want it.
 fn home() -> String {
-    std::env::var("HOME").unwrap_or_else(|_| "/".into())
+    crate::env::home().unwrap_or_else(|| "/".into())
 }
 
 /// What one look found.
@@ -384,6 +384,17 @@ impl Clients {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Settings → Library brought back `app_name`, a game of `client` the
+    /// user took out (`removed_games::release` already let it in): the
+    /// client syncs now, and for EA the account's library is read again.
+    pub fn restored(&mut self, client: Client, app_name: &str, cx: &mut Context<Self>) {
+        self.state_mut(client).removed.remove(app_name);
+        self.sync(client, cx);
+        if client == Client::Ea {
+            self.read_ea(true, cx);
+        }
     }
 
     /// Looks at `clients` (files only) and, with `sync`, brings the games of

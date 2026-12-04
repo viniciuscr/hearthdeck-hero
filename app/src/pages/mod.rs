@@ -12,6 +12,7 @@ pub mod commands;
 pub mod downloads;
 pub mod emulators;
 pub mod epic;
+pub mod ext_page;
 pub mod methods;
 pub mod settings;
 pub mod side_nav;
@@ -41,6 +42,7 @@ pub enum Page {
     Epic,
     Gog,
     Amazon,
+    Itch,
     /// The Steam page of the Stores (the library read from the Steam client).
     Steam,
     /// The Xbox page of the Stores (Windows): the Microsoft Store and PC Game
@@ -56,6 +58,8 @@ pub enum Page {
     Statistics,
     /// Global settings (☰ → Settings, listed last).
     Settings,
+    /// A page an extension contributes (`nav_pages`): its surface fills the page.
+    Ext(ext_page::ExtPage),
 }
 
 impl Page {
@@ -68,6 +72,7 @@ impl Page {
             // Brands: not translated.
             Page::Gog => "GOG",
             Page::Amazon => "Amazon Games",
+            Page::Itch => "itch.io",
             Page::Steam => "Steam",
             Page::Xbox => "Xbox",
             Page::BattleNet => "Battle.net",
@@ -77,6 +82,7 @@ impl Page {
             Page::Emulators => tr!("Emulators"),
             Page::Statistics => tr!("Statistics"),
             Page::Settings => tr!("Settings"),
+            Page::Ext(p) => p.title(),
         }
     }
 
@@ -88,6 +94,7 @@ impl Page {
             Page::Epic => Icon::BrandEpicGames,
             Page::Gog => Icon::BrandGog,
             Page::Amazon => Icon::BrandAmazon,
+            Page::Itch => Icon::BrandItch,
             Page::Steam => Icon::BrandSteam,
             Page::Xbox => Icon::ShoppingBag,
             Page::BattleNet => Icon::BrandBattleNet,
@@ -97,6 +104,7 @@ impl Page {
             Page::Emulators => Icon::SportsEsports,
             Page::Statistics => Icon::BarChart,
             Page::Settings => Icon::Settings,
+            Page::Ext(p) => p.icon(),
         }
     }
 
@@ -109,10 +117,12 @@ impl Page {
             Page::Epic => supported(Feature::EpicStore),
             Page::Gog => supported(Feature::GogStore),
             Page::Amazon => supported(Feature::AmazonStore),
+            Page::Itch => supported(Feature::ItchStore),
             Page::Xbox => supported(Feature::XboxStore),
             Page::BattleNet | Page::Ea | Page::Ubisoft | Page::Rockstar => supported(Feature::StoreClients),
             Page::WineManager => supported(Feature::Wine),
             Page::Emulators => supported(Feature::Emulation),
+            Page::Ext(p) => p.available(),
         }
     }
 
@@ -136,6 +146,7 @@ impl Page {
             "epic" => Some(Page::Epic),
             "gog" => Some(Page::Gog),
             "amazon" => Some(Page::Amazon),
+            "itch" => Some(Page::Itch),
             "steam" => Some(Page::Steam),
             "xbox" => Some(Page::Xbox),
             "battlenet" => Some(Page::BattleNet),
@@ -147,6 +158,8 @@ impl Page {
             s if s == "stats" || s.starts_with("stats:") => Some(Page::Statistics),
             // `settings[:section[:tab]]`, see `settings::SettingsPage`.
             s if s == "settings" || s.starts_with("settings:") => Some(Page::Settings),
+            // `ext:<extension id>/<page id>`: a page an extension contributes.
+            s if s.starts_with("ext:") => ext_page::ExtPage::from_route(s).map(Page::Ext),
             _ => None,
         }
     }
@@ -174,6 +187,9 @@ pub enum PageEvent {
     /// Settings → Library: open the PIN dialog of hidden games (set, change
     /// or turn off the PIN).
     HiddenPin(crate::dialogs::hidden_pin::PinMode),
+    /// Settings → Library: open "Removed games" to bring back games of a
+    /// store or launcher taken out of the Collection.
+    RestoreRemoved,
     /// Open the store page shown last (the Emulators page's link).
     OpenStores,
     /// Select this game (`CollectionGame::key`) on the Collection.
@@ -193,6 +209,15 @@ pub enum PageEvent {
     /// Settings → Console mode changed how the app opens or what a controller
     /// connecting does: the Collection starts or stops its controller watcher.
     ConsoleStartOptionsChanged,
+    /// Console mode's Settings → Extensions: open the console Extensions
+    /// screen (installed ones, their commands, settings and permissions).
+    OpenConsoleExtensions,
+    /// Open the Extensions window (Settings → Extensions while they are off
+    /// for the run: it lists them, to turn one off for the next start).
+    OpenExtensions,
+    /// Open the Extensions window on its gallery (Settings → Extensions with
+    /// none installed).
+    BrowseExtensions,
 }
 
 /// Round close button of a [`sheet`]: goes back to the Collection.

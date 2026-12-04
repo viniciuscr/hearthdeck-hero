@@ -47,9 +47,12 @@ impl CollectionView {
             Some((drawn, tree)) => vec![self.render_theme_drawer(&drawn, &tree, &vm, (width, vw), vh, hero_h, scale, cx)],
             None => self.drawer_content(vm, width, vh, hero_h, scale, cx),
         };
+        // Floating over the cards (`DrawerMode::Overlay`), a shadow sets it apart from them.
+        let overlay = self.drawer_overlays();
         let panel = crate::ui::glass::glass_panel(theme::R_DRAWER)
             .id("grid-drawer")
             .occlude()
+            .when(overlay, |d| d.shadow_lg())
             .absolute()
             .top_0()
             .right(px(DRAWER_INSET))
@@ -86,6 +89,7 @@ impl CollectionView {
         scale: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let drawn = &drawn.clone().for_game(&vm.key);
         let mut ctx = drawn.eval_ctx();
         ctx.window_width = vw;
         ctx.is_grid = true;
@@ -94,8 +98,13 @@ impl CollectionView {
         ctx.game_playing = vm.playing;
         ctx.game_favourite = vm.favourite;
         ctx.game_has_hero = self.theme_has_hero(&vm.key, stepped(width), HERO_H, scale);
-        let root = tree.evaluate(&ctx);
-        let avail = self.available_game_widgets(vm, cx);
+        let mut root = tree.evaluate(&ctx);
+        let prefs = crate::ui::hui::slots::prefs();
+        let injected = super::theme_layout::inject_ext_widgets_for(&mut root, LayoutTarget::Drawer, &drawn.theme, Some(&prefs));
+        let mut avail = self.available_game_widgets(vm, cx);
+        avail.extend(injected);
+        let ext_widgets = self.build_ext_widgets(heronite_ext::manifest::WidgetTarget::Drawer, &vm.key, cx);
+        avail.extend(ext_widgets.keys().cloned());
         let contents = collect_with(&root, LayoutTarget::Drawer, &self.theme_tabs, Some(&avail));
         let slots = measure_with(&root, width, LayoutTarget::Drawer, &self.theme_tabs, Some(&avail));
         let images = self.theme_game_images(drawn, vm, &contents, width, vh, scale);
@@ -108,6 +117,7 @@ impl CollectionView {
         r.on_tab = Some(on_tab);
         r.scroll = Some((scroll.clone(), on_scroll.clone()));
         r.widgets = widgets;
+        r.ext_widgets = ext_widgets;
         r.images = images;
         r.cover_aspect = self.cover_aspect;
         r.id_prefix = "drawer".into();
@@ -119,6 +129,11 @@ impl CollectionView {
     /// The app's own drawer: the art and the title, then everything in one
     /// scrolling column.
     fn drawer_content(&mut self, vm: FocusVm, width: f32, vh: f32, hero_h: f32, scale: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // The extensions' drawer widgets, interactive, after the details; by
+        // id, as Settings lists those never placed.
+        let mut ext_panels: Vec<_> =
+            self.build_ext_widgets(heronite_ext::manifest::WidgetTarget::Drawer, &vm.key, cx).into_iter().collect();
+        ext_panels.sort_by(|a, b| a.0.cmp(&b.0));
         let inner_w = width - 2. * PAD;
         let watch = self.watch_detail_section(vm.key.as_str(), cx);
         let head = self.drawer_head(&vm, width, hero_h, scale, cx);
@@ -141,6 +156,8 @@ impl CollectionView {
         let mut extras = self.focus_extras(&vm.key, scale, cx);
         extras.media = self.store_media_section(inner_w, scale, cx);
         extras.links = self.links_section(&vm.key, cx);
+        // The extensions' sections, among the details' as Settings orders them.
+        extras.ext_sections = ext_panels.into_iter().map(|(id, part)| (id, super::focus::ext_section(part))).collect();
         let details = focus::stacked_details(
             focus::StackedProps {
                 vm,

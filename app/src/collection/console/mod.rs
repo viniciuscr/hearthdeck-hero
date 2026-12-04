@@ -15,8 +15,10 @@ mod actions;
 mod activity;
 mod art;
 mod backdrop;
+mod choices;
 mod controls;
 mod customize;
+mod ext;
 mod filters;
 mod game;
 mod hero;
@@ -189,7 +191,7 @@ impl CollectionView {
         }
         self.debug_console_achievements(cx);
         if debug.as_deref() == Some("menu") {
-            self.open_sidebar();
+            self.open_sidebar(cx);
         }
         if debug.as_deref() == Some("customize") {
             self.open_console_customize();
@@ -303,6 +305,8 @@ impl CollectionView {
                 self.go_fullscreen(window);
             }
         }
+        // An extension's intro for entering console mode (`collection/boot.rs`).
+        self.start_console_enter_moment(cx);
         if let Some((thread, rx)) = input::start() {
             self.console.thread = Some(thread);
             Self::spawn_pad_pump(rx, window, cx);
@@ -564,6 +568,10 @@ impl CollectionView {
     /// Routes one press.
     pub(super) fn console_pad(&mut self, pad: Pad, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
+        // An extension's overlay (an intro) takes every press.
+        if !matches!(pad, Pad::ScrollUp | Pad::ScrollDown) && self.dismiss_ext_overlay(cx) {
+            return;
+        }
         // The launch screen takes every press (B puts it away).
         if self.launch_screen_pad(pad, cx) {
             return;
@@ -626,7 +634,7 @@ impl CollectionView {
             if self.page != Page::Collection && self.pages.hook(self.page).is_some_and(|h| h.pad(pad, window, cx)) {
                 return;
             }
-            self.open_sidebar();
+            self.open_sidebar(cx);
             return;
         }
         if self.page != Page::Collection {
@@ -663,7 +671,7 @@ impl CollectionView {
                 Pad::LB => self.switch_tab(-1),
                 Pad::RB => self.switch_tab(1),
                 Pad::B if self.console.results => self.console.results = false,
-                Pad::B => self.open_sidebar(),
+                Pad::B => self.open_sidebar(cx),
                 _ => {}
             }
         }
@@ -726,8 +734,8 @@ impl CollectionView {
         }
     }
 
-    fn open_sidebar(&mut self) {
-        self.console.sidebar = Some(self.sidebar_current());
+    fn open_sidebar(&mut self, cx: &App) {
+        self.console.sidebar = Some(self.sidebar_current(cx));
     }
 
     pub(super) fn open_game_page(&mut self, key: SharedString, cx: &mut Context<Self>) {

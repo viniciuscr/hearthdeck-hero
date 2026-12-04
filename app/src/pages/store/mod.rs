@@ -1,7 +1,8 @@
-//! GOG and Amazon Games pages: log in (the embedded login window, or the
-//! browser plus the pasted code), account, library refresh and importing an
-//! installed game. One view serves both stores; the store is a type
-//! parameter so each page has its own palette commands.
+//! GOG, Amazon Games and itch.io pages: log in (the embedded login window,
+//! or the browser plus the pasted code; itch.io: an API key made on its site),
+//! account, library refresh and importing an installed game (not itch.io).
+//! One view serves every store; the store is a type parameter so each page
+//! has its own palette commands.
 
 mod console;
 mod palette;
@@ -31,6 +32,7 @@ pub trait StoreKind: 'static {
 
 pub struct GogStore;
 pub struct AmazonStore;
+pub struct ItchStore;
 
 impl StoreKind for GogStore {
     const STORE: Store = Store::Gog;
@@ -40,8 +42,13 @@ impl StoreKind for AmazonStore {
     const STORE: Store = Store::Amazon;
 }
 
+impl StoreKind for ItchStore {
+    const STORE: Store = Store::Itch;
+}
+
 pub type GogPage = StorePage<GogStore>;
 pub type AmazonPage = StorePage<AmazonStore>;
+pub type ItchPage = StorePage<ItchStore>;
 
 /// What to do with the store's sign-in page address once it is known.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,6 +74,8 @@ pub struct StorePage<K: StoreKind> {
     amazon_app: bool,
     /// GOG: GOG Galaxy has games on this PC (Windows).
     galaxy: bool,
+    /// GOG: sync play sessions with `gameplay.gog.com` (`disablePlaytimeSync != true`).
+    gog_playtime_sync: bool,
     notice: Option<(SharedString, bool)>,
     dialog: Option<AnyView>,
     dialog_sub: Option<Subscription>,
@@ -126,18 +135,32 @@ pub(crate) fn not_installed_count(n: usize) -> String {
 impl<K: StoreKind> StorePage<K> {
     pub fn new(ctx: PageCtx, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let svc = services::downloads(cx);
-        cx.observe(&svc, |this, svc, cx| {
+        cx.observe_in(&svc, window, |this, svc, window, cx| {
             if svc.read(cx).store(K::STORE).account.logged_in {
                 this.login_url = None;
+                // The itch.io API key is not left in the field.
+                if !this.code.read(cx).value().is_empty() {
+                    this.code.update(cx, |s, cx| s.set_value("", window, cx));
+                }
             }
             cx.notify();
         })
         .detach();
         super::stores::watch(cx);
-        let code = new_input(window, cx, "", tr!("Paste the address of the page or its code"));
+        let code = if K::STORE == Store::Itch {
+            let placeholder = tr!("Paste your API key");
+            cx.new(|cx| {
+                let mut s = InputState::new(window, cx).masked(true);
+                s.set_placeholder(placeholder, window, cx);
+                s
+            })
+        } else {
+            new_input(window, cx, "", tr!("Paste the address of the page or its code"))
+        };
         let paths = ctx.data_paths.clone();
         let folder = cx.new(|cx| StoreFolder::new(paths, Owner::Store(K::STORE.folder_key(), K::STORE.name()), cx));
         cx.observe(&folder, |_, _, cx| cx.notify()).detach();
+        let gog_playtime_sync = K::STORE == Store::Gog && heronite_gog::playtime::sync_enabled(&ctx.data_paths);
         let mut this = Self {
             ctx,
             svc,
@@ -148,6 +171,7 @@ impl<K: StoreKind> StorePage<K> {
             login_url: None,
             amazon_app: K::STORE == Store::Amazon && heronite_amazon::amazon_app::database().is_some(),
             galaxy: K::STORE == Store::Gog && heronite_gog::galaxy::has_games(),
+            gog_playtime_sync,
             notice: None,
             dialog: None,
             dialog_sub: None,
@@ -171,7 +195,25 @@ impl<K: StoreKind> StorePage<K> {
 
     /// The page came on screen: the default install folder may have changed.
     pub fn shown(&mut self, cx: &mut Context<Self>) {
+        if self.store() == Store::Gog {
+            self.gog_playtime_sync = heronite_gog::playtime::sync_enabled(&self.ctx.data_paths);
+        }
         self.folder.update(cx, |f, cx| f.reload(cx));
+    }
+
+    pub(super) fn toggle_gog_playtime_sync(&mut self, cx: &mut Context<Self>) {
+        let next = !self.gog_playtime_sync;
+        let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
+        match heronite_gog::playtime::set_sync_enabled(&self.ctx.data_paths, &home, next) {
+            Ok(()) => {
+                self.gog_playtime_sync = next;
+                if next {
+                    heronite_gog::playtime::flush_queue_in_background(&self.ctx.data_paths);
+                }
+            }
+            Err(err) => log::warn!("gog: saving playtime sync setting: {err:#}"),
+        }
+        cx.notify();
     }
 
     /// The page of this store.
@@ -179,6 +221,7 @@ impl<K: StoreKind> StorePage<K> {
         match K::STORE {
             Store::Gog => crate::pages::Page::Gog,
             Store::Amazon => crate::pages::Page::Amazon,
+            Store::Itch => crate::pages::Page::Itch,
         }
     }
 
@@ -236,6 +279,11 @@ impl<K: StoreKind> StorePage<K> {
     /// Opens the login window (the store's own page, typing the password
     /// needs a keyboard).
     fn start_window_login(&mut self, cx: &mut Context<Self>) {
+        // itch.io has no sign-in page to show: its API keys page opens instead.
+        if self.store() == Store::Itch {
+            self.open_browser(heronite_itch::user::KEYS_URL, cx);
+            return;
+        }
         if self.helper_or_notice(cx).is_none() {
             return;
         }
@@ -249,6 +297,11 @@ impl<K: StoreKind> StorePage<K> {
         let store = self.store();
         if store == Store::Gog {
             self.url_ready(Ok(Some(heronite_gog::user::LOGIN_URL.to_string())), then, cx);
+            return;
+        }
+        if store == Store::Itch {
+            let then = if then == Then::Window { Then::Browser } else { then };
+            self.url_ready(Ok(Some(heronite_itch::user::KEYS_URL.to_string())), then, cx);
             return;
         }
         if then != Then::Window {
@@ -362,7 +415,7 @@ impl<K: StoreKind> StorePage<K> {
     /// Whether a pasted code can be used now (Amazon needs its sign-in page
     /// opened first: the code is checked against that request).
     fn can_submit(&self) -> bool {
-        self.store() == Store::Gog || self.login_url.is_some()
+        matches!(self.store(), Store::Gog | Store::Itch) || self.login_url.is_some()
     }
 
     fn submit_code(&mut self, text: String, cx: &mut Context<Self>) {

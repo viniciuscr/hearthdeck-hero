@@ -15,12 +15,17 @@ ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
 ICON_SRC="$ROOT/packaging/linux/app.hearthdeck.Hero.png"
 
 cd "$ROOT"
-cargo build --release -p heronite -p heronite-epic-login
+cargo build --release -p heronite -p heronite-epic-login -p heronite-ext-host
 
 mkdir -p "$PREFIX" "$BIN_DIR" "$APP_DIR"
 install -m 755 target/release/hearthdeck-hero "$PREFIX/hearthdeck-hero.new"
 mv -f "$PREFIX/hearthdeck-hero.new" "$PREFIX/hearthdeck-hero"
+# Epic login window (WebKit), a separate binary the app starts when needed.
 install -m 755 target/release/hearthdeck-hero-epic-login "$PREFIX/hearthdeck-hero-epic-login"
+# The extension host, which runs general extensions (found next to the main
+# binary).
+install -m 755 target/release/heronite-ext-host "$PREFIX/heronite-ext-host.new"
+mv -f "$PREFIX/heronite-ext-host.new" "$PREFIX/heronite-ext-host"
 ln -sf "$PREFIX/hearthdeck-hero" "$BIN_DIR/hearthdeck-hero"
 
 ICON_NAME=app.hearthdeck.Hero
@@ -41,6 +46,7 @@ Terminal=false
 Categories=Game;
 MimeType=x-scheme-handler/hearthdeck;
 StartupWMClass=$ICON_NAME
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
 DESKTOP
 
 command -v xdg-mime >/dev/null && xdg-mime default "$ICON_NAME.desktop" x-scheme-handler/hearthdeck >/dev/null 2>&1 || true

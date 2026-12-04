@@ -12,6 +12,8 @@ pub enum Section {
     Appearance,
     /// The quick launcher's shortcut (`crate::quick_launch`).
     QuickLauncher,
+    /// Installed general extensions, their settings, permissions, grants and activity.
+    Extensions,
     /// Console mode's themes and options (also ☰ → Customize).
     ConsoleMode,
     /// The Stremio account and the service that plays torrents.
@@ -63,7 +65,10 @@ pub enum Section {
 impl Section {
     /// Left navigation: caption + sections (the caption is translated when drawn).
     pub const GROUPS: [(&'static str, &'static [Section]); 7] = [
-        (n_!("App"), &[Section::General, Section::Appearance, Section::ConsoleMode, Section::Controls, Section::QuickLauncher]),
+        (
+            n_!("App"),
+            &[Section::General, Section::Appearance, Section::ConsoleMode, Section::Controls, Section::QuickLauncher, Section::Extensions],
+        ),
         (crate::fork::watch::settings::watch_registration::GROUP.0, crate::fork::watch::settings::watch_registration::GROUP.1),
         (n_!("Games"), &[Section::GameDefaults, Section::Downloads, Section::Launchers, Section::Integrations, Section::Mods]),
         (n_!("Collection"), &[Section::Library, Section::Metadata, Section::Achievements]),
@@ -73,12 +78,13 @@ impl Section {
     ];
 
     /// Same order as [`Section::GROUPS`].
-    pub const ALL: [Section; 28] = [
+    pub const ALL: [Section; 29] = [
         Section::General,
         Section::Appearance,
         Section::ConsoleMode,
         Section::Controls,
         Section::QuickLauncher,
+        Section::Extensions,
         crate::fork::watch::settings::watch_registration::SECTION,
         crate::fork::watch::settings::watch_registration::PROVIDERS,
         crate::fork::watch::settings::watch_registration::SOURCES,
@@ -131,6 +137,7 @@ impl Section {
             Section::General => tr!("General"),
             Section::Appearance => tr!("Appearance"),
             Section::QuickLauncher => tr!("Quick launcher"),
+            Section::Extensions => tr!("Extensions"),
             Section::ConsoleMode => tr!("Console mode"),
             Section::Watch => crate::fork::watch::settings::watch_registration::label(),
             Section::WatchProviders => crate::fork::watch::settings::watch_registration::providers_label(),
@@ -164,6 +171,7 @@ impl Section {
             Section::General => Icon::Settings,
             Section::Appearance => Icon::Visibility,
             Section::QuickLauncher => Icon::FaSearch,
+            Section::Extensions => Icon::Extension,
             Section::ConsoleMode => Icon::Tv,
             Section::Watch => crate::fork::watch::settings::watch_registration::icon(),
             Section::WatchProviders => crate::fork::watch::settings::watch_registration::providers_icon(),
@@ -195,9 +203,11 @@ impl Section {
     /// Short description under the section title.
     pub(super) fn blurb(self) -> &'static str {
         match self {
+            Section::General if !heronite_platform::supported(heronite_platform::Feature::Wine) => tr!("Language, folders, the tray and shortcuts."),
             Section::General => tr!("Language, folders, the tray, shortcuts and where Wine and Proton are looked for."),
             Section::Appearance => tr!("Profiles, the theme and its colours, menus and panels, the picture behind the Collection, covers, text and layout."),
             Section::QuickLauncher => tr!("The command palette in a small window of its own: open it from anywhere with a key, type a few letters and press Enter to play, without opening Hearthdeck Hero."),
+            Section::Extensions => tr!("Installed add-ons, their configuration, permissions, runtime grants and activity."),
             Section::ConsoleMode => tr!("The controller-first TV mode: its themes, tabs and shelves, covers, background, interface and controls. Changes show at once; ☰ → Customize in console mode has the same options."),
             Section::Watch => crate::fork::watch::settings::watch_registration::blurb(),
             Section::WatchProviders => crate::fork::watch::settings::watch_registration::providers_blurb(),
@@ -212,7 +222,9 @@ impl Section {
                 tr!("Bring in the games of Heroic and Playnite. While on, a game added there shows up here too.")
             }
             Section::Launchers => tr!("Bring in the games of Heroic, Lutris, Bottles and Faugus. While on, a game added there shows up here too."),
-            Section::Integrations => tr!("Sunshine keeps your games in its list, with their covers, so Moonlight can start them from a phone, a TV or another computer."),
+            Section::Integrations => {
+                tr!("Sunshine or Apollo keeps your games in its list, with their covers, so Moonlight can start them from a phone, a TV or another computer.")
+            }
             Section::Storage => tr!("What your games take on disk, and what can go."),
             Section::Mods => tr!("Your Nexus Mods account, the download buttons of the mod sites, and what Hearthdeck Hero needs to apply mods when a game starts. Each game's mods are managed from its own Mods."),
             Section::Controls => tr!("What every button does, where it works, and what you can change."),
@@ -235,6 +247,7 @@ impl Section {
             Section::General => "general folders tray shortcuts wine proton language theme geral pastas bandeja atalhos idioma tema",
             Section::Appearance => "appearance background blur dim darkening saturation cover aspect grey uninstalled artwork glass opacity transparent transparency solid interface panels menus dialogs colour tint collection accent contrast zoom scale scaling size bigger smaller larger dpi hidpi 4k tv accessibility font density corners badges categories category tags ribbon strip bookmarks hover screenshot slideshow picture animations motion layout sections profile theme light dark mode system import export aparencia plano de fundo desfoque escurecer saturacao capa cinza nao instalados arte vidro opacidade transparente transparencia solido paineis cor colecao destaque contraste zoom escala tamanho maior menor ampliar aumentar diminuir acessibilidade fonte densidade cantos selos categorias categoria etiquetas fita faixa marcadores estrela animacoes movimento secoes perfil tema claro escuro modo sistema importar exportar imagem",
             Section::QuickLauncher => "quick launcher launch run play search spotlight palette command global shortcut hotkey key anywhere tray lancador rapido iniciar jogar buscar paleta comando atalho global tecla",
+            Section::Extensions => "extensions addons add-ons plugins scripts settings permissions grants revoke activity undo extensoes complementos",
             Section::ConsoleMode => "console mode tv couch controller gamepad theme themes tabs shelves layout covers background font scale clock accent colours glyphs hints menu startup customize export import preset modo console televisao sofa controle tema temas abas prateleiras capas fundo fonte tamanho relogio destaque cores botoes dicas menu personalizar exportar importar perfil",
             Section::Watch => crate::fork::watch::settings::watch_registration::KEYWORDS,
             Section::WatchProviders => crate::fork::watch::settings::watch_registration::PROVIDER_KEYWORDS,
@@ -246,7 +259,7 @@ impl Section {
             Section::Downloads => "downloads epic updates install atualizacoes instalar baixar",
             Section::Library => "library hidden favourites favorites recent biblioteca ocultos favoritos recentes",
             Section::Launchers => "other launchers import heroic lutris bottles faugus playnite sync bring in outros launchers importar sincronizar trazer",
-            Section::Integrations => "integrations sunshine moonlight stream streaming remote play tv phone couch integracoes transmitir transmissao jogar remotamente celular sofa",
+            Section::Integrations => "integrations sunshine apollo moonlight stream streaming remote play tv phone couch integracoes transmitir transmissao jogar remotamente celular sofa",
             Section::Storage => "storage disk space free up clean cleanup size prefixes proton cache leftovers uninstall armazenamento disco espaco liberar limpar limpeza tamanho prefixos sobras desinstalar",
             Section::Mods => "mods nexus thunderstore nxm ror2mm api key account premium links fuse overlayfs fomod mod manager modding mods conta chave link modificacoes gerenciador",
             Section::Controls => "controls controller gamepad buttons shortcuts guide back start chord bindings console checks steam input conflict controles controle botoes atalhos conflito",
@@ -277,6 +290,7 @@ impl Section {
             "general" => Some(Section::General),
             "appearance" => Some(Section::Appearance),
             "quick-launcher" | "quick-launch" => Some(Section::QuickLauncher),
+            "extensions" | "addons" | "plugins" => Some(Section::Extensions),
             "console-mode" | "console" => Some(Section::ConsoleMode),
             "watch" | "movies" => crate::fork::watch::settings::watch_registration::parse(s),
             "advanced" => Some(Section::Advanced),
@@ -284,7 +298,7 @@ impl Section {
             "downloads" => Some(Section::Downloads),
             "library" => Some(Section::Library),
             "launchers" | "import" => Some(Section::Launchers),
-            "integrations" | "sunshine" => Some(Section::Integrations),
+            "integrations" | "sunshine" | "apollo" => Some(Section::Integrations),
             "storage" | "disk" => Some(Section::Storage),
             "mods" | "nexus" => Some(Section::Mods),
             "controls" | "shortcuts" | "controller" => Some(Section::Controls),

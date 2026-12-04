@@ -76,6 +76,11 @@ pub(crate) enum Act {
     Game(String, GameAction),
     /// Lists every action of the game (the palette's second level).
     GameActions(String),
+    /// A command contributed by an installed general extension (`palette.commands`).
+    ExtCommand {
+        ext_id: String,
+        command: String,
+    },
 }
 
 impl Act {
@@ -218,6 +223,7 @@ impl Entry {
 /// Settings sections the palette opens directly: (section, one-line help).
 fn section_help(s: Section) -> &'static str {
     match s {
+        Section::General if !heronite_platform::supported(heronite_platform::Feature::Wine) => tr!("Folders, tray and shortcuts"),
         Section::General => tr!("Folders, tray, Wine and Proton lookup"),
         Section::Appearance => tr!("Page background, blur, covers"),
         Section::QuickLauncher => tr!("Shortcut that opens the launcher from anywhere"),
@@ -233,7 +239,7 @@ fn section_help(s: Section) -> &'static str {
         Section::Library => tr!("Hidden games, favourites, recent games"),
         Section::Launchers if cfg!(windows) => tr!("Bring in games from Heroic and Playnite"),
         Section::Launchers => tr!("Bring in games from Heroic, Lutris, Bottles and Faugus"),
-        Section::Integrations => tr!("Sunshine, so Moonlight can start your games"),
+        Section::Integrations => tr!("Sunshine or Apollo, so Moonlight can start your games"),
         Section::Storage if !heronite_platform::supported(heronite_platform::Feature::Wine) => {
             tr!("Disk space of games, store tools, caches")
         }
@@ -243,6 +249,7 @@ fn section_help(s: Section) -> &'static str {
         Section::Overlay => crate::overlay::labels::palette_help(),
         Section::Replay => tr!("Last seconds of a game, saved with Guide + X"),
         Section::Metadata => tr!("Sources of details and pictures, their order and keys"),
+        Section::Extensions => tr!("Installed extensions, permissions and settings"),
         Section::Achievements => tr!("RetroAchievements account, Steam key, notifications"),
         Section::Screenshots => tr!("Folder, capture shortcut, preview cache"),
         Section::Saves => tr!("Ludusavi save backups and restoring them"),
@@ -262,6 +269,7 @@ fn page_name_en(p: Page) -> &'static str {
         Page::Epic => "epic games",
         Page::Gog => "gog",
         Page::Amazon => "amazon games",
+        Page::Itch => "itch.io",
         Page::Steam => "steam",
         Page::Xbox => "xbox microsoft store",
         Page::BattleNet => "battle.net",
@@ -271,6 +279,7 @@ fn page_name_en(p: Page) -> &'static str {
         Page::Emulators => "emulators",
         Page::Statistics => "statistics",
         Page::Settings => "settings",
+        Page::Ext(_) => "extension",
     }
 }
 
@@ -301,6 +310,12 @@ pub(super) fn static_entries() -> Vec<Entry> {
     v.push(page(Page::Epic, tr!("Account and library"), "Ctrl 4", "epic games store account login legendary loja conta entrar biblioteca"));
     v.push(page(Page::Gog, tr!("Account and library"), "", "gog galaxy store account login gogdl loja conta entrar biblioteca"));
     v.push(page(Page::Amazon, tr!("Account and library"), "", "amazon prime gaming store account login nile loja conta entrar biblioteca"));
+    v.push(page(
+        Page::Itch,
+        tr!("Account and library"),
+        "",
+        "itch itchio indie store account login butler api key loja conta entrar biblioteca",
+    ));
     v.push(page(Page::Steam, tr!("Your Steam library"), "", "steam valve store library import loja biblioteca importar"));
     v.push(page(Page::Xbox, tr!("Microsoft Store and PC Game Pass games"), "", "xbox microsoft store game pass gamepass loja jogos"));
     // On Windows the clients run as they are.
@@ -357,14 +372,17 @@ pub(super) fn static_entries() -> Vec<Entry> {
         Icon::FolderOpen,
         "scan folder import many bulk escanear pasta importar varios jogos",
     ));
-    v.push(action(
-        Act::InstallScript,
-        "install-script",
-        tr!("Install from script\u{2026}"),
-        tr!("Install a game from a YAML install script"),
-        Icon::Description,
-        "yaml yml script installer instalar roteiro wine setup",
-    ));
+    // Install scripts set games up in a Wine prefix: where Wine is (as Add game does).
+    if heronite_platform::supported(heronite_platform::Feature::Wine) {
+        v.push(action(
+            Act::InstallScript,
+            "install-script",
+            tr!("Install from script\u{2026}"),
+            tr!("Install a game from a YAML install script"),
+            Icon::Description,
+            "yaml yml script installer instalar roteiro wine setup",
+        ));
+    }
     v.push(
         action(
             Act::Refresh,
@@ -753,6 +771,34 @@ pub(super) fn view_entries(ui: &UiState, facets: &FacetOptions, categories: &Cat
     v
 }
 
+/// One entry for every command contributed by an installed enabled general
+/// extension (`contributes.commands` in `extension.toml`).
+pub(super) fn ext_command_entries() -> Vec<Entry> {
+    let mut out = Vec::new();
+    for m in crate::ui::hui::cached_manifests() {
+        for cmd in &m.contributes.commands {
+            // Switched off in Settings → Extensions → UI & Activity.
+            let (slot, item) = crate::ui::hui::contribution_slot(crate::ui::hui::Contribution::Command, &m.id, &cmd.id);
+            if crate::ui::hui::slots::is_hidden(slot, &item) {
+                continue;
+            }
+            let ic = cmd.icon.as_deref().map(crate::ui::hui::ext_icon).unwrap_or(Icon::Extension);
+            let id = format!("ext:{}:{}", m.id, cmd.id);
+            let kw = format!("{} {} extension", m.name, cmd.id);
+            out.push(Entry::new(
+                Kind::Action,
+                Act::ExtCommand { ext_id: m.id.clone(), command: cmd.id.clone() },
+                id,
+                &cmd.label,
+                &m.name,
+                ic,
+                &kw,
+            ));
+        }
+    }
+    out
+}
+
 /// A page's palette command.
 pub(super) fn page_entry(page: Page, c: &PageCommand) -> Entry {
     let act = Act::PageCmd { page, id: c.id.clone(), navigate: c.navigate };
@@ -825,7 +871,12 @@ pub(super) fn game_verbs(title: &str, bits: &GameBits) -> Vec<Entry> {
         mk(GameAction::Primary, "primary", tr!("Install {title}", title), tr!("Install the game"), Icon::Download)
     });
     if bits.installed && !bits.playing {
-        v.push(mk(GameAction::Settings, "settings", tr!("{title} settings", title), tr!("Wine, launch options, art\u{2026}"), Icon::Tune));
+        let what = if heronite_platform::supported(heronite_platform::Feature::Wine) {
+            tr!("Wine, launch options, art\u{2026}")
+        } else {
+            tr!("Launch options, art\u{2026}")
+        };
+        v.push(mk(GameAction::Settings, "settings", tr!("{title} settings", title), what, Icon::Tune));
     }
     if bits.has_folder {
         v.push(mk(
@@ -959,6 +1010,7 @@ mod tests {
                 "Epic Games",
                 "GOG",
                 "Amazon Games",
+                "itch.io",
                 "Steam",
                 "Battle.net",
                 "EA app",

@@ -24,7 +24,7 @@
   <img alt="Heronite's Collection in Focus view: picking CONTROL and back to ELDEN RING, a look at its Compatibility, Performance and GPU settings, then the Grid view and back to Focus" src="assets/screenshots/demo.webp" width="100%" />
 </p>
 
-Heronite brings your games from Steam, Epic Games, GOG, Amazon Games, Xbox and PC Game Pass, Battle.net, EA app, Ubisoft Connect, and Rockstar Games, plus emulated, native Linux, and Windows games, into one Collection. It launches them natively, through Wine/Proton on Linux, or through an emulator, records every session, and [stays light on your PC](#light-on-your-pc) as a native Rust app (GPUI, GPU rendered).
+Heronite brings your games from Steam, Epic Games, GOG, Amazon Games, itch.io, Xbox and PC Game Pass, Battle.net, EA app, Ubisoft Connect, and Rockstar Games, plus emulated, native Linux, and Windows games, into one Collection. It launches them natively, through Wine/Proton on Linux, or through an emulator, records every session, and [stays light on your PC](#light-on-your-pc) as a native Rust app (GPUI, GPU rendered).
 
 Coming from Heroic, Lutris, Bottles, Faugus, or Playnite? Heronite imports your games from them.
 
@@ -115,6 +115,7 @@ The Windows files are not code-signed yet, so SmartScreen may warn about them: c
 ## Stores and launchers
 
 - **Epic Games, GOG, and Amazon Games:** log in and install, update, repair, or move games from one download queue. On Windows, games from their official launchers come in without downloading again.
+- **itch.io:** log in with an API key; the games your account bought or claimed come in, and you install, update, and uninstall them from the same download queue, through butler, itch.io's own tool. Windows-only games run under Wine/Proton on Linux.
 - **Steam:** your library comes in by itself, no login needed.
 - **Xbox and PC Game Pass (Windows):** Microsoft Store and Game Pass games show up in your Collection, launch from Heronite, and count their play time.
 - **Battle.net, EA app, Ubisoft Connect, and Rockstar Games:** their games join your Collection, through the store's own app on Windows and in its own Wine prefix on Linux. Connect your EA account on the EA app's page to also see the EA games you own that are not installed.
@@ -189,9 +190,11 @@ A controller-first layout for the couch or a TV. Turn it on from the ☰ menu, t
 
 ## Community add-ons
 
-Install desktop themes, console themes, and metadata sources made by the community from inside Heronite, or build your own and share them in [heronite-addons](https://github.com/RafaelGoulartB/heronite-addons).
+Install desktop themes, console themes, metadata sources and extensions made by the community from inside Heronite, or build your own and share them in [heronite-addons](https://github.com/RafaelGoulartB/heronite-addons).
 
-**Docs:** [Themes in Hearthdeck Hero](docs/THEMES.md) · [Desktop themes](docs/extension/themes.md) · [Console themes](docs/extension/console-themes.md) · [Metadata sources](docs/extension/metadata.md) · Extensions *(coming soon)*
+**Docs:** [Themes in Hearthdeck Hero](docs/THEMES.md) · [Desktop themes](docs/extension/themes.md) · [Console themes](docs/extension/console-themes.md) · [Metadata sources](docs/extension/metadata.md) · [Extensions](docs/extension/extensions.md)
+
+If an add-on keeps Hearthdeck Hero from opening, start it with `--safe-mode`: it starts without the desktop theme and the general extensions for that run (metadata sources and console themes still run), and both stay installed. After a start that does not stay up, Hearthdeck Hero also turns extensions off for the next start by itself and says so ([more](docs/extension/extensions.md#if-an-extension-breaks-heronite)).
 
 ## Light on your PC
 
@@ -215,8 +218,8 @@ A single native process drawn on the GPU, with no bundled browser like Electron-
 You need stable Rust. On Linux, also `clang` and `lld`, a Vulkan driver, and GTK/WebKitGTK; on Windows, the Visual Studio Build Tools ("Desktop development with C++") and [CMake](https://cmake.org) on the `PATH` (it builds SDL, which reads the controllers in console mode). Heronite downloads legendary, gogdl, and nile itself; [Ludusavi](https://github.com/mtkennerly/ludusavi) is optional.
 
 ```bash
-# quick build (the login window is its own binary, so build it too)
-cargo build --profile quick -p heronite-epic-login && cargo run --profile quick -p heronite
+# quick build (the login window and the extension host are their own binaries, so build them too)
+cargo build --profile quick -p heronite-epic-login -p heronite-ext-host && cargo run --profile quick -p heronite
 
 # release build, installed for the current user (Linux)
 scripts/install.sh

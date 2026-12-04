@@ -18,6 +18,14 @@ use crate::ui::{glass, icon};
 use heronite_data::clients::Client;
 use heronite_i18n::{tr, trn};
 
+/// The extensions' items of the ☰ menu (see `CollectionView::ext_nav_items`).
+#[derive(Default)]
+struct ExtNavItems {
+    pages: Vec<(pages::ext_page::ExtPage, ())>,
+    sidebar: Vec<(String, heronite_ext::manifest::ActionItem)>,
+    add_menu: Vec<(String, heronite_ext::manifest::ActionItem)>,
+}
+
 /// Lazily created page views.
 #[derive(Default)]
 pub struct Pages {
@@ -26,6 +34,7 @@ pub struct Pages {
     epic: Option<AnyView>,
     gog: Option<AnyView>,
     amazon: Option<AnyView>,
+    itch: Option<AnyView>,
     steam: Option<AnyView>,
     xbox: Option<AnyView>,
     battlenet: Option<AnyView>,
@@ -37,6 +46,8 @@ pub struct Pages {
     /// The Watch space's Statistics: the recap, drawn in the same place.
     watch_stats: Option<AnyView>,
     settings: Option<AnyView>,
+    /// The extensions' pages (`nav_pages`), created when first shown.
+    ext: std::collections::HashMap<pages::ext_page::ExtPage, AnyView>,
     subs: Vec<Subscription>,
     meta: NavMeta,
     /// The store page "Stores" opens: the one shown last (Epic at first).
@@ -173,6 +184,16 @@ fn update_meta(cx: &App) -> Option<String> {
 
 /// One row of the ☰ menu: icon in a small rounded square, title, and on
 /// the right a one-line meta (accent when `live`) or a key hint.
+/// The parts of the Add-ons row and its flyout the pointer can be on.
+const NAV_ADDONS_ROW: u8 = 1;
+const NAV_ADDONS_FLYOUT: u8 = 2;
+/// Neither, for the moment before the flyout closes.
+const NAV_ADDONS_LEAVING: u8 = 4;
+/// The ☰ menu's own hover part for the flyout (beside its button and panel).
+const NAV_ADDONS_MENU_PART: u8 = 4;
+/// How long the flyout waits after the pointer left it and its row.
+const NAV_ADDONS_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+
 fn nav_row(id: SharedString, ic: Icon, title: &str, trailing: Trailing, active: bool) -> Stateful<Div> {
     let trailing = match trailing {
         Trailing::None => None,
@@ -304,6 +325,51 @@ impl CollectionView {
         .detach();
     }
 
+    /// What the enabled extensions add to the ☰ menu: their pages, sidebar
+    /// items and Add-game items, with `when` honoured and what Settings
+    /// switched off left out (in the user's order).
+    fn ext_nav_items(&self) -> ExtNavItems {
+        use crate::ui::hui::{cached_manifests, contribution_slot, eval_ext_when, ext_icon, slots, Contribution, ExtWhenGame};
+        let manifests = cached_manifests();
+        let mut out = ExtNavItems::default();
+        if manifests.is_empty() {
+            return out;
+        }
+        let ext_data = crate::services::extensions::theme_data(self.selected.as_deref());
+        let gctx = self
+            .focus
+            .as_ref()
+            .map(|f| ExtWhenGame { selected: true, installed: f.installed, playing: f.playing, favourite: f.favourite })
+            .unwrap_or_default();
+        let (mut pages_items, mut side_items, mut add_items) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut page_slot, mut side_slot, mut add_slot) = ("", "", "");
+        for m in &manifests {
+            for pg in &m.contributes.nav_pages {
+                let (slot, id) = contribution_slot(Contribution::NavPage, &m.id, &pg.id);
+                page_slot = slot;
+                let ic = pg.icon.as_deref().map_or(Icon::Extension, ext_icon);
+                pages_items.push((id, pages::ext_page::ExtPage::of(&m.id, &pg.id, &pg.label, ic)));
+            }
+            let visible = |a: &heronite_ext::manifest::ActionItem| {
+                a.when.as_deref().is_none_or(|e| eval_ext_when(e, &m.id, ext_data.as_deref(), gctx))
+            };
+            for a in m.contributes.sidebar.iter().filter(|a| visible(a)) {
+                let (slot, id) = contribution_slot(Contribution::Sidebar, &m.id, &a.id);
+                side_slot = slot;
+                side_items.push((id, (m.id.clone(), a.clone())));
+            }
+            for a in m.contributes.library_add_menu.iter().filter(|a| visible(a)) {
+                let (slot, id) = contribution_slot(Contribution::AddMenu, &m.id, &a.id);
+                add_slot = slot;
+                add_items.push((id, (m.id.clone(), a.clone())));
+            }
+        }
+        out.pages = slots::filter_and_order(page_slot, pages_items).into_iter().map(|(_, p)| (p, ())).collect();
+        out.sidebar = slots::filter_and_order(side_slot, side_items).into_iter().map(|(_, v)| v).collect();
+        out.add_menu = slots::filter_and_order(add_slot, add_items).into_iter().map(|(_, v)| v).collect();
+        out
+    }
+
     pub(super) fn nav_dropdown(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = self.open_menu == Some(Menu::Nav);
         self.hover_dropdown(
@@ -338,6 +404,37 @@ impl CollectionView {
                 let theme_updates = themes_svc.snapshot().updates.len();
                 let theme_label = themes_svc.active_resolved().map_or_else(|| "Heronite".to_string(), |t| t.name.clone());
                 let themes_trailing = Trailing::Meta(theme_label, theme_updates > 0);
+                let extensions_trailing = match crate::services::extensions::extensions_started(cx) {
+                    // Off for this run (safe mode, a start that failed).
+                    Some(svc) if svc.read(cx).disabled() => Trailing::Meta(tr!("Off").to_string(), false),
+                    Some(svc) => {
+                        let s = svc.read(cx);
+                        let active = s.installed().iter().filter(|e| e.enabled() && e.error.is_none() && e.stopped().is_none()).count();
+                        let label = if active == 0 { tr!("None").to_string() } else { trn!(active, "{n} active", "{n} active") };
+                        Trailing::Meta(label, !s.updates().is_empty())
+                    }
+                    None => Trailing::Meta(tr!("None").to_string(), false),
+                };
+                let ext_items = this.ext_nav_items();
+                let ext_page_list: Vec<Page> = ext_items.pages.iter().map(|(p, _)| Page::Ext(*p)).collect();
+                let ext_command_rows = |kind: &str, items: Vec<(String, heronite_ext::manifest::ActionItem)>, cx: &mut Context<Self>| {
+                    items
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (ext_id, act))| {
+                            let ic = act.icon.as_deref().map(crate::ui::hui::ext_icon).unwrap_or(Icon::Extension);
+                            let (label, command) = (act.label.clone(), act.command.clone());
+                            nav_row(SharedString::from(format!("nav-ext-{kind}-{i}")), ic, &label, Trailing::None, false)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_menu = None;
+                                    this.invoke_ext_command(ext_id.clone(), command.clone(), serde_json::json!({}), cx);
+                                }))
+                                .into_any_element()
+                        })
+                        .collect::<Vec<AnyElement>>()
+                };
+                let add_rows = ext_command_rows("add", ext_items.add_menu, cx);
+                let sidebar_rows = ext_command_rows("side", ext_items.sidebar, cx);
                 let mut refresh = this.nav_refresh_button(cx);
                 let mut trailing = |page: Page| match page {
                     Page::Collection => match refresh.take() {
@@ -352,6 +449,7 @@ impl CollectionView {
                     Page::Epic
                     | Page::Gog
                     | Page::Amazon
+                    | Page::Itch
                     | Page::Steam
                     | Page::Xbox
                     | Page::BattleNet
@@ -364,16 +462,21 @@ impl CollectionView {
                         Some(text) => Trailing::Meta(text.clone(), true),
                         None => Trailing::Key("Ctrl ,"),
                     },
+                    Page::Ext(_) => Trailing::None,
                 };
                 let mut p = glass::glass_panel(theme::R_POPOVER).w(px(300.)).p(px(6.)).flex().flex_col().gap(px(2.));
                 // Where the games are, then where they come from and what
                 // runs them. The stores are one "Stores" row (their pages
                 // list each other).
                 let stores = this.pages.stores_page();
-                for (i, group) in
-                    [&[Page::Collection, Page::Downloads, Page::Statistics][..], &[stores, Page::Emulators, Page::WineManager][..]]
-                        .into_iter()
-                        .enumerate()
+                for (i, group) in [
+                    &[Page::Collection, Page::Downloads, Page::Statistics][..],
+                    &[stores, Page::Emulators, Page::WineManager][..],
+                    &ext_page_list[..],
+                ]
+                .into_iter()
+                .enumerate()
+                .filter(|(_, g)| !g.is_empty())
                 {
                     if i > 0 {
                         p = p.child(menu_separator());
@@ -446,17 +549,17 @@ impl CollectionView {
                             this.open_scan_folder(window, cx);
                         })),
                     )
+                    .children(add_rows)
                     .child(menu_separator())
                     .child(
                         nav_row("nav-console".into(), Icon::Tv, tr!("Console mode"), Trailing::None, false)
                             .on_click(cx.listener(|this, _, window, cx| this.set_console(true, window, cx))),
                     )
-                    .child(nav_row("nav-themes".into(), Icon::Palette, tr!("Themes"), themes_trailing, false).on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.open_menu = None;
-                            this.open_themes(crate::services::themes::ThemesRequest::Manage, window, cx);
-                        },
-                    )))
+                    // Add-ons (managing what extends the app, in its flyout),
+                    // then what the extensions add to the menu.
+                    .child(menu_separator())
+                    .child(this.nav_addons_row(themes_trailing, extensions_trailing, cx))
+                    .children(sidebar_rows)
                     .child(menu_separator())
                     .child(
                         nav_row(
@@ -478,6 +581,104 @@ impl CollectionView {
             },
             cx,
         )
+    }
+
+    /// "Add-ons", with its flyout: where the extensions, desktop themes,
+    /// console themes and metadata sources are managed. It opens when the
+    /// pointer is on the row and stays while it is on the row or the flyout
+    /// (which keeps the ☰ menu open too).
+    fn nav_addons_row(&self, themes_trailing: Trailing, extensions_trailing: Trailing, cx: &mut Context<Self>) -> Div {
+        let open = self.nav_addons != 0;
+        let active = match &extensions_trailing {
+            Trailing::Meta(text, live) => Trailing::MetaWith(
+                text.clone(),
+                icon(Icon::ChevronRight, px(16.), if *live { theme::accent() } else { theme::text_muted() }).into_any_element(),
+            ),
+            _ => Trailing::MetaWith(String::new(), icon(Icon::ChevronRight, px(16.), theme::text_muted()).into_any_element()),
+        };
+        let row = nav_row("nav-addons".into(), Icon::Extension, tr!("Add-ons"), active, open)
+            .on_hover(cx.listener(|this, h: &bool, _, cx| this.nav_addons_hover(NAV_ADDONS_ROW, *h, cx)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.nav_addons |= NAV_ADDONS_ROW;
+                cx.notify();
+            }));
+        let mut wrap = div().relative().child(row);
+        if !open {
+            return wrap;
+        }
+        let fly = glass::glass_panel(theme::R_POPOVER)
+            .id("nav-addons-flyout")
+            .w(px(280.))
+            .p(px(6.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.nav_addons_hover(NAV_ADDONS_FLYOUT, *h, cx);
+                // The ☰ menu stays open while the pointer is here.
+                this.menu_hover(Menu::Nav, NAV_ADDONS_MENU_PART, *h, cx);
+            }))
+            .child(nav_row("nav-extensions".into(), Icon::Extension, tr!("Extensions"), extensions_trailing, false).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.close_nav_menu(cx);
+                    this.open_extensions_manager(crate::dialogs::extensions_manager::ExtensionsModalTab::Installed, window, cx);
+                },
+            )))
+            .child(nav_row("nav-themes".into(), Icon::Palette, tr!("Themes"), themes_trailing, false).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.close_nav_menu(cx);
+                    this.open_themes(crate::services::themes::ThemesRequest::Manage, window, cx);
+                },
+            )))
+            .child(nav_row("nav-console-themes".into(), Icon::Tv, tr!("Console themes"), Trailing::None, false).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.close_nav_menu(cx);
+                    this.open_settings_section(crate::pages::settings::Section::ConsoleMode, window, cx);
+                },
+            )))
+            .child(nav_row("nav-metadata-sources".into(), Icon::TravelExplore, tr!("Metadata sources"), Trailing::None, false).on_click(
+                cx.listener(|this, _, window, cx| {
+                    this.close_nav_menu(cx);
+                    this.open_sources(crate::dialogs::extensions::SourcesRequest::Gallery { pick: None }, window, cx);
+                }),
+            ));
+        wrap = wrap.child(super::context_menu::place_flyout(div().absolute().top(px(-6.)).occlude().child(fly), false));
+        wrap
+    }
+
+    /// The pointer entered or left part `part` of the Add-ons row and flyout:
+    /// the flyout opens at once and closes a moment after it left both.
+    fn nav_addons_hover(&mut self, part: u8, hovered: bool, cx: &mut Context<Self>) {
+        if hovered {
+            self.nav_addons = (self.nav_addons & !NAV_ADDONS_LEAVING) | part;
+            self.nav_addons_close = None;
+            cx.notify();
+            return;
+        }
+        self.nav_addons &= !part;
+        if self.nav_addons != 0 {
+            return;
+        }
+        // Back on for a moment, so moving from the row to the flyout keeps it.
+        self.nav_addons = NAV_ADDONS_LEAVING;
+        self.nav_addons_close = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NAV_ADDONS_CLOSE_DELAY).await;
+            this.update(cx, |this, cx| {
+                if this.nav_addons == NAV_ADDONS_LEAVING {
+                    this.nav_addons = 0;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Closes the ☰ menu and its flyout (a row of it was picked).
+    fn close_nav_menu(&mut self, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.nav_addons = 0;
+        self.nav_addons_close = None;
+        cx.notify();
     }
 
     /// The Collection row's refresh: shown while the pointer is on the row,
@@ -577,7 +778,7 @@ impl CollectionView {
             Page::Ea => set_client_shown::<pages::clients::EaKind>(&p.ea, false, cx),
             Page::Ubisoft => set_client_shown::<pages::clients::UbisoftKind>(&p.ubisoft, false, cx),
             Page::Rockstar => set_client_shown::<pages::clients::RockstarKind>(&p.rockstar, false, cx),
-            Page::Collection | Page::Epic | Page::Gog | Page::Amazon | Page::Steam | Page::Xbox => {}
+            Page::Collection | Page::Epic | Page::Gog | Page::Amazon | Page::Itch | Page::Steam | Page::Xbox | Page::Ext(_) => {}
         }
     }
 
@@ -611,6 +812,11 @@ impl CollectionView {
             }
             Page::Amazon => {
                 if let Some(v) = p.amazon.clone().and_then(|v| v.downcast::<pages::store::AmazonPage>().ok()) {
+                    v.update(cx, |p, cx| p.shown(cx));
+                }
+            }
+            Page::Itch => {
+                if let Some(v) = p.itch.clone().and_then(|v| v.downcast::<pages::store::ItchPage>().ok()) {
                     v.update(cx, |p, cx| p.shown(cx));
                 }
             }
@@ -652,6 +858,7 @@ impl CollectionView {
             Page::Epic => self.pages.epic.is_none(),
             Page::Gog => self.pages.gog.is_none(),
             Page::Amazon => self.pages.amazon.is_none(),
+            Page::Itch => self.pages.itch.is_none(),
             Page::Steam => self.pages.steam.is_none(),
             Page::Xbox => self.pages.xbox.is_none(),
             Page::BattleNet => self.pages.battlenet.is_none(),
@@ -669,6 +876,13 @@ impl CollectionView {
                 }
             }
             Page::Settings => self.pages.settings.is_none(),
+            // A page that ended (closed itself) opens again on the next visit.
+            Page::Ext(p) => self
+                .pages
+                .ext
+                .get(&p)
+                .and_then(|v| v.clone().downcast::<pages::ext_page::ExtPageView>().ok())
+                .is_none_or(|v| v.read(cx).is_closed()),
         };
         if !slot_empty {
             return;
@@ -704,6 +918,12 @@ impl CollectionView {
                 self.pages.subs.push(cx.subscribe_in(&v, window, Self::on_page_event));
                 self.pages.hooks.insert(Page::Amazon, crate::console::PadHook::new(&v));
                 self.pages.amazon = Some(v.into());
+            }
+            Page::Itch => {
+                let v = cx.new(|cx| pages::store::ItchPage::new(ctx, window, cx));
+                self.pages.subs.push(cx.subscribe_in(&v, window, Self::on_page_event));
+                self.pages.hooks.insert(Page::Itch, crate::console::PadHook::new(&v));
+                self.pages.itch = Some(v.into());
             }
             Page::Steam => {
                 let v = cx.new(|cx| pages::steam::SteamPage::new(ctx, window, cx));
@@ -766,6 +986,11 @@ impl CollectionView {
                 self.pages.hooks.insert(Page::Settings, crate::console::PadHook::new(&v));
                 self.pages.settings = Some(v.into());
             }
+            Page::Ext(p) => {
+                let v = cx.new(|cx| pages::ext_page::ExtPageView::new(p, cx));
+                self.pages.subs.push(cx.subscribe_in(&v, window, Self::on_page_event));
+                self.pages.ext.insert(p, v.into());
+            }
         }
     }
 
@@ -784,6 +1009,7 @@ impl CollectionView {
         list::<pages::epic::EpicPage>(Page::Epic, &p.epic, &ctx, cx, &mut out);
         list::<pages::store::GogPage>(Page::Gog, &p.gog, &ctx, cx, &mut out);
         list::<pages::store::AmazonPage>(Page::Amazon, &p.amazon, &ctx, cx, &mut out);
+        list::<pages::store::ItchPage>(Page::Itch, &p.itch, &ctx, cx, &mut out);
         list::<pages::steam::SteamPage>(Page::Steam, &p.steam, &ctx, cx, &mut out);
         if Page::Xbox.available() {
             list::<pages::xbox::XboxPage>(Page::Xbox, &p.xbox, &ctx, cx, &mut out);
@@ -819,6 +1045,7 @@ impl CollectionView {
             Page::Epic => run::<pages::epic::EpicPage>(&p.epic, id, window, cx),
             Page::Gog => run::<pages::store::GogPage>(&p.gog, id, window, cx),
             Page::Amazon => run::<pages::store::AmazonPage>(&p.amazon, id, window, cx),
+            Page::Itch => run::<pages::store::ItchPage>(&p.itch, id, window, cx),
             Page::Steam => run::<pages::steam::SteamPage>(&p.steam, id, window, cx),
             Page::Xbox => run::<pages::xbox::XboxPage>(&p.xbox, id, window, cx),
             Page::BattleNet => run::<pages::clients::BattleNetPage>(&p.battlenet, id, window, cx),
@@ -828,6 +1055,7 @@ impl CollectionView {
             Page::Emulators => run::<pages::emulators::EmulatorsPage>(&p.emulators, id, window, cx),
             Page::Statistics => run::<pages::stats::StatsPage>(&p.stats, id, window, cx),
             Page::Settings => run::<pages::settings::SettingsPage>(&p.settings, id, window, cx),
+            Page::Ext(_) => {}
         }
         cx.notify();
     }
@@ -846,6 +1074,7 @@ impl CollectionView {
             Page::Epic => modal::<pages::epic::EpicPage>(&p.epic, cx),
             Page::Gog => modal::<pages::store::GogPage>(&p.gog, cx),
             Page::Amazon => modal::<pages::store::AmazonPage>(&p.amazon, cx),
+            Page::Itch => modal::<pages::store::ItchPage>(&p.itch, cx),
             Page::Steam => modal::<pages::steam::SteamPage>(&p.steam, cx),
             Page::Xbox => modal::<pages::xbox::XboxPage>(&p.xbox, cx),
             Page::BattleNet => modal::<pages::clients::BattleNetPage>(&p.battlenet, cx),
@@ -855,6 +1084,7 @@ impl CollectionView {
             Page::Emulators => modal::<pages::emulators::EmulatorsPage>(&p.emulators, cx),
             Page::Statistics => modal::<pages::stats::StatsPage>(&p.stats, cx),
             Page::Settings => modal::<pages::settings::SettingsPage>(&p.settings, cx),
+            Page::Ext(_) => false,
         }
     }
 
@@ -903,6 +1133,7 @@ impl CollectionView {
             Page::Epic => close::<pages::epic::EpicPage>(&p.epic, window, cx),
             Page::Gog => close::<pages::store::GogPage>(&p.gog, window, cx),
             Page::Amazon => close::<pages::store::AmazonPage>(&p.amazon, window, cx),
+            Page::Itch => close::<pages::store::ItchPage>(&p.itch, window, cx),
             Page::Steam => close::<pages::steam::SteamPage>(&p.steam, window, cx),
             Page::Xbox => close::<pages::xbox::XboxPage>(&p.xbox, window, cx),
             Page::BattleNet => close::<pages::clients::BattleNetPage>(&p.battlenet, window, cx),
@@ -912,6 +1143,7 @@ impl CollectionView {
             Page::Emulators => close::<pages::emulators::EmulatorsPage>(&p.emulators, window, cx),
             Page::Statistics => close::<pages::stats::StatsPage>(&p.stats, window, cx),
             Page::Settings => close::<pages::settings::SettingsPage>(&p.settings, window, cx),
+            Page::Ext(_) => false,
         };
         if !closed {
             self.navigate(Page::Collection, window, cx);
@@ -975,6 +1207,23 @@ impl CollectionView {
         view.update(cx, |p, cx| p.hidden_lock_changed(on, cx));
     }
 
+    /// "Removed games" over the page; Settings → Library counts them again
+    /// after each restore and once it closes.
+    pub(super) fn open_restore_removed(&mut self, cx: &mut Context<Self>) {
+        use crate::dialogs::restore_removed::RestoreRemovedDialog;
+        let paths = self.data_paths.clone();
+        let view = cx.new(|cx| RestoreRemovedDialog::new(paths, cx));
+        cx.subscribe(&view, |this, _, ev: &crate::dialogs::DialogEvent, cx| {
+            if matches!(ev, crate::dialogs::DialogEvent::Close | crate::dialogs::DialogEvent::Changed) {
+                let Some(page) = this.pages.settings.clone() else { return };
+                let Ok(page) = page.downcast::<pages::settings::SettingsPage>() else { return };
+                page.update(cx, |p, cx| p.removed_games_changed(cx));
+            }
+        })
+        .detach();
+        self.open_dialog(view, cx);
+    }
+
     /// Gives the Statistics page the current library (it skips the work
     /// when the library did not change).
     pub(super) fn offer_stats_data(&self, cx: &mut Context<Self>) {
@@ -1007,9 +1256,17 @@ impl CollectionView {
             PageEvent::Toast(text, error) => self.show_toast(text.clone(), *error, cx),
             PageEvent::Navigate(page) => self.navigate(*page, window, cx),
             PageEvent::OpenStores => self.navigate(self.pages.stores_page(), window, cx),
+            PageEvent::OpenConsoleExtensions => self.open_console_extensions(cx),
+            PageEvent::OpenExtensions => {
+                self.open_extensions_manager(crate::dialogs::extensions_manager::ExtensionsModalTab::Installed, window, cx)
+            }
+            PageEvent::BrowseExtensions => {
+                self.open_extensions_manager(crate::dialogs::extensions_manager::ExtensionsModalTab::Browse, window, cx)
+            }
             PageEvent::ScanRoms(initial) => self.open_scan_roms(initial.clone(), window, cx),
             PageEvent::ShowHidden(on) => self.set_show_hidden(*on, cx),
             PageEvent::HiddenPin(mode) => self.open_hidden_pin(*mode, cx),
+            PageEvent::RestoreRemoved => self.open_restore_removed(cx),
             PageEvent::ShowGame(key) => self.show_game(key, window, cx),
             PageEvent::Play(key) => {
                 if self.lib.as_ref().and_then(|l| l.get(key)).is_some_and(|g| g.installed) {
@@ -1034,6 +1291,7 @@ impl CollectionView {
             Page::Epic => self.pages.epic.clone(),
             Page::Gog => self.pages.gog.clone(),
             Page::Amazon => self.pages.amazon.clone(),
+            Page::Itch => self.pages.itch.clone(),
             Page::Steam => self.pages.steam.clone(),
             Page::Xbox => self.pages.xbox.clone(),
             Page::BattleNet => self.pages.battlenet.clone(),
@@ -1043,6 +1301,7 @@ impl CollectionView {
             Page::Emulators => self.pages.emulators.clone(),
             Page::Statistics => self.statistics_view(),
             Page::Settings => self.pages.settings.clone(),
+            Page::Ext(p) => self.pages.ext.get(&p).cloned(),
         }?;
         Some(view.into_any_element())
     }
@@ -1073,6 +1332,7 @@ impl CollectionView {
             Page::Epic => self.pages.epic.clone(),
             Page::Gog => self.pages.gog.clone(),
             Page::Amazon => self.pages.amazon.clone(),
+            Page::Itch => self.pages.itch.clone(),
             Page::Steam => self.pages.steam.clone(),
             Page::Xbox => self.pages.xbox.clone(),
             Page::BattleNet => self.pages.battlenet.clone(),
@@ -1082,6 +1342,7 @@ impl CollectionView {
             Page::Emulators => self.pages.emulators.clone(),
             Page::Statistics => self.statistics_view(),
             Page::Settings => self.pages.settings.clone(),
+            Page::Ext(p) => self.pages.ext.get(&p).cloned(),
         }?;
         let header = div()
             .flex()

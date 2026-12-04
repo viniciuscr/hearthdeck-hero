@@ -18,6 +18,7 @@ use crate::console::{hint, Btn, Hint, Pad, PadTarget};
 use crate::icons::Icon;
 use crate::pages::store_folder::StoreFolder;
 use crate::pages::{stores, PageEvent};
+use crate::services::downloads::Store;
 
 impl<K: StoreKind> HasLayer for StorePage<K> {
     fn layer_mut(&mut self) -> &mut Layer {
@@ -28,8 +29,9 @@ impl<K: StoreKind> HasLayer for StorePage<K> {
 impl<K: StoreKind> StorePage<K> {
     fn console_rows(&self, cx: &App) -> Vec<Row> {
         let store = self.store();
-        let state = self.svc.read(cx).store(store).clone();
-        let updates = state.updates.len();
+        let s = self.svc.read(cx);
+        let state = s.store(store).clone();
+        let updates = s.store_updates_count(store);
         let mut rows = vec![Row::header(tr!("Account"))];
         if state.account.logged_in {
             rows.push(Row::info("account", state.account.name.clone(), tr!("Signed in")).icon(Icon::AccountCircle));
@@ -48,11 +50,14 @@ impl<K: StoreKind> StorePage<K> {
             if updates > 0 {
                 rows.push(Row::action("update-all", tr!("Update all ({updates})", updates)).icon(Icon::Update));
             }
-            rows.push(
-                Row::action("import", tr!("Import an installed game"))
-                    .desc(tr!("Add a game already on this PC without downloading it again"))
-                    .icon(Icon::FolderOpen),
-            );
+            // butler cannot import a copy already on disk.
+            if store != Store::Itch {
+                rows.push(
+                    Row::action("import", tr!("Import an installed game"))
+                        .desc(tr!("Add a game already on this PC without downloading it again"))
+                        .icon(Icon::FolderOpen),
+                );
+            }
             if self.amazon_app {
                 let busy = self.svc.read(cx).amazon_app_importing();
                 rows.push(
@@ -72,6 +77,15 @@ impl<K: StoreKind> StorePage<K> {
                 );
             }
             rows.push(Row::action("logout", tr!("Log out\u{2026}")).icon(Icon::Logout).danger());
+        } else if store == Store::Itch {
+            // An API key made on itch.io's site, typed or pasted.
+            rows.push(Row::action("browser", tr!("Open itch.io's API keys page")).icon(Icon::OpenInNew));
+            rows.push(
+                Row::action("code", tr!("Enter the API key"))
+                    .desc(tr!("Generate a key on itch.io's API keys page, then enter it here"))
+                    .icon(Icon::Edit)
+                    .enabled(!state.logging_in),
+            );
         } else {
             let busy = self.window_open || self.fetching_url || state.logging_in;
             rows.push(
@@ -99,6 +113,14 @@ impl<K: StoreKind> StorePage<K> {
         }
         if let Some((text, _)) = &self.notice {
             rows.push(Row::info("notice", text.clone(), ""));
+        }
+        if store == Store::Gog {
+            rows.push(Row::header(tr!("Playtime")));
+            rows.push(
+                Row::toggle("playtime-sync", tr!("Sync playtime with GOG"), self.gog_playtime_sync).desc(tr!(
+                    "Send your play sessions to your GOG account when a GOG game closes (updating your profile playtime and activity feed, queuing offline sessions for later) and import GOG playtime for games not played here yet."
+                )),
+            );
         }
         rows.extend(self.folder.read(cx).console_rows());
         rows
@@ -128,11 +150,13 @@ impl<K: StoreKind> StorePage<K> {
             "import" => self.open_import(window, cx),
             "amazon-app" => self.import_app_games(cx),
             "galaxy" => self.import_galaxy_games(cx),
+            "playtime-sync" => self.toggle_gog_playtime_sync(cx),
             "logout" => self.confirm_logout_sheet(cx),
             "login-window" => self.start_window_login(cx),
             "browser" => self.with_login_url(Then::Browser, cx),
             "code" => {
-                let osk = cx.new(|_| Osk::new(tr!("Code or page address"), ""));
+                let title = if self.store() == Store::Itch { tr!("API key") } else { tr!("Code or page address") };
+                let osk = cx.new(|_| Osk::new(title, ""));
                 let sub = cx.subscribe(&osk, |this, _, ev: &OskEvent, cx| {
                     if let OskEvent::Done(text) = ev {
                         this.submit_code(text.trim().to_string(), cx);

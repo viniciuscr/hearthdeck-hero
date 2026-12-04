@@ -214,6 +214,10 @@ pub(super) fn graceful_quit(cx: &mut App) {
         (s.runtime.clone(), s.tray.take())
     };
     log::info!("quitting");
+    // A quit (a restart for an update too) is no failed start, however soon
+    // it comes: the start guard's file goes before anything that may hang
+    // (unless an extension's boot intro has covered the window all along).
+    crate::system::start_guard::quit("quitting");
     // The window stays open while the app quits: a move or resize still
     // waiting for its timer is written now.
     save_placement(cx);
@@ -232,6 +236,8 @@ pub(super) fn graceful_quit(cx: &mut App) {
     // MangoHud's HUD shows again where the in-game overlay hid it (below).
     let mangohud = crate::overlay::take_mangohud_record(cx);
     let hotkeys = [crate::overlay::take_hotkey(cx), crate::services::replay::take_hotkey(cx), crate::quick_launch::take_hotkey(cx)];
+    // Running extensions hear `shutdown`, then their processes end (below).
+    let extensions = crate::services::extensions::shutdown_handle(cx);
     let downloads = crate::services::try_downloads(cx);
     if let Some(d) = &downloads {
         // Only asks (legendary gets SIGTERM); waited for below.
@@ -253,6 +259,9 @@ pub(super) fn graceful_quit(cx: &mut App) {
             cx.background_spawn(async move { heronite_overlay::mangohud::restore_recorded(&record) }).await;
         }
         let saved = cx.background_spawn(async move { runtime.checkpoint_all() }).await;
+        if let Some(manager) = extensions {
+            cx.background_spawn(async move { crate::services::extensions::shutdown_blocking(&manager) }).await;
+        }
         if saved > 0 {
             log::info!("saved the playtime of {saved} running game(s)");
         }

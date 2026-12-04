@@ -138,6 +138,11 @@ impl CollectionView {
                     Some(Menu::View)
                 }
                 "nav" => Some(Menu::Nav),
+                // The ☰ menu with its Add-ons flyout open.
+                "nav-addons" => {
+                    self.nav_addons = 1;
+                    Some(Menu::Nav)
+                }
                 "downloads" => Some(Menu::Downloads),
                 "update" => Some(Menu::Update),
                 "steam" => Some(Menu::Steam),
@@ -303,6 +308,7 @@ impl CollectionView {
             }
             w if w.starts_with("mod") && self.mods_debug_dialog(w, window, cx) => {}
             "statuses" => self.open_manage_statuses(window, cx),
+            "restore-removed" => self.open_restore_removed(cx),
             // hidden-pin:<unlock|set|change|remove>
             w if w.starts_with("hidden-pin:") => {
                 if let Some(mode) = crate::dialogs::hidden_pin::PinMode::parse(&w["hidden-pin:".len()..]) {
@@ -395,6 +401,9 @@ impl CollectionView {
             // installer of a package (`theme-file:<path>`) or of a
             // repository's theme (`theme-repo:<address>`).
             "themes-installed" => self.open_themes(crate::services::themes::ThemesRequest::Manage, window, cx),
+            // extensions | extensions-browse: the Extensions dialog on that tab.
+            "extensions" => self.open_extensions_manager(crate::dialogs::extensions_manager::ExtensionsModalTab::Installed, window, cx),
+            "extensions-browse" => self.open_extensions_manager(crate::dialogs::extensions_manager::ExtensionsModalTab::Browse, window, cx),
             w if w == "themes" || w.starts_with("themes:") => {
                 let pick = w.strip_prefix("themes:").map(str::to_owned);
                 self.open_themes(crate::services::themes::ThemesRequest::Gallery { pick }, window, cx);

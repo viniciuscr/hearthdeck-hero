@@ -15,10 +15,13 @@ use heronite_data::hltb::WikiCache;
 use heronite_data::organize::{GameExtras, Organize};
 use heronite_data::smart_groups::SmartGroups;
 use heronite_data::{CollectionGame, Library};
+use heronite_ext::ExtSnapshot;
 
 use super::super::CollectionView;
 use super::layouts::DrawnOrder;
+use crate::console::ext_surface::{ext_shelf_game_keys, ext_shelf_surface};
 use crate::console::theme_rows;
+use crate::ui::hui::cached_snapshot;
 
 /// One row of covers.
 #[derive(Clone)]
@@ -29,12 +32,16 @@ pub(crate) struct Shelf {
     pub total: usize,
     /// What it shows (`ShelfSpec::kind`, `statuses` already split into `status:<id>`).
     pub kind: SharedString,
+    /// An extension shelf's surface `(extension id, surface)`: its last tile
+    /// opens it.
+    pub surface: Option<(String, String)>,
 }
 
 impl Shelf {
-    /// The theme's limit left games out of it.
+    /// A last tile follows its games: the theme's limit left some out, or
+    /// the extension has a surface for more.
     pub fn cut(&self) -> bool {
-        self.total > self.keys.len()
+        self.total > self.keys.len() || self.surface.is_some()
     }
 }
 
@@ -108,6 +115,8 @@ struct Inputs {
     /// The smart categories' rules (their games follow from them).
     smart: SmartGroups,
     epoch: u64,
+    /// What the extensions published (the lists of their shelves).
+    ext: Arc<ExtSnapshot>,
     day: i64,
     /// "Group copies of a game" (one cover per game, as on the desktop).
     group_copies: bool,
@@ -124,8 +133,11 @@ pub(super) struct SourceCache {
     /// The order each shelf of the library was drawn in, by space, source and
     /// kind. Kept across the rebuilds a reload causes: a page landing appends
     /// to a row and never re-sorts what the person is scrolling
-    /// ([`DrawnOrder`]).
+    /// ([`DrawnOrder`]). (Fork-Seam: F-024)
     shelf_orders: HashMap<String, DrawnOrder>,
+    /// Lists worked out from a source's games (the Filters panel's stores,
+    /// systems and genres), by a key naming the list and the source.
+    values: HashMap<String, Arc<Vec<String>>>,
 }
 
 impl SourceCache {
@@ -133,12 +145,13 @@ impl SourceCache {
     /// (the libraries and caches are compared by identity, held so that an
     /// address cannot be reused while it is remembered).
     fn check(&mut self, view: &CollectionView, lib: &Arc<Library>) {
-        let (epoch, day) = (crate::console::look::epoch(), today());
+        let (epoch, day, ext) = (crate::console::look::epoch(), today(), cached_snapshot());
         let same = self.built_from.as_ref().is_some_and(|b| {
             Arc::ptr_eq(&b.lib, lib)
                 && Arc::ptr_eq(&b.extras, &view.game_extras)
                 && Arc::ptr_eq(&b.wiki, &view.wiki)
                 && b.epoch == epoch
+                && Arc::ptr_eq(&b.ext, &ext)
                 && b.day == day
                 && b.categories == view.categories
                 && b.smart == view.smart_groups
@@ -148,6 +161,7 @@ impl SourceCache {
             self.view = None;
             self.games.clear();
             self.shelves.clear();
+            self.values.clear();
             self.built_from = Some(Inputs {
                 lib: lib.clone(),
                 extras: view.game_extras.clone(),
@@ -155,6 +169,7 @@ impl SourceCache {
                 categories: view.categories.clone(),
                 smart: view.smart_groups.clone(),
                 epoch,
+                ext,
                 day,
                 group_copies: view.ui.group_copies,
             });
@@ -199,6 +214,8 @@ impl CollectionView {
             "smart" => self.in_smart(value, g),
             "store" => g.source_label == value,
             "platform" => self.organize().platform(g) == value,
+            // The games an extension published for `ext:<id>.<name>`.
+            "ext" => ext_shelf_game_keys(source).contains(&g.key),
             _ => true,
         }
     }
@@ -284,6 +301,23 @@ impl CollectionView {
         keys.into_iter().filter(|k| kept.contains(k.as_ref())).collect()
     }
 
+    /// `build`'s list, kept under `key` while the games of the sources stay
+    /// the same ([`SourceCache`]).
+    pub(super) fn cached_values(&self, key: String, build: impl FnOnce() -> Vec<String>) -> Arc<Vec<String>> {
+        let Some(lib) = self.lib.as_ref() else { return Arc::default() };
+        {
+            let mut cache = self.console.sources.borrow_mut();
+            cache.check(self, lib);
+            if let Some(values) = cache.values.get(&key) {
+                return values.clone();
+            }
+        }
+        // Not borrowed while it builds: `build` reads the sources' games.
+        let values = Arc::new(build());
+        self.console.sources.borrow_mut().values.insert(key, values.clone());
+        values
+    }
+
     /// The theme's shelves over `source`, empty ones left out.
     pub(super) fn console_shelves(&self, source: &str) -> Vec<Shelf> {
         self.cached_shelves(source).to_vec()
@@ -319,7 +353,7 @@ impl CollectionView {
         let specs: Vec<ShelfSpec> = theme
             .shelves
             .iter()
-            .filter(|s| s.on)
+            .filter(|s| s.on && !self.ext_shelf_hidden(&s.kind))
             .flat_map(|s| {
                 if s.kind == "statuses" {
                     lib.statuses.iter().map(|st| ShelfSpec::new(&format!("status:{}", st.id), true)).collect()
@@ -340,6 +374,7 @@ impl CollectionView {
                     keys,
                     total,
                     kind: spec.kind.clone().into(),
+                    surface: ext_shelf_surface(&spec.kind),
                 })
             })
             .collect();
@@ -443,6 +478,13 @@ impl CollectionView {
         self.console.sources.borrow_mut().shelves.clear();
     }
 
+    /// `kind` is an extension's shelf the user switched off (Settings → Extensions).
+    fn ext_shelf_hidden(&self, kind: &str) -> bool {
+        let Some((ext_id, shelf_id)) = heronite_data::console_theme::parse_ext_ref(kind) else { return false };
+        let (slot, key) = crate::ui::hui::contribution_slot(crate::ui::hui::Contribution::ConsoleShelf, ext_id, shelf_id);
+        self.ui.ext_slots.get(slot).is_some_and(|p| p.hidden.contains(&key))
+    }
+
     fn shelf_games<'a>(&self, lib: &Library, games: &[&'a CollectionGame], kind: &str) -> Vec<&'a CollectionGame> {
         let (k, value) = kind.split_once(':').unwrap_or((kind, ""));
         // A game with copies once, whichever of its copies the shelf picks.
@@ -495,6 +537,12 @@ impl CollectionView {
             "genre" => by_last_played(pick(&|g| g.metadata.as_ref().is_some_and(|m| m.genres.iter().any(|x| x == value)))),
             "category" => by_last_played(pick(&|g| self.categories.contains(value, &g.runner, &g.app_name))),
             "smart" => by_last_played(pick(&|g| self.in_smart(value, g))),
+            // In the order the extension published them.
+            "ext" => {
+                let published = ext_shelf_game_keys(kind);
+                let by_key: HashMap<&str, &'a CollectionGame> = games.iter().map(|g| (g.key.as_str(), *g)).collect();
+                self.collapse_copies(lib, published.iter().filter_map(|k| by_key.get(k.as_str()).copied()).collect())
+            }
             _ => Vec::new(),
         }
     }
@@ -541,7 +589,7 @@ fn continue_groups<'a, G>(items: impl Iterator<Item = (&'a str, &'a str, &'a str
 /// A rail from the titles it holds.
 fn shelf(kind: String, title: String, games: Vec<&CollectionGame>) -> Shelf {
     let keys: Vec<SharedString> = games.iter().map(|game| SharedString::from(game.key.clone())).collect();
-    Shelf { title: SharedString::from(title), total: keys.len(), kind: SharedString::from(kind), keys }
+    Shelf { title: SharedString::from(title), total: keys.len(), kind: SharedString::from(kind), surface: None, keys }
 }
 
 /// One collection rail's titles: the titles carrying its mark, which is what the
@@ -556,6 +604,7 @@ fn collection_shelf<'a>(
         title: SharedString::from(crate::fork::watch::rails::title(descriptor)),
         total: keys.len(),
         kind: SharedString::from(mark),
+        surface: None,
         keys,
     })
 }

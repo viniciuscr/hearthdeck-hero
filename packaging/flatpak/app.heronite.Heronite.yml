@@ -27,6 +27,8 @@ finish-args:
   - --talk-name=org.freedesktop.ScreenSaver
   # GNOME displays for per-game display settings (heronite-display).
   - --talk-name=org.gnome.Mutter.DisplayConfig
+  # KDE Plasma active-monitor screenshots without leaving copies in Pictures (heronite-media).
+  - --talk-name=org.kde.KWin.ScreenShot2
   # The media players' MPRIS, for the overlay's media row (heronite-overlay).
   - --talk-name=org.mpris.MediaPlayer2.*
   - --system-talk-name=org.freedesktop.UDisks2
@@ -134,9 +136,11 @@ modules:
         LIBCLANG_PATH: /usr/lib/sdk/llvm22/lib
         CARGO_NET_OFFLINE: 'true'
     build-commands:
-      - cargo --offline build --release --locked -p heronite -p heronite-epic-login
+      - cargo --offline build --release --locked -p heronite -p heronite-epic-login -p heronite-ext-host
       - install -Dm755 target/release/heronite-rs -t /app/bin
       - install -Dm755 target/release/heronite-epic-login -t /app/bin
+      # The extension host: started in a subsandbox (flatpak-spawn --sandbox).
+      - install -Dm755 target/release/heronite-ext-host -t /app/bin
       - install -Dm644 packaging/linux/app.heronite.Heronite.desktop -t /app/share/applications
       - install -Dm644 packaging/linux/app.heronite.Heronite.png -t /app/share/icons/hicolor/256x256/apps
       - install -Dm644 packaging/linux/app.heronite.Heronite.metainfo.xml -t /app/share/metainfo

@@ -31,10 +31,14 @@ impl CollectionView {
                     this.dialog = None;
                     this.dialog_sub = None;
                 }
-                DialogEvent::Changed => this.reload(cx),
+                DialogEvent::Changed => {
+                    this.facts.forget();
+                    this.reload(cx);
+                }
                 DialogEvent::ChangedAndClose => {
                     this.dialog = None;
                     this.dialog_sub = None;
+                    this.facts.forget();
                     this.reload(cx);
                 }
             }
@@ -469,6 +473,7 @@ impl CollectionView {
         if self.selected.as_ref() != Some(&key) {
             self.focus_scroll.set_offset(point(px(0.), px(0.)));
         }
+        crate::services::extensions::selection_changed(&key);
         self.selected = Some(key.clone());
         // Off, the drawer stays as it is: closed until a double click opens it.
         if self.ui.grid_open_on_select {

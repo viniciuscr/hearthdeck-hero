@@ -155,7 +155,7 @@ pub(super) fn open_client(cx: &mut App, client: Client, started_for_it: bool) {
         hub(cx).0.borrow_mut().clients_followed += 1;
     }
     cx.spawn(async move |cx| {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+        let home = crate::env::home().unwrap_or_else(|| "/".into());
         let opened = cx
             .background_spawn(async move {
                 let mut child = heronite_clients::run::open(&paths, client, &home)?;
@@ -187,6 +187,6 @@ mod tests {
         let r = LaunchRequest { runner: Some("gog".into()), app_name: "123".into(), ..Default::default() };
         assert_eq!(candidate_keys(&r), vec!["gog_123"]);
         let r = LaunchRequest { runner: None, app_name: "Quail".into(), ..Default::default() };
-        assert_eq!(candidate_keys(&r), vec!["legendary_Quail", "gog_Quail", "nile_Quail", "sideload_Quail", "zoom_Quail"]);
+        assert_eq!(candidate_keys(&r), vec!["legendary_Quail", "gog_Quail", "nile_Quail", "itch_Quail", "sideload_Quail", "zoom_Quail"]);
     }
 }

@@ -7,8 +7,9 @@
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use heronite_data::ui_state::FocusCoverSize;
+use heronite_data::ui_state::{DrawerMode, FocusCoverSize, GridPolicy, GRID_COVER_W};
 
+use super::grid_policy;
 use super::vm::ListItem;
 use super::CollectionView;
 use crate::theme;
@@ -67,14 +68,29 @@ pub(super) fn drawer_min_width(viewport_w: f32) -> f32 {
 }
 
 impl CollectionView {
-    /// Settings → Appearance → Density "Compact" halves the gaps.
+    /// Settings → Appearance → Density "Compact" halves the gaps; the grid's
+    /// spacing ([`GridPolicy::gap`]) scales them again.
     pub(super) fn list_metrics(&self) -> ListMetrics {
         let k = if theme::appearance().density == heronite_data::appearance::Density::Compact { 0.5 } else { 1. };
         if self.ui.grid_view {
+            let k = k * grid_policy::gap_factor(self.grid_policy().gap);
             ListMetrics { pad_l: GRID_PAD, pad_r: GRID_PAD, gap_x: GRID_GAP_X * k, gap_y: GRID_GAP_Y * k }
         } else {
             ListMetrics { pad_l: 13.6, pad_r: 16., gap_x: theme::CARD_GAP_X * k, gap_y: theme::CARD_GAP_Y * k }
         }
+    }
+
+    /// The grid's columns, spacing and drawer mode in effect (see
+    /// `grid_policy.rs`). Reads no file: the theme is the one drawn and the
+    /// extension's proposal is the one last announced.
+    pub(super) fn grid_policy(&self) -> GridPolicy {
+        let theme = theme::pack::active();
+        grid_policy::effective(&self.ui, theme.as_ref().map(|t| &t.grid), &self.ext_grid)
+    }
+
+    /// The drawer floats over the grid instead of taking its room.
+    pub(super) fn drawer_overlays(&self) -> bool {
+        self.grid_policy().drawer == DrawerMode::Overlay
     }
 
     pub(super) fn drawer_open(&self) -> bool {
@@ -96,12 +112,20 @@ impl CollectionView {
             self.card_w = card;
             return (w, cols);
         }
-        let w = if self.drawer_open() {
+        let policy = self.grid_policy();
+        // An overlaid drawer floats over the cards: the grid keeps its columns.
+        let w = if self.drawer_open() && policy.drawer == DrawerMode::Reflow {
             viewport_w - self.panel_width(super::resize::Panel::Drawer, viewport_w) - 2. * DRAWER_INSET
         } else {
             viewport_w
         };
-        let (cols, card) = grid_columns(w, self.ui.grid_cover_w * self.card_widen(), self.list_metrics().gap_x);
+        let gap = self.list_metrics().gap_x;
+        let widen = self.card_widen();
+        let fixed = policy.columns.and_then(|n| {
+            let avail = (w - 2. * GRID_PAD).max(0.);
+            grid_policy::fixed_card_width(avail, n, gap, GRID_COVER_W.0 * widen, GRID_COVER_W.1 * widen).map(|card| (usize::from(n), card))
+        });
+        let (cols, card) = fixed.unwrap_or_else(|| grid_columns(w, self.ui.grid_cover_w * widen, gap));
         self.card_w = card;
         (w, cols)
     }
@@ -282,6 +306,104 @@ impl CollectionView {
         };
         Some(card(ri, col))
     }
+
+    /// Builds the inline HUI widgets (`ext:<id>.<widget>`) of `target` for
+    /// the game `game_key`: each is its `Widget` surface, opened once and
+    /// started again as the focus moves (`ui::hui::widgets`), drawn
+    /// interactively; until its first frame, the published data (none: not
+    /// yet shown). A widget with nothing for the game is left out. The page
+    /// frames each as one of its sections ([`focus::ext_section`]).
+    /// Respects `UiState.ext_slots` (hidden and order).
+    pub(super) fn build_ext_widgets(
+        &self,
+        target: heronite_ext::manifest::WidgetTarget,
+        game_key: &str,
+        cx: &mut Context<Self>,
+    ) -> std::collections::HashMap<String, ExtWidgetPart> {
+        use crate::ui::hui::{contribution_slot, Contribution};
+        let mut slot_key = "";
+        let mut items = Vec::new();
+        for m in crate::ui::hui::cached_manifests() {
+            for w in &m.contributes.widgets {
+                if w.targets.contains(&target) {
+                    let (slot, item_id) = contribution_slot(Contribution::Widget(target), &m.id, &w.id);
+                    slot_key = slot;
+                    items.push((item_id, (m.clone(), w.clone())));
+                }
+            }
+        }
+        let ordered = crate::ui::hui::slots::filter_and_order(slot_key, items);
+        crate::ui::hui::pictures::sync_library(self.lib.as_ref(), &self.cover_chains, cx);
+        if ordered.is_empty() {
+            return std::collections::HashMap::new();
+        }
+        let ext_data = crate::services::extensions::theme_data(Some(game_key));
+        let mut out = std::collections::HashMap::with_capacity(ordered.len());
+        let places = crate::theme::ext_sections();
+        for (full_id, (manifest, spec)) in ordered {
+            // Switched off in Settings → Appearance → Game sections: not run.
+            if matches!(target, heronite_ext::manifest::WidgetTarget::Focus | heronite_ext::manifest::WidgetTarget::Drawer)
+                && places.hidden(&full_id)
+            {
+                continue;
+            }
+            // The widget's own surface, live.
+            use crate::ui::hui::widgets::{widget_view, WidgetShown};
+            let live = match spec.surface.as_deref() {
+                Some(surf) => widget_view(&manifest.id, &spec.id, surf, target, Some(game_key), cx),
+                None => WidgetShown::Pending,
+            };
+            let (body, actions) = match live {
+                WidgetShown::Live { body, actions } => (body, actions),
+                // Nothing for this game: no room taken.
+                WidgetShown::Empty => continue,
+                WidgetShown::Pending => match ext_data_rows(&manifest.id, ext_data.as_deref()) {
+                    Some(rows) => (rows, Vec::new()),
+                    None => continue,
+                },
+            };
+            let title = spec.label.clone().unwrap_or_else(|| manifest.name.clone()).into();
+            out.insert(full_id, ExtWidgetPart { title, body, actions });
+        }
+        out
+    }
+}
+
+/// An extension's widget for a game page: its title and its content, which
+/// the page frames as one of its own sections ([`focus::ext_section`]).
+pub(super) struct ExtWidgetPart {
+    pub title: SharedString,
+    pub body: AnyElement,
+    /// Its title's icon buttons (a refresh), at the title's right.
+    pub actions: Vec<AnyElement>,
+}
+
+/// Up to four values `ext_id` published (for the game, then global), as a
+/// widget's content until its surface draws; `None` when there are none.
+pub(super) fn ext_data_rows(ext_id: &str, data: Option<&heronite_themes::ExtThemeData>) -> Option<AnyElement> {
+    let mut pairs: Vec<heronite_ext::hui::KvPair> = Vec::new();
+    let prefix = format!("{ext_id}.");
+    for (k, v) in data.iter().flat_map(|d| d.game.iter().chain(d.global.iter())) {
+        let Some(short) = k.strip_prefix(&prefix) else { continue };
+        if pairs.iter().any(|p| p.label == short) {
+            continue;
+        }
+        let text = match v {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Bool(b) => b.to_string(),
+            serde_json::Value::Number(n) => n.to_string(),
+            _ => continue,
+        };
+        pairs.push(heronite_ext::hui::KvPair { label: short.to_owned(), value: text, tone: heronite_ext::hui::Tone::Neutral });
+        if pairs.len() >= 4 {
+            break;
+        }
+    }
+    if pairs.is_empty() {
+        return None;
+    }
+    let nodes = [heronite_ext::hui::HuiNode::Kv { id: format!("ext:{ext_id}:data"), items: pairs }];
+    Some(crate::ui::hui::render_widget_nodes(&nodes))
 }
 
 #[cfg(test)]

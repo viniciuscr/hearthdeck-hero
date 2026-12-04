@@ -44,8 +44,11 @@ heronite-import = { path = "../crates/import" }
 heronite-installer = { path = "../crates/installer" }
 heronite-wine = { path = "../crates/wine" }
 heronite-epic = { path = "../crates/epic" }
+# General extensions (extension.toml): installed packages, their processes and brokers.
+heronite-ext = { path = "../crates/ext" }
 heronite-gog = { path = "../crates/gog" }
 heronite-amazon = { path = "../crates/amazon" }
+heronite-itch = { path = "../crates/itch" }
 heronite-update = { path = "../crates/update" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "ico"] }
 smallvec = "1"
@@ -85,6 +88,8 @@ ashpd = { version = "0.13", default-features = false, features = ["async-io", "s
 [target.'cfg(windows)'.dependencies]
 gpui-pre-windows = "=0.3.8"
 raw-window-handle = "0.6"
+# Console mode's UI sounds (winmm's PlaySound).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Media_Audio"] }
 
 [dev-dependencies]
 tempfile = "3"

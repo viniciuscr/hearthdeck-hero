@@ -36,6 +36,7 @@ pub fn init(
     let settings = SysSettings::load(&data_paths);
     // The tray needs the saved theme even when startup opens no window.
     crate::theme::set_appearance(heronite_data::appearance::Appearance::load(&heronite_data::AppPaths::for_data(&data_paths)));
+    crate::theme::set_ext_sections(heronite_data::appearance::ExtSections::load(&heronite_data::AppPaths::for_data(&data_paths)));
     // Every window opens at the interface scale.
     crate::system::ui_scale::init();
     // Points the entry at this executable (a new AppImage may live elsewhere),
@@ -53,6 +54,11 @@ pub fn init(
     let summoning = runtime.clone();
     // Post-game work (backup, capture session) runs here, with or without a window.
     crate::services::session::init(cx, data_paths.clone(), runtime.clone());
+    // The general extensions hear the games start and stop and run their
+    // background schedules with or without a window; `--ext-dev` folders are
+    // registered with them.
+    crate::services::extensions::set_dev_folders(cli.ext_dev.clone());
+    crate::services::extensions::init(cx, false);
     crate::overlay::init(cx, data_paths.clone(), runtime.clone());
     crate::services::replay::init(cx, data_paths.clone(), runtime.clone());
     // The app's Wine Manager, and the automatic update of the -latest builds.
@@ -78,6 +84,9 @@ pub fn init(
     // Nothing would keep the app reachable: show the window after all.
     let one_shot = cli.launch.is_some() || cli.open_client.is_some();
     let unreachable = !want_window && !tray_alive && !one_shot && !debug_hidden && !quick_launch;
+    // Without a tray the quick launcher's start ends with it (or with the
+    // game it started).
+    let exit_when_idle = (one_shot || (quick_launch && !tray_alive)) && !want_window && !start_in_tray;
 
     cx.set_global(Hub(Rc::new(RefCell::new(State {
         data_paths: data_paths.clone(),
@@ -88,9 +97,7 @@ pub fn init(
         steps: HashMap::new(),
         tray,
         fake_tray,
-        // Without a tray the quick launcher's start ends with it (or with the
-        // game it started).
-        exit_when_idle: (one_shot || (quick_launch && !tray_alive)) && !want_window && !start_in_tray,
+        exit_when_idle,
         clients_followed: 0,
         hiding: false,
         hidden_for_game: false,
@@ -144,6 +151,14 @@ pub fn init(
     }
 
     cx.on_window_closed(on_window_closed).detach();
+    // Windows ends the process right after these callbacks at log-off or
+    // shutdown, without the graceful quit: the start guard's file goes here
+    // too (the same rule as any quit).
+    cx.on_app_quit(|_| {
+        crate::system::start_guard::quit("the app quit");
+        async {}
+    })
+    .detach();
 
     // The Epic service (download queue, startup update check, auto-updates),
     // the capture compression, the app's own updates and the scheduled
@@ -159,6 +174,8 @@ pub fn init(
         crate::services::update::init(cx, heronite_data::AppPaths::for_data(&data_paths));
         crate::services::upkeep::init(cx, data_paths.clone());
         crate::services::sync::init(cx, data_paths.clone());
+        // The extension lists (their revocations) are read from the network now and then.
+        crate::services::extensions::init(cx, true);
     }
     // Its keyboard shortcut works while the app runs: in the tray, and in a
     // one-shot launch too, which takes the other invocations' requests (the
@@ -182,6 +199,11 @@ pub fn init(
     // `--console` opens the window the way console mode wants it (fullscreen)
     // instead of switching it while it is still being mapped.
     let opened = (want_window || unreachable) && show_window_for(cx, cli.console && !hide).is_some();
+    // The start guard's file goes once this start has stayed up: from the
+    // window's first frame, or from now when no window opened. A start that
+    // ends with its launch never reads the library, so its extensions get no
+    // `startup` to wait for.
+    crate::system::start_guard::watch(cx, opened, !exit_when_idle);
     if !hide {
         apply_window_flags(cx, cli.console, false, opened);
     }
@@ -195,6 +217,9 @@ pub fn init(
     }
     if let Some(link) = cli.mod_link {
         crate::services::mods::open_link(cx, link);
+    }
+    if let Some(uri) = cli.ext_uri {
+        super::events::open_ext_uri(cx, uri);
     }
     if let Some(client) = cli.open_client {
         open_client(cx, client, true);

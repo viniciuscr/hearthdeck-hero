@@ -28,6 +28,10 @@ contents:
   - src: ${BIN}/hearthdeck-hero-epic-login
     dst: /usr/bin/hearthdeck-hero-epic-login
     file_info: { mode: 0755 }
+  # Runs the general extensions, found next to the main binary.
+  - src: ${BIN}/heronite-ext-host
+    dst: /usr/bin/heronite-ext-host
+    file_info: { mode: 0755 }
   - src: packaging/linux/app.hearthdeck.Hero.desktop
     dst: /usr/share/applications/app.hearthdeck.Hero.desktop
   - src: packaging/linux/app.hearthdeck.Hero.png
@@ -58,7 +62,9 @@ contents:
 
 # Linked: libudev, libxcb, libxkbcommon(-x11). Loaded at run time: Vulkan,
 # Wayland, fontconfig. The Epic login window links WebKitGTK 4.1; without it
-# the app offers the browser login, so it is only recommended.
+# the app offers the browser login, so it is only recommended. bubblewrap runs
+# games and the extension host (heronite-ext-host) in the sandbox; without it
+# the sandbox says so.
 overrides:
   deb:
     depends:

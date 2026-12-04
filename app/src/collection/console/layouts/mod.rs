@@ -25,7 +25,7 @@ use heronite_data::console_theme::{GridPanel, HintStyle, Hints, KeptFilters, Lay
 use heronite_data::CollectionGame;
 use heronite_i18n::tr;
 
-pub(super) use grid::{category_options, status_options, Filters, SHOW, WATCH_SORT};
+pub(super) use grid::{category_options, status_options, Filters, SHOW, SORT, WATCH_SORT};
 pub(super) use spotlight::{Host as SpotHost, Nav as SpotNav};
 
 use super::super::CollectionView;
@@ -570,10 +570,15 @@ impl CollectionView {
         true
     }
 
-    /// A on a shelf's "View all" tile: the Library (or the results grid of
+    /// A on a shelf's "View all" tile (its surface, for an extension's shelf with
+    /// one): the Library (or the results grid of
     /// a theme without one) with the filters that show the same games, the
     /// most recently played first.
-    fn console_open_shelf(&mut self, shelf: &Shelf, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn console_open_shelf(&mut self, shelf: &Shelf, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((ext_id, surface)) = &shelf.surface {
+            self.open_ext_surface_by_name(ext_id, surface, serde_json::json!({}), cx);
+            return;
+        }
         let status = shelf.kind.strip_prefix("status:").and_then(|id| self.lib.as_ref()?.statuses.iter().position(|s| s.id == id));
         let kind = shelf.kind.to_string();
         let (i, _) = self.filters_target();
@@ -601,7 +606,13 @@ mod tests {
     use super::{columns, step, DrawnOrder, FocusAnchor, Shelf, ShelfLines};
 
     fn shelf(shown: usize, total: usize) -> Shelf {
-        Shelf { title: "s".into(), keys: (0..shown).map(|i| i.to_string().into()).collect(), total, kind: "installed".into() }
+        Shelf {
+            title: "s".into(),
+            keys: (0..shown).map(|i| i.to_string().into()).collect(),
+            total,
+            kind: "installed".into(),
+            surface: None,
+        }
     }
 
     #[test]
@@ -698,6 +709,7 @@ mod tests {
             keys: ids.iter().map(|id| SharedString::from(*id)).collect(),
             total: ids.len(),
             kind: "installed".into(),
+            surface: None,
         };
         let mut lines = ShelfLines::default();
         let drawn = [shelf(&["a", "b", "c"])];

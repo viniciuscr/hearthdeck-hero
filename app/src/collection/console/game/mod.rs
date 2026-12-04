@@ -57,6 +57,11 @@ impl Default for GameNav {
     }
 }
 
+/// A row an extension added to the game's page.
+fn is_ext_row(id: &str) -> bool {
+    id.starts_with("ext:") || id.starts_with("wgt:")
+}
+
 fn detail_text(v: &DetailValue) -> String {
     match v {
         DetailValue::Text(t) => t.to_string(),
@@ -151,11 +156,13 @@ impl CollectionView {
             rows.push(Row::choice("launch-option", tr!("Start with"), names, index).icon(Icon::PlayArrow));
         }
         if g.installed {
-            rows.push(
-                Row::action("settings", tr!("Game settings"))
-                    .icon(Icon::Tune)
-                    .desc(tr!("Wine / Proton, launch options, Gamescope\u{2026}")),
-            );
+            rows.push(Row::action("settings", tr!("Game settings")).icon(Icon::Tune).desc(
+                if heronite_platform::supported(heronite_platform::Feature::Wine) {
+                    tr!("Wine / Proton, launch options, Gamescope\u{2026}")
+                } else {
+                    tr!("Launch options, art\u{2026}")
+                },
+            ));
         }
         rows.extend(self.achievements_row(g, cx));
         if !playing {
@@ -242,6 +249,14 @@ impl CollectionView {
         }
         rows.push(Row::header(tr!("Manage")));
         rows.extend(manage);
+        // What the installed extensions add: their game menu and widgets.
+        let ext_rows = self.console_ext_game_rows(g, playing);
+        let widgets = self.console_widget_rows();
+        if !ext_rows.is_empty() || !widgets.is_empty() {
+            rows.push(Row::header(tr!("Extensions")));
+            rows.extend(ext_rows.into_iter().map(|e| e.row));
+            rows.extend(widgets);
+        }
         rows
     }
 
@@ -593,6 +608,7 @@ impl CollectionView {
                     }
                 });
             }
+            Outcome::Activate(id) | Outcome::Changed(id, _) if is_ext_row(&id) => self.run_ext_game_row(&g, &id, cx),
             Outcome::Activate(id) if id.starts_with("ua:") => self.run_user_action(key, &id["ua:".len()..], cx),
             Outcome::Activate(id) => match id.as_ref() {
                 "primary" => {

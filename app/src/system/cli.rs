@@ -17,6 +17,10 @@
 //!   it in the desktop's settings stands in for that shortcut where Heronite
 //!   cannot register one (a desktop without a global shortcuts portal).
 //!
+//! * `heronite://ext/<id>/<path>?<query>` goes to the general extension
+//!   `<id>` (an OAuth callback, a link of its own) when it handles addresses;
+//!   it never counts as the user's gesture: any program can open it.
+//!
 //! * `heronite://quick-launch` (or `--quick-launch`) opens the quick launcher,
 //!   or closes it when it is open: a key bound to it in the desktop's
 //!   settings stands in for its shortcut. With no instance running, one
@@ -32,17 +36,21 @@
 //! `--no-gui` means "do not show the window". `--console` and `--fullscreen`
 //! show it in console mode and/or fullscreen.
 //!
-//! `--safe-mode` starts without the desktop theme; `--theme-dev <dir>` draws
+//! `--safe-mode` starts without the desktop theme and without extensions
+//! (both stay installed and chosen for the next start); `--theme-dev <dir>` draws
 //! the theme folder `dir` and again each time it changes. The `theme
 //! new|check|pack ...` subcommands make, check or pack a theme and exit
-//! ([`run_theme_command`]).
+//! ([`run_theme_command`]). `--ext-dev <dir>` (repeatable) runs the
+//! unpacked extension in `dir`; the `ext new|check|pack|list ...`
+//! subcommands make, check and pack an extension, or build a list of them on
+//! this computer ([`run_ext_command`]).
 
 use std::path::{Path, PathBuf};
 
 use heronite_data::clients::Client;
 
 /// Runners Heroic's protocol accepts; we also know `zoom`.
-pub const RUNNERS: [&str; 5] = ["legendary", "gog", "nile", "sideload", "zoom"];
+pub const RUNNERS: [&str; 6] = ["legendary", "gog", "nile", "itch", "sideload", "zoom"];
 
 /// The URL scheme we handle.
 pub const SCHEME: &str = "heronite";
@@ -63,6 +71,22 @@ pub struct LaunchRequest {
     pub gui_false: bool,
 }
 
+/// `heronite://ext/<id>/<path>?<query>`: an address for a general extension.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtUri {
+    /// A valid extension id (`heronite_package::id::valid_id`).
+    pub ext_id: String,
+    /// The rest of the path, without its leading `/` (`callback`, `auth/done`; may be empty).
+    pub path: String,
+    /// The query, decoded; a name given twice keeps its last value.
+    pub query: std::collections::BTreeMap<String, String>,
+}
+
+/// The longest path and query an extension address may have.
+const MAX_EXT_URI: usize = 4096;
+/// The most query parameters an extension address may have.
+const MAX_EXT_PARAMS: usize = 64;
+
 /// What a `heronite://` URL asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UrlAction {
@@ -73,6 +97,8 @@ pub enum UrlAction {
     Screenshot,
     /// Open (or close) the quick launcher.
     QuickLaunch,
+    /// An address for a general extension.
+    Ext(ExtUri),
     Ping,
 }
 
@@ -92,6 +118,8 @@ pub struct Cli {
     /// `--quick-launch` or `heronite://quick-launch`: open (or close) the
     /// quick launcher.
     pub quick_launch: bool,
+    /// `heronite://ext/...`: for a general extension.
+    pub ext_uri: Option<ExtUri>,
     /// `--no-gui`.
     pub no_gui: bool,
     /// `--console`: switch to console mode.
@@ -106,11 +134,16 @@ pub struct Cli {
     /// `--autostart`: started with the session (the autostart entry); only
     /// then does "Start minimized" apply.
     pub autostart: bool,
-    /// `--safe-mode`: no desktop theme for this run (the saved one stays).
+    /// `--safe-mode`: no desktop theme and no general extensions for this
+    /// run (the saved theme, and the installed extensions with whether each
+    /// is on, stay for the next start).
     pub safe_mode: bool,
     /// `--theme-dev <dir>`: draw the theme folder `dir`, again each time it
     /// changes.
     pub theme_dev: Option<PathBuf>,
+    /// `--ext-dev <dir>` (repeatable): run the unpacked general extension in
+    /// `dir`, read again when it asks to be reloaded.
+    pub ext_dev: Vec<PathBuf>,
     pub help: bool,
     /// Problems worth telling the user (unusable `--launch`).
     pub errors: Vec<String>,
@@ -140,7 +173,7 @@ Usage:
   --autostart                         started with the system (\"Start minimized\" applies)
   --handoff                           start the instance detached and exit at once (Sunshine)
   --display-probe                     print the monitors, their modes and HDR as JSON, and exit
-  --safe-mode                         start without the desktop theme (it stays saved)
+  --safe-mode                         start without the desktop theme and extensions (they stay installed)
   --theme-dev <dir>                   draw the theme folder <dir>, again each time a file in it changes
   heronite-rs theme new <dir> [--id <id>] [--name <name>] [--author <author>]
                                       write a starter desktop theme into <dir>
@@ -148,6 +181,14 @@ Usage:
                                       check a theme folder or package (--strict: warnings fail too)
   heronite-rs theme pack <dir> [<out.heronite-theme>]
                                       check a theme folder and pack it to share
+  --ext-dev <dir>                     run the unpacked extension in <dir> (repeat for more)
+  heronite-rs ext new <dir> [--id <id>] [--name <name>]
+                                      write a starter extension into <dir>
+  heronite-rs ext check <dir>         read an extension folder as an install does, and list what it asks for
+  heronite-rs ext pack <dir> [<out-dir>]
+                                      pack it to <out-dir>/<id>-<version>.heronite-ext (the same bytes each time)
+  heronite-rs ext list <out-dir> <ext-dir>... [--name <list name>]
+                                      build a list of extensions on this computer to add in Settings
   -h, --help                          this text
 ";
 
@@ -171,6 +212,7 @@ pub fn without_handoff<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> V
 }
 
 const THEME_DEV_USAGE: &str = "--theme-dev needs a theme folder: --theme-dev <dir>";
+const EXT_DEV_USAGE: &str = "--ext-dev needs an extension folder: --ext-dev <dir>";
 
 /// The subcommand of [`run_theme_command`].
 pub const THEME_COMMAND: &str = "theme";
@@ -403,6 +445,115 @@ pub fn run_theme_command(args: &[String]) -> i32 {
     }
 }
 
+/// The subcommand of [`run_ext_command`].
+pub const EXT_COMMAND: &str = "ext";
+
+/// Whether the command line is `ext ...` ([`run_ext_command`]).
+pub fn wants_ext_command(args: &[String]) -> bool {
+    args.first().is_some_and(|a| a == EXT_COMMAND)
+}
+
+const EXT_USAGE: &str = "\
+usage: heronite-rs ext new <dir> [--id <id>] [--name <name>]
+       heronite-rs ext check <dir>
+       heronite-rs ext pack <dir> [<out-dir>]
+       heronite-rs ext list <out-dir> <ext-dir>... [--name <list name>]
+";
+
+/// `heronite-rs ext <new|check|pack|list> ...` (`args` without `ext`): an
+/// extension author's tools ([`heronite_ext::devtools`]). Prints what it did
+/// or why it could not, and gives the exit code.
+pub fn run_ext_command(args: &[String]) -> i32 {
+    use heronite_ext::devtools;
+    let fail = |e: &dyn std::fmt::Display| {
+        eprintln!("heronite-rs ext: {e}");
+        1
+    };
+    let sub = args.first().map(String::as_str);
+    let rest = args.get(1..).unwrap_or_default();
+    match sub {
+        Some("new") => {
+            let [dir] = positional(rest, &["--id", "--name"])[..] else {
+                eprint!("{EXT_USAGE}");
+                return 2;
+            };
+            let dir = Path::new(dir);
+            let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let id = flag_value(rest, "--id").unwrap_or_else(|| id_from(&folder));
+            let name = flag_value(rest, "--name").unwrap_or_else(|| name_from(&id));
+            match devtools::new_extension(dir, &id, &name) {
+                Ok(_) => {
+                    println!("wrote the extension \"{name}\" ({id}) into {}", dir.display());
+                    println!("check it: heronite-rs ext check {}", dir.display());
+                    println!("run it:   heronite-rs --ext-dev {}", dir.display());
+                    0
+                }
+                Err(e) => fail(&e),
+            }
+        }
+        Some("check") => {
+            let [dir] = positional(rest, &[])[..] else {
+                eprint!("{EXT_USAGE}");
+                return 2;
+            };
+            let report = devtools::check(Path::new(dir));
+            print!("{}", report.render());
+            i32::from(!report.ok())
+        }
+        Some("pack") => {
+            let (dir, out) = match positional(rest, &[])[..] {
+                [dir] => (dir, PathBuf::from(".")),
+                [dir, out] => (dir, PathBuf::from(out)),
+                _ => {
+                    eprint!("{EXT_USAGE}");
+                    return 2;
+                }
+            };
+            let report = devtools::check(Path::new(dir));
+            if !report.ok() {
+                print!("{}", report.render());
+                return 1;
+            }
+            match devtools::pack(Path::new(dir), &out) {
+                Ok(file) => {
+                    let sha = std::fs::read(&file).map(|b| heronite_package::id::sha256_hex(&b)).unwrap_or_default();
+                    println!("packed {} (sha256 {sha})", file.display());
+                    0
+                }
+                Err(e) => fail(&e),
+            }
+        }
+        Some("list") => {
+            let pos = positional(rest, &["--name"]);
+            let [out, dirs @ ..] = &pos[..] else {
+                eprint!("{EXT_USAGE}");
+                return 2;
+            };
+            if dirs.is_empty() {
+                eprint!("{EXT_USAGE}");
+                return 2;
+            }
+            let name = flag_value(rest, "--name").unwrap_or_else(|| "My extensions".to_owned());
+            let dirs: Vec<PathBuf> = dirs.iter().map(PathBuf::from).collect();
+            match devtools::write_local_list(Path::new(out), &dirs, &name) {
+                Ok(index) => {
+                    println!("wrote the list \"{name}\" with {} extension(s): {}", dirs.len(), index.display());
+                    println!("add it: menu > Extensions > Lists... > Add an extension list, then paste");
+                    println!("        {}", index.display());
+                    println!("or start Heronite with it as its own list:");
+                    println!("        HERONITE_GENERAL_EXTENSIONS_INDEX={} heronite-rs", index.display());
+                    0
+                }
+                Err(e) => fail(&e),
+            }
+        }
+        _ => {
+            eprint!("{EXT_USAGE}");
+            2
+        }
+    }
+}
+
 const OPEN_CLIENT_USAGE: &str = "--open-client needs a store client: battlenet, ea, ubisoft or rockstar";
 
 fn is_runner(s: &str) -> bool {
@@ -428,6 +579,19 @@ fn percent_decode(s: &str) -> String {
 
 fn gui_false(v: &str) -> bool {
     matches!(v, "false" | "0" | "no")
+}
+
+/// A full path on this computer: `/…`, or on Windows one on a drive
+/// (`C:\…`); never a network share (`\\server\share`), which a link from a
+/// web page could name.
+fn local_full_path(p: &str) -> bool {
+    use std::path::{Component, Path, Prefix};
+    let path = Path::new(p);
+    match path.components().next() {
+        Some(Component::Prefix(d)) => path.is_absolute() && matches!(d.kind(), Prefix::Disk(_)),
+        // `//server/share` names a share on Windows too.
+        _ => p.starts_with('/') && !(cfg!(windows) && p[1..].starts_with(['/', '\\'])),
+    }
 }
 
 /// Parses `heronite://...` (or `heronite-rs://...`); `None` for other
@@ -458,6 +622,7 @@ pub fn parse_url(url: &str) -> Option<UrlAction> {
 
     match host.to_ascii_lowercase().as_str() {
         "ping" => Some(UrlAction::Ping),
+        "ext" => parse_ext_uri(path, query).map(UrlAction::Ext),
         "screenshot" => Some(UrlAction::Screenshot),
         "quick-launch" => Some(UrlAction::QuickLaunch),
         host @ ("launch" | "stop") => {
@@ -472,7 +637,7 @@ pub fn parse_url(url: &str) -> Option<UrlAction> {
                 app_name = param("appName");
                 runner = param("runner");
                 req.args = params.iter().filter(|(k, _)| k == "arg").map(|(_, v)| v.clone()).collect();
-                req.alt_exe = param("altExe").filter(|p| p.starts_with('/'));
+                req.alt_exe = param("altExe").filter(|p| local_full_path(p));
             }
             req.app_name = app_name.filter(|a| !a.is_empty())?;
             req.runner = runner.filter(|r| is_runner(r));
@@ -480,6 +645,38 @@ pub fn parse_url(url: &str) -> Option<UrlAction> {
         }
         _ => None,
     }
+}
+
+/// The extension address `/<id>/<path>` with `query`: `None` when the id is
+/// not one, the path leaves its folder or holds a control character, or it
+/// is too long.
+fn parse_ext_uri(path: &str, query: &str) -> Option<ExtUri> {
+    if path.len() + query.len() > MAX_EXT_URI {
+        return None;
+    }
+    let rest = path.strip_prefix('/')?;
+    let (id, sub) = rest.split_once('/').unwrap_or((rest, ""));
+    let id = percent_decode(id);
+    if !heronite_package::id::valid_id(&id) {
+        return None;
+    }
+    let segs: Vec<String> = sub.split('/').filter(|s| !s.is_empty()).map(heronite_data::paths::percent_decode).collect();
+    if segs.iter().any(|s| s == "." || s == ".." || s.contains('/') || s.chars().any(char::is_control)) {
+        return None;
+    }
+    let mut params = std::collections::BTreeMap::new();
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let (k, v) = (percent_decode(k), percent_decode(v));
+        if k.is_empty() || k.chars().chain(v.chars()).any(char::is_control) {
+            return None;
+        }
+        params.insert(k, v);
+        if params.len() > MAX_EXT_PARAMS {
+            return None;
+        }
+    }
+    Some(ExtUri { ext_id: id, path: segs.join("/"), query: params })
 }
 
 /// `nxm://…` (Nexus Mods) or `ror2mm://…` (Thunderstore).
@@ -513,6 +710,17 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Cli {
             _ if a.starts_with("--theme-dev=") => match &a["--theme-dev=".len()..] {
                 "" => cli.errors.push(THEME_DEV_USAGE.into()),
                 dir => cli.theme_dev = Some(PathBuf::from(dir)),
+            },
+            "--ext-dev" => match args.get(i + 1).filter(|s| !s.starts_with("--")) {
+                Some(dir) => {
+                    cli.ext_dev.push(PathBuf::from(dir));
+                    i += 1;
+                }
+                None => cli.errors.push(EXT_DEV_USAGE.into()),
+            },
+            _ if a.starts_with("--ext-dev=") => match &a["--ext-dev=".len()..] {
+                "" => cli.errors.push(EXT_DEV_USAGE.into()),
+                dir => cli.ext_dev.push(PathBuf::from(dir)),
             },
             "-h" | "--help" => cli.help = true,
             "--launch" => {
@@ -566,6 +774,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Cli {
                     Some(UrlAction::Stop(req)) => cli.stop = Some(req),
                     Some(UrlAction::Screenshot) => cli.screenshot = true,
                     Some(UrlAction::QuickLaunch) => cli.quick_launch = true,
+                    Some(UrlAction::Ext(uri)) => cli.ext_uri = Some(uri),
                     _ => {}
                 }
             }
@@ -609,6 +818,37 @@ mod tests {
     }
 
     #[test]
+    fn extension_addresses() {
+        let Some(UrlAction::Ext(uri)) = parse_url("heronite://ext/backloggd/callback?code=123") else { panic!() };
+        assert_eq!(uri.ext_id, "backloggd");
+        assert_eq!(uri.path, "callback");
+        assert_eq!(uri.query.get("code").map(String::as_str), Some("123"));
+        assert_eq!(p(&["heronite://ext/backloggd/callback?code=123"]).ext_uri, Some(uri));
+
+        let Some(UrlAction::Ext(deep)) = parse_url("heronite://ext/romm-sync/auth/done/?state=a%20b&x") else { panic!() };
+        assert_eq!((deep.path.as_str(), deep.query["state"].as_str(), deep.query["x"].as_str()), ("auth/done", "a b", ""));
+        let Some(UrlAction::Ext(bare)) = parse_url("heronite://ext/aniki") else { panic!() };
+        assert!(bare.path.is_empty() && bare.query.is_empty());
+
+        for bad in [
+            "heronite://ext/",
+            "heronite://ext",
+            "heronite://ext/Bad_Id/callback",
+            "heronite://ext/../etc/passwd",
+            "heronite://ext/backloggd/../../x",
+            "heronite://ext/backloggd/%2e%2e/x",
+            "heronite://ext/backloggd/a%2Fb",
+            "heronite://ext/backloggd/cb?=1",
+            "heronite://ext/backloggd/cb?code=%0a",
+        ] {
+            assert_eq!(parse_url(bad), None, "{bad}");
+        }
+        let long = format!("heronite://ext/backloggd/cb?code={}", "x".repeat(MAX_EXT_URI));
+        assert_eq!(parse_url(&long), None);
+        assert_eq!(p(&["heronite://ext/../x"]).ext_uri, None);
+    }
+
+    #[test]
     fn safe_mode_and_a_theme_folder() {
         let c = p(&["--safe-mode", "--theme-dev", "/work/my-theme"]);
         assert!(c.safe_mode);
@@ -618,6 +858,53 @@ mod tests {
         assert_eq!(p(&["--theme-dev"]).errors.len(), 1);
         assert_eq!(p(&["--theme-dev", "--console"]).errors.len(), 1);
         assert!(!p(&[]).safe_mode);
+    }
+
+    #[test]
+    fn safe_mode_goes_with_any_start() {
+        let c = p(&["--console", "--safe-mode", "--launch", "legendary_Fortnite"]);
+        assert!(c.safe_mode && c.console && c.errors.is_empty());
+        assert_eq!(c.launch, Some(req(Some("legendary"), "Fortnite")));
+        assert!(p(&["--safe-mode", "--no-gui"]).safe_mode);
+        // It is a flag, not a URL's: a heronite:// address never turns it on.
+        assert!(!p(&["heronite://launch/Fortnite?safe-mode=1"]).safe_mode);
+        assert!(help().contains("--safe-mode") && help().contains("without the desktop theme and extensions"));
+    }
+
+    #[test]
+    fn extension_folders_for_development() {
+        let c = p(&["--ext-dev", "/work/a", "--safe-mode", "--ext-dev=b/c"]);
+        assert_eq!(c.ext_dev, [PathBuf::from("/work/a"), PathBuf::from("b/c")]);
+        assert!(c.safe_mode && c.errors.is_empty());
+        assert!(p(&[]).ext_dev.is_empty());
+        assert_eq!(p(&["--ext-dev"]).errors.len(), 1);
+        assert_eq!(p(&["--ext-dev", "--console"]).errors.len(), 1);
+        assert_eq!(p(&["--ext-dev="]).errors.len(), 1);
+        assert!(help().contains("--ext-dev <dir>") && help().contains("ext list <out-dir>"));
+    }
+
+    #[test]
+    fn the_ext_subcommand_makes_checks_packs_and_lists() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(wants_ext_command(&args(&["ext", "check", "x"])));
+        assert!(!wants_ext_command(&args(&["theme", "check", "x"])));
+        let dir = tempfile::tempdir().unwrap();
+        let ext = dir.path().join("Demo Ext");
+        let path = |p: &Path| p.display().to_string();
+        assert_eq!(run_ext_command(&args(&["new", &path(&ext)])), 0);
+        assert!(ext.join("extension.toml").is_file());
+        assert_eq!(run_ext_command(&args(&["new", &path(&ext)])), 1, "not over what is there");
+        assert_eq!(run_ext_command(&args(&["check", &path(&ext)])), 0);
+        let dist = dir.path().join("dist");
+        assert_eq!(run_ext_command(&args(&["pack", &path(&ext), &path(&dist)])), 0);
+        assert!(dist.join("demo-ext-0.1.0.heronite-ext").is_file());
+        let list = dir.path().join("list");
+        assert_eq!(run_ext_command(&args(&["list", &path(&list), &path(&ext), "--name", "Mine"])), 0);
+        assert!(list.join("index.json").is_file());
+        assert_eq!(run_ext_command(&args(&["list", &path(&list)])), 2, "a list needs a folder");
+        assert_eq!(run_ext_command(&args(&["check"])), 2);
+        assert_eq!(run_ext_command(&args(&["nope"])), 2);
+        assert_eq!(run_ext_command(&args(&["check", &path(&dir.path().join("missing"))])), 1);
     }
 
     #[test]
@@ -770,6 +1057,12 @@ mod tests {
         assert!(!l("heronite://launch?appName=a&gui=true").gui_false);
         // relative altExe is refused
         assert!(l("heronite://launch?appName=a&altExe=x.exe").alt_exe.is_none());
+        // a Windows drive's path is kept there, a network share never
+        let drive = l("heronite://launch?appName=a&altExe=C%3A%5CGames%5Cx.exe").alt_exe;
+        assert_eq!(drive.as_deref(), cfg!(windows).then_some(r"C:\Games\x.exe"));
+        assert!(l("heronite://launch?appName=a&altExe=%5C%5Cserver%5Cshare%5Cx.exe").alt_exe.is_none());
+        let slashes = l("heronite://launch?appName=a&altExe=%2F%2Fserver%2Fshare%2Fx.exe").alt_exe;
+        assert_eq!(slashes.is_some(), !cfg!(windows), "a share on Windows, a path on Linux");
         // fragment is ignored
         assert_eq!(l("heronite://launch?appName=a#frag").app_name, "a");
     }

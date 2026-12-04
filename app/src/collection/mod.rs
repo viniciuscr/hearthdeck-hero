@@ -5,6 +5,7 @@ mod actions;
 mod add_game;
 mod age_rows;
 mod backdrop;
+mod boot;
 mod card;
 pub(crate) mod category_badges;
 mod category_kinds;
@@ -20,6 +21,7 @@ mod dock;
 mod downloads_pill;
 mod emulation;
 mod epic;
+mod ext_glue;
 mod extras;
 mod family_art;
 mod ffmpeg_pill;
@@ -30,6 +32,7 @@ pub(crate) mod game_actions;
 mod game_facts;
 mod grid;
 mod grid_drawer;
+mod grid_policy;
 mod header;
 mod hltb_ui;
 mod home;
@@ -149,6 +152,8 @@ enum ToastAction {
     UndoMetadata,
     /// Puts back the copies as they were before a link (Merge).
     UndoCopies(std::sync::Arc<heronite_data::copies::CopiesFile>),
+    /// Opens the Extensions window (they are off for this run).
+    OpenExtensions,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -212,6 +217,14 @@ pub struct CollectionView {
     /// The focused game changed and is not saved yet; `ui_save` writes it a
     /// moment later (holding an arrow key selects many games a second).
     ui_focus_dirty: bool,
+    /// The grid policy an extension with `ui.layout` proposed last
+    /// (`ext_glue.rs`); the user's and the theme's choices come first.
+    ext_grid: crate::services::extensions::GridProposal,
+    /// The window is black for an extension's boot moment (`boot.rs`).
+    boot_cover: Option<boot::BootCover>,
+    /// An extension's `overlay` surface over everything (`boot.rs`).
+    ext_overlay: Option<Entity<crate::ui::hui::HuiSurfaceView>>,
+    ext_overlay_sub: Option<Subscription>,
     ui_save: Option<Task<()>>,
     /// Custom categories (`games.customCategories`), loaded with the library.
     categories: heronite_data::categories::Categories,
@@ -237,6 +250,10 @@ pub struct CollectionView {
     search: String,
     search_input: Entity<InputState>,
     open_menu: Option<Menu>,
+    /// The ☰ menu's "Add-ons" flyout: what the pointer is on (its row, its
+    /// flyout) and the close waiting for it to leave both (`nav.rs`).
+    nav_addons: u8,
+    nav_addons_close: Option<Task<()>>,
     /// Pending hover-intent open of a header menu.
     menu_open: Option<Task<()>>,
     menu_close: Option<Task<()>>,
@@ -582,6 +599,10 @@ impl CollectionView {
             hltb_tried: Default::default(),
             ui,
             ui_focus_dirty: false,
+            ext_grid: Default::default(),
+            boot_cover: None,
+            ext_overlay: None,
+            ext_overlay_sub: None,
             ui_save: None,
             categories: Default::default(),
             smart_groups: Default::default(),
@@ -595,6 +616,8 @@ impl CollectionView {
             search: String::new(),
             search_input,
             open_menu: None,
+            nav_addons: 0,
+            nav_addons_close: None,
             toolbar: toolbar::State::default(),
             menu_open: None,
             menu_close: None,
@@ -691,6 +714,9 @@ impl CollectionView {
         this.watch_library_sync(cx);
         this.init_metadata(window, cx);
         this.init_themes(window, cx);
+        this.init_extensions(window, cx);
+        // Before the first frame: a boot moment covers the window from it.
+        this.start_boot_moment(cx);
         this.init_mods(window, cx);
         this.spawn_disk_watch(cx);
         this.spawn_debug_browse(cx);
@@ -705,6 +731,8 @@ impl CollectionView {
         let action = self.toast_action.clone().filter(|a| match a {
             ToastAction::Undo => self.sel.can_undo(),
             ToastAction::UndoMetadata => metadata_undo,
+            // A desktop window: console mode has its own Extensions screen.
+            ToastAction::OpenExtensions => !crate::console::active(),
             _ => true,
         });
         self.toast.clone().map(|(text, error)| {
@@ -758,6 +786,7 @@ impl CollectionView {
                                     heronite_i18n::tr!("How to fix")
                                 }
                                 ToastAction::LaunchProblem(_) => heronite_i18n::tr!("Details"),
+                                ToastAction::OpenExtensions => heronite_i18n::tr!("Extensions"),
                             })
                             .when(matches!(action, ToastAction::Undo | ToastAction::UndoCopies(_)), |d| {
                                 d.child(crate::ui::controls::kbd("Ctrl Z"))
@@ -804,6 +833,14 @@ impl CollectionView {
                                         this.toast = None;
                                         crate::dialogs::metadata_update::hub::hub(cx).update(cx, |h, cx| h.undo(cx));
                                     }
+                                    ToastAction::OpenExtensions => {
+                                        this.toast = None;
+                                        this.open_extensions_manager(
+                                            crate::dialogs::extensions_manager::ExtensionsModalTab::Installed,
+                                            window,
+                                            cx,
+                                        );
+                                    }
                                 }
                                 cx.notify();
                             }))
@@ -825,6 +862,11 @@ impl CollectionView {
     }
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // An extension's overlay (an intro) takes every key.
+        if self.dismiss_ext_overlay(cx) {
+            cx.stop_propagation();
+            return;
+        }
         if ev.keystroke.key != "escape" {
             if let Some(dialog) = self.dialog.clone() {
                 if crate::dialogs::handle_key(&dialog, ev, window, cx) {
@@ -871,10 +913,14 @@ impl CollectionView {
 
 impl Render for CollectionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.boot_cover_active() {
+            return self.render_boot_cover(cx);
+        }
         self.schedule_ui_save(cx);
         self.ensure_hltb_for_focus(cx);
         self.watch_import_tick(cx);
-        self.render_desktop(window, cx)
+        let main = self.render_desktop(window, cx);
+        self.with_ext_overlay(main)
     }
 }
 
@@ -896,6 +942,7 @@ impl CollectionView {
         if !self.first_frame_logged {
             self.first_frame_logged = true;
             log::info!("first render after {:?}", self.started.elapsed());
+            crate::system::start_guard::first_frame(cx);
         }
         self.desktop_script(window, cx);
         self.images.drop_evicted(window);
@@ -1067,6 +1114,18 @@ impl CollectionView {
         self.open_dialog(view, cx);
     }
 
+    /// Extensions manager modal (installed extensions, browse gallery, confirm install, lists, settings).
+    pub(super) fn open_extensions_manager(
+        &mut self,
+        tab: crate::dialogs::extensions_manager::ExtensionsModalTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::dialogs::extensions_manager::ExtensionsManagerDialog;
+        let view = cx.new(|cx| ExtensionsManagerDialog::open(tab, window, cx));
+        self.open_dialog(view, cx);
+    }
+
     /// The active theme's shell for a window `vw` wide, when it has one and
     /// there is a library to show (the welcome and a load error keep the
     /// app's own frame). In the grid view the grid takes the place of the
@@ -1077,6 +1136,10 @@ impl CollectionView {
             return None;
         }
         let (drawn, tree) = theme_layout::layout_of(LayoutTarget::Shell)?;
+        let drawn = match &self.focus {
+            Some(f) => drawn.for_game(&f.key),
+            None => drawn,
+        };
         let mut root = {
             let mut ctx = drawn.eval_ctx();
             ctx.window_width = vw;

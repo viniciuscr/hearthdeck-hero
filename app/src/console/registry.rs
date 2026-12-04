@@ -20,6 +20,7 @@ pub fn hook_for(view: &AnyView) -> Option<PadHook> {
         crate::dialogs::epic_install::EpicInstallDialog,
         crate::dialogs::store_install::StoreInstallDialog,
         crate::dialogs::remove_game::RemoveGameDialog,
+        crate::dialogs::restore_removed::RestoreRemovedDialog,
         crate::dialogs::quit_confirm::QuitConfirmDialog,
         crate::dialogs::hidden_pin::HiddenPinDialog,
         crate::dialogs::ludusavi_backup::LudusaviBackupDialog,
@@ -40,6 +41,9 @@ pub fn hook_for(view: &AnyView) -> Option<PadHook> {
         crate::dialogs::play_choice::PlayChoiceDialog,
         crate::dialogs::launch_state::LaunchStateDialog,
         crate::dialogs::launch_problem::LaunchProblemDialog,
+        crate::console::ext_surface::ExtSurfaceView,
+        crate::console::ext_settings::ExtensionsConsole,
+        crate::dialogs::extensions_manager::PermissionPromptDialog,
     );
     None
 }

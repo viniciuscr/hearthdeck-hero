@@ -39,6 +39,8 @@ pub(super) enum Menu {
     Display,
     /// Space-dependent Collection shortcuts (`toolbar`).
     Quick(super::toolbar::QuickMenu),
+    /// Overflow menu for `shell.header.actions` beyond the 2 visible buttons.
+    ExtOverflow,
 }
 
 const CLOSE_DELAY: Duration = Duration::from_millis(180);
@@ -97,6 +99,8 @@ impl CollectionView {
         if self.open_menu != Some(menu) {
             self.open_menu = Some(menu);
             self.menu_parts = PART_BUTTON;
+            self.nav_addons = 0;
+            self.nav_addons_close = None;
             // A menu closed under the pointer saw no hover end.
             self.pages.collection_hovered = false;
         }
@@ -311,6 +315,7 @@ impl CollectionView {
                         .into_iter()
                         .flatten()
                         .map(IntoElement::into_any_element)
+                        .chain(self.ext_status_pills())
                         .chain(self.metadata_pill(window, cx).map(IntoElement::into_any_element))
                         .collect();
                 if pills.is_empty() {
@@ -318,12 +323,21 @@ impl CollectionView {
                 }
                 div().flex().flex_none().items_center().gap(px(10.)).children(pills).into_any_element()
             }
+            "ext.header_actions" | "ext.region.header_actions" => self.ext_header_actions_row(cx)?,
             "window.controls" => window_controls::controls(window, cx)?.into_any_element(),
             _ => return None,
         })
     }
 
     pub(super) fn render_header(&mut self, list_w: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        // What Settings → Extensions switched on or off lives in one place;
+        // the Collection's copy follows it (what it saves keeps the change).
+        crate::ui::hui::slots::seed_prefs(&self.ui.ext_slots);
+        let shared = crate::ui::hui::slots::prefs();
+        if self.ui.ext_slots != shared {
+            self.ui.ext_slots = shared;
+        }
+        crate::ui::hui::pictures::sync_library(self.lib.as_ref(), &self.cover_chains, cx);
         let view = self.view_dropdown(cx);
         let view = self.view_button_group(view, cx);
         let (nav, search, onboarding) = (self.nav_dropdown(cx), self.search_box(window, cx), self.onboarding_button(cx));
@@ -380,9 +394,161 @@ impl CollectionView {
             .children(self.steam_pill(cx))
             .children(self.update_pill(cx))
             .children(self.downloads_pill(window, cx))
+            .children(self.ext_status_pills())
+            .children(self.ext_header_actions_row(cx))
             .child(self.view_mode_controls(window, cx))
             .children(self.metadata_pill(window, cx))
             .children(window_controls::controls(window, cx))
+    }
+
+    /// Extension `shell.header.actions`: capped at 2 visible icon buttons, with
+    /// an overflow `…` dropdown when more actions are contributed.
+    fn ext_header_actions_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::ui::hui::{cached_manifests, contribution_slot, eval_ext_when, ext_icon, Contribution, ExtWhenGame};
+        let manifests = cached_manifests();
+        if manifests.is_empty() {
+            return None;
+        }
+        let mut slot_key = "";
+        let sel_key = self.selected.as_deref();
+        let ext_data = crate::services::extensions::theme_data(sel_key);
+        let gctx = self
+            .focus
+            .as_ref()
+            .map(|f| ExtWhenGame { selected: true, installed: f.installed, playing: f.playing, favourite: f.favourite })
+            .unwrap_or_default();
+        let mut items = Vec::new();
+        for m in manifests {
+            for act in &m.contributes.header_actions {
+                if let Some(expr) = &act.when {
+                    if !eval_ext_when(expr, &m.id, ext_data.as_deref(), gctx) {
+                        continue;
+                    }
+                }
+                let (slot, item_id) = contribution_slot(Contribution::HeaderAction, &m.id, &act.id);
+                slot_key = slot;
+                items.push((item_id, (m.id.clone(), act.clone())));
+            }
+        }
+        let ordered = crate::ui::hui::slots::filter_and_order(slot_key, items);
+        let shell_widgets = self.ext_shell_widgets(cx);
+        if ordered.is_empty() {
+            return (!shell_widgets.is_empty())
+                .then(|| div().flex().flex_none().items_center().gap(px(6.)).children(shell_widgets).into_any_element());
+        }
+        const MAX_VISIBLE: usize = 2;
+        let selected_arg = self.selected.as_deref().map(|k| serde_json::json!({ "gameKey": k })).unwrap_or(serde_json::Value::Null);
+        let mut row = div().flex().flex_none().items_center().gap(px(4.)).children(shell_widgets);
+        for (i, (_, (ext_id, act))) in ordered.iter().take(MAX_VISIBLE).enumerate() {
+            let ic = act.icon.as_deref().map(ext_icon).unwrap_or(Icon::Extension);
+            let eid = ext_id.clone();
+            let cmd = act.command.clone();
+            let args = selected_arg.clone();
+            row = row.child(
+                tool_button_base(SharedString::from(format!("hdr-ext-act-{i}")), false)
+                    .child(icon(ic, theme::TOOL_ICON, theme::tool_icon()))
+                    .tooltip(crate::ui::tooltip(act.label.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.invoke_ext_command(eid.clone(), cmd.clone(), args.clone(), cx))),
+            );
+        }
+        if ordered.len() > MAX_VISIBLE {
+            let overflow: Vec<(String, heronite_ext::manifest::ActionItem)> =
+                ordered.into_iter().skip(MAX_VISIBLE).map(|(_, pair)| pair).collect();
+            let open = self.open_menu == Some(Menu::ExtOverflow);
+            let btn = tool_button_base("hdr-ext-overflow", open).tooltip(crate::ui::tooltip(tr!("More extension actions"))).child(icon(
+                Icon::MoreHoriz,
+                theme::TOOL_ICON,
+                if open { theme::text_bright() } else { theme::tool_icon() },
+            ));
+            let args = selected_arg;
+            let dd = self.hover_dropdown(
+                Menu::ExtOverflow,
+                btn,
+                Align::Right,
+                move |_, cx| {
+                    let mut panel = crate::ui::dropdown::menu_panel(210.);
+                    for (i, (ext_id, act)) in overflow.into_iter().enumerate() {
+                        let ic = act.icon.as_deref().map(ext_icon).unwrap_or(Icon::Extension);
+                        let cmd = act.command.clone();
+                        let args = args.clone();
+                        panel = panel.child(
+                            crate::ui::dropdown::menu_item(SharedString::from(format!("hdr-ext-ov-{i}")), false)
+                                .child(icon(ic, px(16.), theme::text_muted()))
+                                .child(act.label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_menu = None;
+                                    this.invoke_ext_command(ext_id.clone(), cmd.clone(), args.clone(), cx);
+                                })),
+                        );
+                    }
+                    panel.into_any_element()
+                },
+                cx,
+            );
+            row = row.child(dd);
+        }
+        Some(row.into_any_element())
+    }
+
+    /// The `shell` widgets of the extensions, live (their surface), each in
+    /// a compact box of the header's height and at most a pill wide: they sit
+    /// with the header actions, where a theme's shell has its
+    /// `ext.region.header_actions` (or the app's own header).
+    fn ext_shell_widgets(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        use crate::ui::hui::widgets::{widget_view, WidgetShown};
+        use crate::ui::hui::{cached_manifests, contribution_slot, Contribution};
+        use heronite_ext::manifest::WidgetTarget;
+        let mut slot_key = "";
+        let mut items = Vec::new();
+        for m in cached_manifests() {
+            for w in m.contributes.widgets.iter().filter(|w| w.targets.contains(&WidgetTarget::Shell)) {
+                let (slot, item_id) = contribution_slot(Contribution::Widget(WidgetTarget::Shell), &m.id, &w.id);
+                slot_key = slot;
+                items.push((item_id, (m.id.clone(), w.clone())));
+            }
+        }
+        let game = self.selected.clone();
+        crate::ui::hui::slots::filter_and_order(slot_key, items)
+            .into_iter()
+            .filter_map(|(_, (ext_id, w))| {
+                let surface = w.surface.as_deref()?;
+                let WidgetShown::Live { body: el, .. } = widget_view(&ext_id, &w.id, surface, WidgetTarget::Shell, game.as_deref(), cx)
+                else {
+                    return None;
+                };
+                Some(div().flex_none().max_w(px(360.)).max_h(theme::HEADER_H).overflow_hidden().child(el).into_any_element())
+            })
+            .collect()
+    }
+
+    /// Extension `shell.status.pills`: compact header pills for active
+    /// extension background jobs.
+    fn ext_status_pills(&self) -> Vec<AnyElement> {
+        let jobs = crate::ui::hui::active_jobs();
+        jobs.into_iter()
+            .take(2)
+            .enumerate()
+            .map(|(i, job)| {
+                div()
+                    .id(SharedString::from(format!("hdr-ext-job-{i}")))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(26.))
+                    .px(px(10.))
+                    .rounded_full()
+                    .bg(theme::accent_tint())
+                    .border_1()
+                    .border_color(theme::accent_tint_border())
+                    .text_size(px(12.))
+                    .font_weight(theme::W_500)
+                    .text_color(theme::readable(theme::accent()))
+                    .child(icon(Icon::Extension, px(13.), theme::readable(theme::accent())))
+                    .child(div().max_w(px(140.)).truncate().child(format!("{} \u{b7} {}", job.ext_name, job.label)))
+                    .into_any_element()
+            })
+            .collect()
     }
 
     /// Each filter chip's pick and width, before the quick toolbar takes any.

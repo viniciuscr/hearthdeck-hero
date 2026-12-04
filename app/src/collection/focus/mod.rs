@@ -35,7 +35,7 @@ pub(in crate::collection) fn bare_panels() -> bool {
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use heronite_data::appearance::Section;
+use heronite_data::appearance::{Block, Section};
 
 use self::description::render_html;
 use self::panels::{details_panel, hltb_missing_panel, hltb_panel, related_panel};
@@ -151,6 +151,9 @@ pub(super) struct FocusExtras {
     pub media: Option<AnyElement>,
     /// "Links": the store pages and sites, as icons.
     pub links: Option<AnyElement>,
+    /// The extensions' sections (their widgets, framed), by widget id:
+    /// placed among the page's own as Settings → Appearance orders them.
+    pub ext_sections: Vec<(String, AnyElement)>,
 }
 
 pub(super) struct FocusActions {
@@ -244,6 +247,26 @@ pub(super) struct RelatedUi {
     pub tab: usize,
     /// The sideways row of covers (back to its start with each group).
     pub scroll: ScrollHandle,
+}
+
+/// An extension's widget drawn as one of the page's own sections: its title,
+/// then its content on a section surface ([`panel`], bare where a theme's
+/// box already frames it).
+pub(in crate::collection) fn ext_section(part: super::grid::ExtWidgetPart) -> AnyElement {
+    let title = if part.actions.is_empty() {
+        h3(part.title)
+    } else {
+        // Its actions at the title's right, on its line.
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .mb(px(4.))
+            .child(h3(part.title).mb(px(0.)).min_w_0())
+            .child(div().flex().flex_none().items_center().gap(px(2.)).mt(px(-4.)).children(part.actions))
+    };
+    div().flex().flex_col().min_w_0().child(title).child(panel(true).child(part.body)).into_any_element()
 }
 
 pub(super) fn h3(text: impl Into<SharedString>) -> Div {
@@ -365,6 +388,7 @@ pub(super) fn focus_panel(props: FocusProps, actions: FocusActions) -> AnyElemen
         achievements: extras.achievements,
         media: extras.media,
         links: extras.links,
+        ext_sections: extras.ext_sections,
         details: details_section(details, details_ui.titles, &actions.on_title),
         hltb: hltb_section(&vm, details_ui.titles, &actions.on_hltb, &actions.on_title),
         space,
@@ -504,6 +528,7 @@ pub(super) fn stacked_details(props: StackedProps, actions: FocusActions) -> Div
             achievements: extras.achievements,
             media: extras.media,
             links: extras.links,
+            ext_sections: extras.ext_sections,
             details: details_section(details, details_ui.titles, &actions.on_title),
             hltb: hltb_section(&vm, details_ui.titles, &actions.on_hltb, &actions.on_title),
             space,
@@ -621,6 +646,7 @@ struct Sections {
     achievements: Option<AnyElement>,
     media: Option<AnyElement>,
     links: Option<AnyElement>,
+    ext_sections: Vec<(String, AnyElement)>,
     details: Div,
     hltb: Option<Div>,
     space: Space,
@@ -646,9 +672,10 @@ fn overview(vm: &FocusVm, html_images: &CoverFor, column_w: f32) -> Div {
 /// sections come from Settings → Appearance (by default the short side
 /// sections come right after the overview when stacked, so a long timeline
 /// does not push them out of sight). How Long To Beat travels with
-/// "Details" but stays when it is hidden.
+/// "Details" but stays when it is hidden. The extensions' sections sit
+/// among them in that order, each in the column of the section it follows.
 fn body(lay: &Layout, s: Sections) -> Div {
-    let Sections { screenshots, overview, timeline, related, achievements, media, links, details, hltb, space, watch } = s;
+    let Sections { screenshots, overview, timeline, related, achievements, media, links, ext_sections, details, hltb, space, watch } = s;
     // Films have no screenshots, store media, links, HLTB, timeline or
     // achievements in v1: their page carries the streams instead.
     let (screenshots, timeline, related, achievements, media, links, hltb) = if space == Space::Watch {
@@ -677,35 +704,45 @@ fn body(lay: &Layout, s: Sections) -> Div {
         _ => None,
     };
     let is_side = |s: &Section| matches!(s, Section::Details | Section::Achievements | Section::Links);
+    // The extensions' sections among the page's own, in Settings' order;
+    // each keeps to the column of the section it follows.
+    let places = theme::ext_sections();
+    let ids: Vec<String> = ext_sections.iter().map(|(id, _)| id.clone()).collect();
+    let blocks = places.blocks(&look, &ids);
+    let mut ext: std::collections::HashMap<String, AnyElement> = ext_sections.into_iter().filter(|(id, _)| !places.hidden(id)).collect();
+    let in_side = |id: &str| places.after(id).is_some_and(|s| is_side(&s));
     if lay.stacked {
         let mut col = div().flex().flex_col().gap(px(24.)).min_w_0();
         let mut watch = watch;
-        for section in look.order() {
-            col = if is_side(&section) {
-                col.children(side_part(section))
-            } else if look.shown(section) {
-                let col = col.children(take(section));
-                // The streams follow the overview, not the whole column.
-                if section == Section::Overview {
-                    col.children(watch.take())
-                } else {
-                    col
+        for block in &blocks {
+            col = match block {
+                Block::Own(section) if is_side(section) => col.children(side_part(*section)),
+                Block::Own(section) if look.shown(*section) => {
+                    let col = col.children(take(*section));
+                    // The streams follow the overview, not the whole column.
+                    if *section == Section::Overview {
+                        col.children(watch.take())
+                    } else {
+                        col
+                    }
                 }
-            } else {
-                col
+                Block::Own(_) => col,
+                Block::Ext(id) => col.children(ext.remove(id)),
             };
         }
         return col.children(watch);
     }
-    let main = look
-        .visible()
-        .filter(|s| !is_side(s))
-        .fold(div().flex().flex_col().gap(px(24.)).min_w_0(), |col, section| col.children(take(section)));
-    let side = look
-        .order()
-        .into_iter()
-        .filter(is_side)
-        .fold(div().flex().flex_col().gap(px(24.)).min_w_0(), |col, section| col.children(side_part(section)));
+    let mut main = div().flex().flex_col().gap(px(24.)).min_w_0();
+    let mut side = div().flex().flex_col().gap(px(24.)).min_w_0();
+    for block in &blocks {
+        match block {
+            Block::Own(section) if is_side(section) => side = side.children(side_part(*section)),
+            Block::Own(section) if look.shown(*section) => main = main.children(take(*section)),
+            Block::Own(_) => {}
+            Block::Ext(id) if in_side(id) => side = side.children(ext.remove(id)),
+            Block::Ext(id) => main = main.children(ext.remove(id)),
+        }
+    }
     // Both columns in px: a column left to stretch has everything in it
     // measured again and again to find its width, every frame.
     div()
