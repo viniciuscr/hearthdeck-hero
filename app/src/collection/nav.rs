@@ -758,6 +758,9 @@ impl CollectionView {
                 if let Some(v) = p.stats.clone().and_then(|v| v.downcast::<pages::stats::StatsPage>().ok()) {
                     v.update(cx, |p, _| p.hidden(window));
                 }
+                if let Some(v) = p.watch_stats.clone().and_then(|v| v.downcast::<crate::fork::watch::stats_page::WatchStatsPage>().ok()) {
+                    v.update(cx, |p, _| p.hidden(window));
+                }
             }
             Page::Settings => {
                 if let Some(v) = p.settings.clone().and_then(|v| v.downcast::<pages::settings::SettingsPage>().ok()) {
@@ -968,9 +971,10 @@ impl CollectionView {
                 self.pages.emulators = Some(v.into());
             }
             Page::Statistics if self.space == crate::collection::Space::Watch => {
-                // The recap reads a file and draws it: nothing to subscribe to,
-                // and no store of its own.
-                let v = cx.new(|_| crate::fork::watch::stats_page::WatchStatsPage::new(&ctx));
+                // The recap reads a file and draws it, and loads its art from
+                // the Watch projection; the close button navigates back here.
+                let v = cx.new(|cx| crate::fork::watch::stats_page::WatchStatsPage::new(&ctx, cx));
+                self.pages.subs.push(cx.subscribe_in(&v, window, Self::on_page_event));
                 self.pages.hooks.insert(Page::Statistics, crate::console::PadHook::new(&v));
                 self.pages.watch_stats = Some(v.into());
             }

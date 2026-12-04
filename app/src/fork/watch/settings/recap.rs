@@ -52,6 +52,16 @@ impl Recency {
         }
     }
 
+    /// The window before this one, for the hero's comparison line.
+    pub fn previous_name(self) -> &'static str {
+        match self {
+            Recency::Week => tr!("last week"),
+            Recency::Month => tr!("last month"),
+            Recency::Year => tr!("last year"),
+            Recency::All => tr!("All time"),
+        }
+    }
+
     pub fn index(self) -> usize {
         Recency::ALL.iter().position(|recency| *recency == self).unwrap_or(2)
     }

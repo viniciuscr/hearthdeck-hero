@@ -4,15 +4,29 @@
 //! The computation lives in `heronite-watch-stats` (pure, no files); this is the
 //! one door the app opens: it reads `watch-sessions.json` and the clock.
 
+use chrono::NaiveDate;
 use heronite_data::paths::AppPaths;
 
-pub use heronite_watch_stats::{months, period, Recap, Span, TitleRow, Totals};
+pub use heronite_watch_stats::{
+    months, period, previous, Break, Bucket, Day, ProviderShare, Recap, SessionRecord, Span, TitleRow, TitleShare, Totals, TOP_TITLES,
+};
 
 /// The recap of `span` as the clock reads it now. A session log that is missing
 /// or broken is an empty recap, never an error.
 pub fn recap(app: &AppPaths, span: Span) -> Recap {
+    recap_on(app, span, today())
+}
+
+/// [`recap`] on a date the caller already read, for a page that computes off
+/// the UI thread. The session log is still read here.
+pub fn recap_on(app: &AppPaths, span: Span, today: NaiveDate) -> Recap {
     let sessions = heronite_watch_state::sessions::read(app).sessions;
-    heronite_watch_stats::compute(&sessions, heronite_watch_stats::period(span, heronite_watch_stats::today()))
+    heronite_watch_stats::compute(&sessions, heronite_watch_stats::period(span, today))
+}
+
+/// Today, as the app's clock reads it.
+pub fn today() -> NaiveDate {
+    heronite_watch_stats::today()
 }
 
 #[cfg(test)]
@@ -53,7 +67,9 @@ mod tests {
             },
         )
         .unwrap();
-        let week = recap(&app, Span::Week);
+        // The window is read on the session's own clock date, so the test does
+        // not flip at the local midnight that crosses a week boundary.
+        let week = recap_on(&app, Span::Week, today());
         assert_eq!(week.totals.sessions, 1);
         assert!((week.totals.hours() - 1.).abs() < 1e-9);
         assert_eq!(week.titles[0].title, "A Film");

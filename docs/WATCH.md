@@ -769,6 +769,18 @@ the rules that apply while building it.
 > before this shipped exists only as Stremio's lifetime `totalPlayed`, which the
 > recap deliberately does not fold in.
 >
+> **The recap wears the games' layout** (2026-11-29): `app/src/fork/watch/stats_page.rs`
+> now draws the same Overview as the games' Statistics — a hero with the window's
+> total and the comparison against the same part of the window before, the
+> day/month/year chart, the most watched titles with their posters (from the
+> Watch projection, read once in the background), when you watch (a weekday ×
+> hour grid, the parts of the day and the weekend's share), the records, the
+> year's calendar and the providers. The numbers stay in `heronite-watch-stats`
+> (chart buckets, heat, records and the like-for-like previous window are
+> computed there), the page computes them off the UI thread, and LB / RB still
+> switch the window. Console mode keeps the same numbers as tiles, a chart and
+> rows. Settings → Watch → Recap keeps its smaller card, the same numbers.
+>
 > **Settings are grouped by provider** (2026-11-16): **Watch** (the theme and its
 > reset) / **Providers** (a card per registered provider, streaming services
 > first, then the sources: name, what it gives, its account or key and status,

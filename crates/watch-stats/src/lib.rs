@@ -10,7 +10,9 @@
 //! buckets and totals back to draw. Reuse over invention: a *span* is a period
 //! ending today, a *bucket* is a day, and a *title row* is one title's share.
 
-use chrono::{Datelike, Duration, NaiveDate, Timelike, Utc};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Timelike, Utc};
 use heronite_watch_state::sessions::WatchSession;
 
 pub use heronite_watch_state::sessions::WatchSession as Session;
@@ -28,11 +30,10 @@ impl Span {
     pub const ALL: [Span; 4] = [Span::Week, Span::Month, Span::Year, Span::All];
 }
 
-/// A window, `[start, end)`, days in the viewer's own timezone's terms (the
-/// sessions are UTC; a recap that splits days at UTC midnight would move a
-/// Saturday night film to Sunday for half the world, so the caller passes the
-/// local date and the comparison is done on UTC dates as stored — one day of
-/// slack at the edges is not worth a timezone database here).
+/// A window, `[start, end)`, in the viewer's own timezone: a session's clock
+/// date, so a Friday-night film stays on Friday for the person who watched it.
+/// The stored timestamps are UTC; `compute` takes each session's date on
+/// `chrono::Local`, the same clock the hour-of-day split uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Period {
     pub span: Span,
@@ -50,6 +51,35 @@ pub fn period(span: Span, today: NaiveDate) -> Period {
         Span::All => NaiveDate::MIN,
     };
     Period { span, start, end }
+}
+
+/// The window just before `period`, for the "against last week" line; `None`
+/// for all time, which has nothing before it.
+pub fn previous(period: Period) -> Option<Period> {
+    match period.span {
+        Span::All => None,
+        Span::Week => Some(Period { span: Span::Week, start: period.start - Duration::days(7), end: period.start }),
+        Span::Month => Some(Period { span: Span::Month, start: previous_month(period.start), end: period.start }),
+        Span::Year => {
+            let start = NaiveDate::from_ymd_opt(period.start.year() - 1, 1, 1)?;
+            Some(Period { span: Span::Year, start, end: period.start })
+        }
+    }
+}
+
+fn previous_month(first: NaiveDate) -> NaiveDate {
+    let (year, month) = if first.month() == 1 { (first.year() - 1, 12) } else { (first.year(), first.month() - 1) };
+    NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(first)
+}
+
+/// The same number of days into the window before `period`: week-to-date
+/// against the same days of last week, and so on, so a month still running is
+/// compared with the same part of the month before it.
+pub fn previous_to_date(period: Period, today: NaiveDate) -> Option<Period> {
+    let previous = previous(period)?;
+    let elapsed = (today - period.start).num_days().max(0) + 1;
+    let end = (previous.start + Duration::days(elapsed)).min(previous.end);
+    Some(Period { span: previous.span, start: previous.start, end })
 }
 
 /// How much of a window was watched, and how it splits.
@@ -103,6 +133,90 @@ impl TitleRow {
     }
 }
 
+/// One session as a record worth naming (the longest one).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionRecord {
+    pub provider: String,
+    pub kind: String,
+    pub id: String,
+    pub title: String,
+    pub video_id: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub seconds: f64,
+}
+
+impl SessionRecord {
+    pub fn hours(&self) -> f64 {
+        self.seconds / 3600.
+    }
+}
+
+/// The longest run of days with nothing watched, inside a window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Break {
+    /// Days without a session, between two watched days.
+    pub days: usize,
+    /// The last watched day before the break.
+    pub last: NaiveDate,
+    /// The first watched day after it.
+    pub back: NaiveDate,
+}
+
+/// A title's share of one chart bucket (day, month or year).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TitleShare {
+    pub provider: String,
+    pub id: String,
+    pub seconds: f64,
+}
+
+/// One column of the chart: a day (week and month), a month (year) or a year
+/// (all time), with the titles that took it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bucket {
+    pub start: NaiveDate,
+    /// Exclusive.
+    pub end: NaiveDate,
+    pub seconds: f64,
+    pub sessions: usize,
+    /// The bucket's titles, most watched first (at most [`TOP_TITLES`]).
+    pub top: Vec<TitleShare>,
+    /// A month or year that has not begun yet.
+    pub future: bool,
+}
+
+impl Bucket {
+    pub fn hours(&self) -> f64 {
+        self.seconds / 3600.
+    }
+
+    /// The day, month or year a short chart label names.
+    pub fn label(&self) -> String {
+        match (self.end - self.start).num_days() {
+            1 => self.start.day().to_string(),
+            n if n > 31 => self.start.year().to_string(),
+            _ => self.start.month().to_string(),
+        }
+    }
+}
+
+/// One provider's share of a window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProviderShare {
+    pub provider: String,
+    pub seconds: f64,
+    pub sessions: usize,
+}
+
+impl ProviderShare {
+    pub fn hours(&self) -> f64 {
+        self.seconds / 3600.
+    }
+}
+
+/// How many titles a bucket keeps for its stacked bar and legend.
+pub const TOP_TITLES: usize = 5;
+
 /// The whole picture for one window.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recap {
@@ -113,6 +227,32 @@ pub struct Recap {
     pub days: Vec<Day>,
     /// The window's titles, most watched first.
     pub titles: Vec<TitleRow>,
+    /// The chart's columns: one per day (week and month), month (year) or year
+    /// (all time), gaps included.
+    pub buckets: Vec<Bucket>,
+    /// Seconds watched, by weekday (Monday = 0) and hour of the day on the
+    /// viewer's own clock.
+    pub heat: [[f64; 24]; 7],
+    /// Seconds by part of the day: night 0–6, morning 6–12, afternoon 12–18,
+    /// evening 18–24.
+    pub day_parts: [f64; 4],
+    /// Seconds watched on Saturday and Sunday.
+    pub weekend_seconds: f64,
+    /// The providers that played the window, most watched first.
+    pub providers: Vec<ProviderShare>,
+    /// Seconds spent on films and on series.
+    pub film_seconds: f64,
+    pub series_seconds: f64,
+    /// The window's longest session.
+    pub longest: Option<SessionRecord>,
+    /// The longest run of days with nothing watched, between two watched days.
+    pub longest_break: Option<Break>,
+    /// Days with at least one session, and days the window has lived so far.
+    pub days_played: usize,
+    pub days_elapsed: usize,
+    /// The total of the same elapsed days in the window before this one, when
+    /// there is one: week-to-date against the same days of last week.
+    pub previous_seconds: Option<f64>,
     /// The longest run of consecutive days with something watched, inside the
     /// window, and the day it ended on.
     pub longest_streak: (usize, Option<NaiveDate>),
@@ -131,50 +271,108 @@ impl Recap {
     pub fn busiest_day(&self) -> Option<&Day> {
         self.days.iter().filter(|day| day.sessions > 0).max_by(|a, b| a.seconds.total_cmp(&b.seconds))
     }
+
+    /// Seconds watched on `date`; a day outside the window (a future month of
+    /// the calendar) is zero.
+    pub fn day_seconds(&self, date: NaiveDate) -> f64 {
+        self.days.binary_search_by_key(&date, |day| day.date).map_or(0., |at| self.days[at].seconds)
+    }
+
+    /// The busiest bucket (day, month or year), useful for the chart's hint.
+    pub fn busiest_bucket(&self) -> Option<&Bucket> {
+        self.buckets.iter().filter(|bucket| bucket.sessions > 0).max_by(|a, b| a.seconds.total_cmp(&b.seconds))
+    }
+
+    /// The slot a title takes in the chart colours: its rank among the
+    /// window's top [`TOP_TITLES`], or `None` for "other".
+    pub fn slot_of(&self, provider: &str, id: &str) -> Option<usize> {
+        self.titles.iter().position(|row| row.provider == provider && row.id == id).filter(|slot| *slot < TOP_TITLES)
+    }
 }
 
 /// The recap of `sessions` in `period`. Sessions outside it are ignored, and an
 /// empty window is a valid, empty recap.
 pub fn compute(sessions: &[WatchSession], period: Period) -> Recap {
-    let mut days: Vec<Day> = Vec::new();
+    let today = period.end - Duration::days(1);
+    let mut days: BTreeMap<NaiveDate, Day> = BTreeMap::new();
     if period.span != Span::All {
         let mut date = period.start;
         while date < period.end {
-            days.push(Day { date, seconds: 0., sessions: 0 });
+            days.insert(date, Day { date, seconds: 0., sessions: 0 });
             date += Duration::days(1);
         }
     }
+
     let mut totals = Totals::default();
     let mut by_title: Vec<TitleRow> = Vec::new();
     let mut early = 0;
     let mut evening = 0;
-
+    let mut heat = [[0.; 24]; 7];
+    let mut day_parts = [0.; 4];
+    let mut weekend_seconds = 0.;
+    let mut providers: BTreeMap<String, (f64, usize)> = BTreeMap::new();
+    let mut film_seconds = 0.;
+    let mut series_seconds = 0.;
+    let mut longest: Option<SessionRecord> = None;
+    let mut watched: BTreeSet<NaiveDate> = BTreeSet::new();
+    // Chart columns, keyed by their first day. `All` gets its empty years after
+    // the pass, when the first and last watched years are known.
+    let mut buckets: BTreeMap<NaiveDate, BucketAcc> = bucket_skeleton(period);
     for session in sessions.iter().filter(|session| inside(session, period)) {
-        let date = session.started_at.date_naive();
-        match days.iter_mut().find(|day| day.date == date) {
-            Some(day) => {
-                day.seconds += session.elapsed_seconds;
-                day.sessions += 1;
-            }
-            // `All`: the days are only the ones something happened on.
-            None => days.push(Day { date, seconds: session.elapsed_seconds, sessions: 1 }),
-        }
+        let local = session.started_at.with_timezone(&chrono::Local);
+        let date = local.date_naive();
+        let secs = session.elapsed_seconds.max(0.);
+        let title = title_of(session);
+        let day = days.entry(date).or_insert(Day { date, seconds: 0., sessions: 0 });
+        day.seconds += secs;
+        day.sessions += 1;
+        watched.insert(date);
         totals.sessions += 1;
-        totals.seconds += session.elapsed_seconds;
+        totals.seconds += secs;
         if session.finished {
             totals.finished += 1;
         } else {
             totals.unfinished += 1;
         }
-        let hour = session.started_at.with_timezone(&chrono::Local).hour();
+        let hour = local.hour() as usize;
+        let weekday = local.weekday().num_days_from_monday() as usize;
+        heat[weekday][hour] += secs;
+        day_parts[hour / 6] += secs;
+        if weekday >= 5 {
+            weekend_seconds += secs;
+        }
         if hour < 6 {
             early += 1;
         } else if hour >= 18 {
             evening += 1;
         }
+        let entry = providers.entry(session.provider.clone()).or_insert((0., 0));
+        entry.0 += secs;
+        entry.1 += 1;
+        if session.kind == "series" {
+            series_seconds += secs;
+        } else {
+            film_seconds += secs;
+        }
+        if longest.as_ref().is_none_or(|row| secs > row.seconds) {
+            longest = Some(SessionRecord {
+                provider: session.provider.clone(),
+                kind: session.kind.clone(),
+                id: session.id.clone(),
+                title: title.clone(),
+                video_id: session.video_id.clone(),
+                started_at: session.started_at,
+                seconds: secs,
+            });
+        }
+        let bucket = bucket_start(date, period.span);
+        let column = buckets.entry(bucket).or_default();
+        column.seconds += secs;
+        column.sessions += 1;
+        *column.top.entry((session.provider.clone(), session.id.clone())).or_default() += secs;
         match by_title.iter_mut().find(|row| row.provider == session.provider && row.id == session.id) {
             Some(row) => {
-                row.seconds += session.elapsed_seconds;
+                row.seconds += secs;
                 row.sessions += 1;
                 row.finished |= session.finished;
                 // The episode of the latest session is the one the row shows.
@@ -186,56 +384,202 @@ pub fn compute(sessions: &[WatchSession], period: Period) -> Recap {
                 provider: session.provider.clone(),
                 id: session.id.clone(),
                 kind: session.kind.clone(),
-                title: session.title.clone(),
+                title,
                 video_id: session.video_id.clone(),
-                seconds: session.elapsed_seconds,
+                seconds: secs,
                 sessions: 1,
                 finished: session.finished,
             }),
         }
     }
 
-    days.sort_by_key(|day| day.date);
     by_title.sort_by(|a, b| b.seconds.total_cmp(&a.seconds).then_with(|| a.title.cmp(&b.title)));
     totals.titles = by_title.len();
     totals.films = by_title.iter().filter(|row| row.kind != "series").count();
     totals.series = by_title.iter().filter(|row| row.kind == "series").count();
-    let (longest_streak, current_streak) = streaks(&days);
-    let binge_days = days.iter().filter(|day| day.sessions >= 3).count();
-    Recap { period, totals, days, titles: by_title, longest_streak, current_streak, binge_days, early, evening }
+    let (longest_streak, current_streak) = streaks(&watched, today);
+    let binge_days = days.values().filter(|day| day.sessions >= 3).count();
+    let mut providers: Vec<ProviderShare> =
+        providers.into_iter().map(|(provider, (seconds, sessions))| ProviderShare { provider, seconds, sessions }).collect();
+    providers.sort_by(|a, b| b.seconds.total_cmp(&a.seconds).then_with(|| a.provider.cmp(&b.provider)));
+
+    let days_played = watched.len();
+    let days_elapsed = match period.span {
+        Span::All => watched.first().map_or(0, |first| (today - *first).num_days().max(0) as usize + 1),
+        _ => (period.end - period.start).num_days().max(0) as usize,
+    };
+    let previous_seconds = previous_to_date(period, today)
+        .map(|window| sessions.iter().filter(|session| inside(session, window)).map(|session| session.elapsed_seconds.max(0.)).sum());
+    let longest_break = longest_break(&watched);
+    let buckets = fold_buckets(buckets, period, today);
+
+    Recap {
+        period,
+        totals,
+        days: days.into_values().collect(),
+        titles: by_title,
+        buckets,
+        heat,
+        day_parts,
+        weekend_seconds,
+        providers,
+        film_seconds,
+        series_seconds,
+        longest,
+        longest_break,
+        days_played,
+        days_elapsed,
+        previous_seconds,
+        longest_streak,
+        current_streak,
+        binge_days,
+        early,
+        evening,
+    }
+}
+
+/// The title a row is drawn by: the played title, or the film/show's name when
+/// the record was written before the title was kept.
+fn title_of(session: &WatchSession) -> String {
+    if session.title.trim().is_empty() {
+        session.name.clone()
+    } else {
+        session.title.clone()
+    }
 }
 
 fn inside(session: &WatchSession, period: Period) -> bool {
-    let date = session.started_at.date_naive();
+    let date = session.started_at.with_timezone(&chrono::Local).date_naive();
     date >= period.start && date < period.end
 }
 
-/// The longest run of consecutive watched days, and the run still alive at the
-/// window's end (a day that has not happened yet does not break it).
-fn streaks(days: &[Day]) -> ((usize, Option<NaiveDate>), usize) {
+/// The longest run of consecutive watched days, and the run still alive today
+/// or yesterday (a day that has not happened yet does not break it).
+fn streaks(watched: &BTreeSet<NaiveDate>, today: NaiveDate) -> ((usize, Option<NaiveDate>), usize) {
     let (mut longest, mut longest_end) = (0, None);
     let mut run = 0;
-    for day in days {
-        if day.sessions > 0 {
+    let mut previous: Option<NaiveDate> = None;
+    for &date in watched {
+        if previous.is_some_and(|last| date == last + Duration::days(1)) {
             run += 1;
-            if run > longest {
-                longest = run;
-                longest_end = Some(day.date);
-            }
         } else {
-            run = 0;
+            run = 1;
         }
+        if run > longest {
+            longest = run;
+            longest_end = Some(date);
+        }
+        previous = Some(date);
     }
-    // The current streak walks back from the last day with something watched.
     let mut current = 0;
-    for day in days.iter().rev() {
-        if day.sessions > 0 {
-            current += 1;
-        } else {
-            break;
+    if let Some(&last) = watched.last().filter(|last| **last >= today - Duration::days(1)) {
+        current = 1;
+        let mut cursor = last;
+        for &date in watched.iter().rev().skip(1) {
+            if date == cursor - Duration::days(1) {
+                current += 1;
+                cursor = date;
+            } else {
+                break;
+            }
         }
     }
     ((longest, longest_end), current)
+}
+
+/// The longest gap between two watched days, inside the window.
+fn longest_break(watched: &BTreeSet<NaiveDate>) -> Option<Break> {
+    let mut best: Option<Break> = None;
+    let mut previous: Option<NaiveDate> = None;
+    for &date in watched {
+        if let Some(last) = previous {
+            let days = (date - last).num_days() - 1;
+            if days > 0 && best.as_ref().is_none_or(|b| days as usize > b.days) {
+                best = Some(Break { days: days as usize, last, back: date });
+            }
+        }
+        previous = Some(date);
+    }
+    best
+}
+
+/// One chart column while it is being filled.
+#[derive(Clone, Debug, Default)]
+struct BucketAcc {
+    seconds: f64,
+    sessions: usize,
+    top: HashMap<(String, String), f64>,
+}
+
+/// The chart's columns before any session is read: every day of a week or a
+/// month, the twelve months of a year. All time is built from the sessions.
+fn bucket_skeleton(period: Period) -> BTreeMap<NaiveDate, BucketAcc> {
+    let mut buckets = BTreeMap::new();
+    match period.span {
+        Span::Week | Span::Month => {
+            let mut date = period.start;
+            while date < period.end {
+                buckets.insert(date, BucketAcc::default());
+                date += Duration::days(1);
+            }
+        }
+        Span::Year => {
+            let mut date = NaiveDate::from_ymd_opt(period.start.year(), 1, 1).unwrap_or(period.start);
+            for _ in 0..12 {
+                buckets.insert(date, BucketAcc::default());
+                date = next_month(date);
+            }
+        }
+        Span::All => {}
+    }
+    buckets
+}
+
+/// The first day of the chart column `date` belongs to.
+fn bucket_start(date: NaiveDate, span: Span) -> NaiveDate {
+    match span {
+        Span::Week | Span::Month => date,
+        Span::Year => NaiveDate::from_ymd_opt(date.year(), date.month(), 1).unwrap_or(date),
+        Span::All => NaiveDate::from_ymd_opt(date.year(), 1, 1).unwrap_or(date),
+    }
+}
+
+fn bucket_end(start: NaiveDate, span: Span) -> NaiveDate {
+    match span {
+        Span::Week | Span::Month => start + Duration::days(1),
+        Span::Year => next_month(start),
+        Span::All => NaiveDate::from_ymd_opt(start.year() + 1, 1, 1).unwrap_or(start + Duration::days(365)),
+    }
+}
+
+fn next_month(first: NaiveDate) -> NaiveDate {
+    let (year, month) = if first.month() == 12 { (first.year() + 1, 1) } else { (first.year(), first.month() + 1) };
+    NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(first)
+}
+
+/// Fills `All`'s empty years and turns the accumulators into chart columns.
+fn fold_buckets(mut buckets: BTreeMap<NaiveDate, BucketAcc>, period: Period, today: NaiveDate) -> Vec<Bucket> {
+    if period.span == Span::All {
+        if let Some(first) = buckets.keys().next().copied() {
+            // Through this year, so a gap since the last session still shows.
+            let last_year = today.year().max(buckets.keys().next_back().map_or(first.year(), |last| last.year()));
+            let mut date = NaiveDate::from_ymd_opt(first.year(), 1, 1).unwrap_or(first);
+            while date.year() <= last_year {
+                buckets.entry(date).or_default();
+                date = NaiveDate::from_ymd_opt(date.year() + 1, 1, 1).unwrap_or(next_month(date));
+            }
+        }
+    }
+    buckets
+        .into_iter()
+        .map(|(start, acc)| {
+            let mut top: Vec<TitleShare> =
+                acc.top.into_iter().map(|((provider, id), seconds)| TitleShare { provider, id, seconds }).collect();
+            top.sort_by(|a, b| b.seconds.total_cmp(&a.seconds).then_with(|| a.id.cmp(&b.id)));
+            top.truncate(TOP_TITLES);
+            Bucket { start, end: bucket_end(start, period.span), seconds: acc.seconds, sessions: acc.sessions, top, future: start > today }
+        })
+        .collect()
 }
 
 /// The days folded into months, for a year's bars: `(1..=12, seconds)`, in order,
@@ -390,5 +734,137 @@ mod tests {
         assert!(recap.titles.is_empty());
         assert_eq!(recap.longest_streak.0, 0);
         assert!(recap.busiest_day().is_none());
+        assert_eq!(recap.buckets.len(), 1, "the chart still shows today");
+        assert_eq!(recap.days_elapsed, 1);
+        assert_eq!(recap.days_played, 0);
+        assert!(recap.longest.is_none());
+        assert!(recap.longest_break.is_none());
+        assert!(recap.providers.is_empty());
+    }
+
+    #[test]
+    fn the_chart_columns_follow_the_span_and_keep_the_gaps() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 16).unwrap();
+        let sessions = [
+            session("a", "movie", at(2026, 2, 3, 20), 3_600., true),
+            session("b", "series", at(2026, 2, 4, 20), 1_800., false),
+            session("c", "movie", at(2026, 11, 15, 20), 1_200., true),
+        ];
+        let year = compute(&sessions, period(Span::Year, today));
+        assert_eq!(year.buckets.len(), 12, "every month, not only the played ones");
+        assert!((year.buckets[1].seconds - 5_400.).abs() < 1e-9, "February holds both");
+        assert_eq!(year.buckets[1].sessions, 2);
+        assert_eq!(year.buckets[1].top.len(), 2);
+        assert!(year.buckets[11].future, "December has not begun");
+        assert!(!year.buckets[10].future, "November is running");
+
+        let month = compute(&sessions, period(Span::Month, today));
+        assert_eq!(month.buckets.len(), 16);
+        assert_eq!(month.buckets[14].start, NaiveDate::from_ymd_opt(2026, 11, 15).unwrap());
+        assert!((month.buckets[14].seconds - 1_200.).abs() < 1e-9);
+
+        let all = compute(
+            &[session("a", "movie", at(2024, 5, 3, 20), 3_600., true), session("b", "movie", at(2026, 11, 15, 20), 3_600., true)],
+            period(Span::All, today),
+        );
+        let years: Vec<i32> = all.buckets.iter().map(|bucket| bucket.start.year()).collect();
+        assert_eq!(years, [2024, 2025, 2026], "a silent year is a column at zero");
+    }
+
+    #[test]
+    fn the_heat_grid_and_day_parts_read_the_local_clock() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 16).unwrap();
+        let start = at(2026, 11, 15, 21);
+        let recap = compute(&[session("a", "movie", start, 3_600., true)], period(Span::Month, today));
+        let local = start.with_timezone(&chrono::Local);
+        let weekday = local.weekday().num_days_from_monday() as usize;
+        let hour = local.hour() as usize;
+        assert!((recap.heat[weekday][hour] - 3_600.).abs() < 1e-9);
+        assert!((recap.heat.iter().flatten().sum::<f64>() - 3_600.).abs() < 1e-9);
+        assert!((recap.day_parts[hour / 6] - 3_600.).abs() < 1e-9);
+        assert_eq!(recap.weekend_seconds, if weekday >= 5 { 3_600. } else { 0. });
+    }
+
+    #[test]
+    fn records_name_the_longest_session_break_and_previous_window() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 16).unwrap();
+        let sessions = [
+            session("tt1", "movie", at(2026, 11, 2, 20), 7_200., true),
+            session("tt2", "movie", at(2026, 11, 5, 20), 3_600., true),
+            session("tt1", "movie", at(2026, 11, 6, 20), 1_800., true),
+            session("tt9", "movie", at(2026, 10, 5, 22), 3_600., true),
+        ];
+        let recap = compute(&sessions, period(Span::Month, today));
+        let longest = recap.longest.as_ref().expect("a longest session");
+        assert_eq!((longest.id.as_str(), longest.seconds), ("tt1", 7_200.));
+        assert!((recap.previous_seconds.unwrap_or_default() - 3_600.).abs() < 1e-9, "October's first days");
+        let gap = recap.longest_break.as_ref().expect("a break between the 2nd and the 5th");
+        assert_eq!(
+            (gap.days, gap.last, gap.back),
+            (2, NaiveDate::from_ymd_opt(2026, 11, 2).unwrap(), NaiveDate::from_ymd_opt(2026, 11, 5).unwrap())
+        );
+        assert_eq!(recap.days_played, 3);
+        assert_eq!(recap.days_elapsed, 16);
+    }
+
+    #[test]
+    fn all_time_streaks_do_not_bridge_a_missing_day() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 16).unwrap();
+        let sessions = [
+            session("a", "movie", at(2024, 1, 1, 20), 600., true),
+            session("a", "movie", at(2024, 1, 2, 20), 600., true),
+            session("a", "movie", at(2024, 1, 4, 20), 600., true),
+        ];
+        let recap = compute(&sessions, period(Span::All, today));
+        assert_eq!(recap.longest_streak.0, 2, "the 3rd is a gap");
+        assert_eq!(recap.longest_streak.1, Some(NaiveDate::from_ymd_opt(2024, 1, 2).unwrap()));
+        assert_eq!(recap.current_streak, 0, "the log ends long before today");
+    }
+
+    #[test]
+    fn the_window_before_is_compared_to_the_same_elapsed_days() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 16).unwrap();
+        let month = previous_to_date(period(Span::Month, today), today).unwrap();
+        assert_eq!(month.start, NaiveDate::from_ymd_opt(2026, 10, 1).unwrap());
+        assert_eq!(month.end, NaiveDate::from_ymd_opt(2026, 10, 17).unwrap(), "the first sixteen days of October");
+        let week = previous_to_date(period(Span::Week, today), today).unwrap();
+        assert_eq!(week.start, NaiveDate::from_ymd_opt(2026, 11, 9).unwrap());
+        assert_eq!(week.end, NaiveDate::from_ymd_opt(2026, 11, 10).unwrap(), "the same day of the previous week");
+        let sunday = NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
+        let whole = previous_to_date(period(Span::Week, sunday), sunday).unwrap();
+        assert_eq!(whole.end, NaiveDate::from_ymd_opt(2026, 11, 16).unwrap(), "a finished week takes the whole one before");
+        assert!(previous_to_date(period(Span::All, today), today).is_none());
+    }
+
+    #[test]
+    fn a_january_month_compares_with_the_december_before_it() {
+        let today = NaiveDate::from_ymd_opt(2026, 1, 15).unwrap();
+        let previous = previous_to_date(period(Span::Month, today), today).unwrap();
+        assert_eq!(previous.start, NaiveDate::from_ymd_opt(2025, 12, 1).unwrap());
+        assert_eq!(previous.end, NaiveDate::from_ymd_opt(2025, 12, 16).unwrap());
+    }
+
+    #[test]
+    fn a_session_without_its_title_uses_the_shows_name() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 16).unwrap();
+        let mut show = session("tt1", "series", at(2026, 11, 16, 20), 600., false);
+        show.title.clear();
+        show.name = "A Show".into();
+        let recap = compute(&[show], period(Span::Month, today));
+        assert_eq!(recap.titles[0].title, "A Show");
+    }
+
+    #[test]
+    fn providers_and_the_two_kinds_split_the_time() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 16).unwrap();
+        let mut a = session("tt1", "movie", at(2026, 11, 15, 20), 3_600., true);
+        a.provider = "stremio".into();
+        let mut b = session("tt2", "series", at(2026, 11, 15, 21), 7_200., false);
+        b.provider = "simkl".into();
+        let recap = compute(&[a, b], period(Span::Month, today));
+        assert_eq!(recap.providers[0].provider, "simkl");
+        assert_eq!((recap.providers[0].seconds, recap.providers[0].sessions), (7_200., 1));
+        assert!((recap.film_seconds - 3_600.).abs() < 1e-9);
+        assert!((recap.series_seconds - 7_200.).abs() < 1e-9);
     }
 }

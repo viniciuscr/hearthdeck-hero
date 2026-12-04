@@ -1,48 +1,158 @@
-//! The Watch space's Statistics page: the recap, drawn where the games' stats
-//! are.
+//! The Watch space's Statistics page: the games' Overview layout, speaking
+//! about films and series.
 //!
 //! `☰ → Statistics` (and the sidebar's Statistics in the desktop window) shows
 //! this while the Watch space is on screen, and the games' page otherwise — the
 //! same space switch the Collection already does. The numbers come from
-//! `heronite-watch-stats`; `Settings → Watch → Recap` draws the same thing beside
-//! the source switches.
+//! `heronite-watch-stats`; the posters come from the Watch library's own
+//! projection, read once in the background.
 //!
-//! Deliberately one screen, not a scroll: the window, the totals, the bars and
-//! the titles that took the time. A couch reads it with LB / RB.
+//! The shape is the games' page (`app/src/pages/stats`): a hero band with the
+//! period's total, then the chart, the most watched titles, when you watch, the
+//! records, the calendar and the providers. The pure numbers live in the crate;
+//! this file owns the view state and the loading.
+//!
+//! Deliberately one screen, not a tabbed year in review: a film is finished or
+//! it is not, and a series is episodes. A couch still reads it with LB / RB.
 
+mod console;
+mod desktop;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Instant;
+
+use chrono::{Datelike, NaiveDate};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::paths::AppPaths;
 use heronite_i18n::tr;
-use heronite_watch::stats::{months, Recap};
+use heronite_watch::stats::{self, Recap};
 
-use crate::console::kit::{self, u};
 use crate::console::{hint, Btn, Hint, Pad, PadTarget};
-use crate::fork::watch::settings::recap::{self, Recency};
-use crate::pages::PageCtx;
-use crate::theme;
-use crate::ui::controls::caption;
-use crate::ui::fields::meta_text;
+use crate::fork::watch::settings::recap::Recency;
+use crate::pages::{PageCtx, PageEvent};
+use crate::services::widgets::Covers;
+
+/// A title's pictures, from the Watch library's projection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct TitleArt {
+    pub poster: Option<String>,
+    pub background: Option<String>,
+}
 
 pub struct WatchStatsPage {
     app: AppPaths,
     recency: Recency,
-    /// Computed once per window: the log is a file read and a pass over it.
-    recap: Option<Recap>,
+    /// Computed off the UI thread: the log is a file read and a pass over it.
+    recap: Option<Arc<Recap>>,
+    loading: bool,
+    /// Day the numbers were computed for: a new day computes again.
+    computed_on: Option<NaiveDate>,
+    /// The last job started; older results are dropped.
+    job: u64,
+    /// Poster and backdrop per `(kind, id)`, read once from the projection.
+    art: Arc<HashMap<(String, String), TitleArt>>,
+    art_loaded: bool,
+    covers: Covers,
+    scroll: ScrollHandle,
+    /// Scroll of the console layout.
+    console_scroll: ScrollHandle,
 }
 
 impl WatchStatsPage {
-    pub fn new(ctx: &PageCtx) -> Self {
-        Self { app: ctx.app.clone(), recency: Recency::default(), recap: None }
+    pub fn new(ctx: &PageCtx, cx: &mut Context<Self>) -> Self {
+        let covers = Covers::new(&ctx.data_paths, &ctx.app, cx, |this: &mut Self| &mut this.covers);
+        Self {
+            app: ctx.app.clone(),
+            recency: Recency::default(),
+            recap: None,
+            loading: false,
+            computed_on: None,
+            job: 0,
+            art: Arc::new(HashMap::new()),
+            art_loaded: false,
+            covers,
+            scroll: ScrollHandle::new(),
+            console_scroll: ScrollHandle::new(),
+        }
     }
 
-    /// The window's numbers, read the first time it is shown and again when the
-    /// window changes.
-    fn recap(&mut self) -> &Recap {
-        if self.recap.as_ref().is_none_or(|recap| recap.period.span != self.recency.span()) {
-            self.recap = Some(heronite_watch::stats::recap(&self.app, self.recency.span()));
+    /// Asks for the window's numbers the first time it is shown, again when the
+    /// window changes, and again on a new day.
+    fn ensure(&mut self, cx: &mut Context<Self>) {
+        let today = stats::today();
+        if self.loading || (self.recap.is_some() && self.computed_on == Some(today)) {
+            return;
         }
-        self.recap.as_ref().expect("just computed")
+        self.refresh(cx);
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let span = self.recency.span();
+        let today = stats::today();
+        let app = self.app.clone();
+        self.job += 1;
+        let id = self.job;
+        self.loading = true;
+        cx.spawn(async move |this, cx| {
+            let started = Instant::now();
+            let recap = cx.background_spawn(async move { stats::recap_on(&app, span, today) }).await;
+            log::debug!("watch statistics: {} sessions over {span:?} in {:.1?}", recap.totals.sessions, started.elapsed());
+            this.update(cx, |this, cx| {
+                if this.job == id {
+                    this.recap = Some(Arc::new(recap));
+                    this.computed_on = Some(today);
+                    this.loading = false;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Reads the Watch projection for the titles' posters and backdrops, once.
+    /// A projection that is missing or broken is simply no art.
+    fn load_art(&mut self, cx: &mut Context<Self>) {
+        if self.art_loaded {
+            return;
+        }
+        self.art_loaded = true;
+        let root = self.app.cache.join(heronite_watch::library::ROOT);
+        cx.spawn(async move |this, cx| {
+            let art = cx
+                .background_spawn(async move {
+                    let paths = heronite_data::DataPaths::at(root);
+                    match heronite_watch::library::Titles::from_projection(&paths) {
+                        Ok(titles) => titles
+                            .titles()
+                            .iter()
+                            .map(|title| {
+                                let key = (title.key.kind.as_str().to_owned(), title.key.id.as_str().to_owned());
+                                (key, TitleArt { poster: title.art.poster.clone(), background: title.art.background.clone() })
+                            })
+                            .collect(),
+                        Err(error) => {
+                            log::debug!("watch statistics: no title art from the projection: {error:#}");
+                            HashMap::new()
+                        }
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.art = Arc::new(art);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Frees the poster textures when the page leaves the screen; they load
+    /// again from the disk cache when it comes back.
+    pub fn hidden(&mut self, window: &mut Window) {
+        self.covers.release(window);
     }
 
     fn pick(&mut self, recency: Recency, cx: &mut Context<Self>) {
@@ -51,54 +161,33 @@ impl WatchStatsPage {
         }
         self.recency = recency;
         self.recap = None;
+        self.computed_on = None;
+        self.loading = false;
+        // A job still reading the old window must not land on the new one.
+        self.job += 1;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.console_scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
+    }
+
+    /// The art of a title, as the projection named it.
+    pub(super) fn art_of(&self, kind: &str, id: &str) -> Option<&TitleArt> {
+        self.art.get(&(kind.to_owned(), id.to_owned()))
     }
 }
 
-impl Render for WatchStatsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let recency = self.recency;
-        let recap = self.recap().clone();
-        let mut chips = div().flex().items_center().gap(u(8.));
-        for chip in Recency::ALL {
-            let chosen = chip == recency;
-            chips = chips.child(
-                div()
-                    .id(SharedString::from(format!("watch-stats-{}", chip.index())))
-                    .px(u(12.))
-                    .py(u(5.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(if chosen { theme::accent_tint_border() } else { theme::ink_a(0.08) })
-                    .bg(if chosen { theme::accent_tint() } else { theme::ink_a(0.03) })
-                    .text_size(u(13.))
-                    .cursor_pointer()
-                    .child(tr(chip.name()))
-                    .on_click(cx.listener(move |page, _, _, cx| page.pick(chip, cx))),
-            );
-        }
+impl EventEmitter<PageEvent> for WatchStatsPage {}
 
-        let body = recap::body(&recap, recency);
-        div()
-            .id("watch-stats")
-            .size_full()
-            .overflow_y_scroll()
-            .p(u(46.))
-            .flex()
-            .flex_col()
-            .gap(u(14.))
-            .child(kit::title(tr!("Recap"), 30.))
-            .child(chips)
-            .child(meta_text(recap::blurb().to_string()))
-            .children(body)
-            .children((recap.totals.sessions == 0).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(u(4.))
-                    .child(caption(tr!("Nothing watched in this window yet.")))
-                    .child(meta_text(tr!("Sessions are recorded from now on, so a new log starts empty.")))
-            }))
+impl Render for WatchStatsPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.covers.drop_evicted(window);
+        self.ensure(cx);
+        self.load_art(cx);
+        if crate::console::active() {
+            self.render_console(window, cx).into_any_element()
+        } else {
+            self.render_desktop(window, cx).into_any_element()
+        }
     }
 }
 
@@ -113,6 +202,15 @@ impl PadTarget for WatchStatsPage {
                 self.pick(Recency::from_index(next), cx);
                 true
             }
+            Pad::Up | Pad::Down | Pad::ScrollUp | Pad::ScrollDown if crate::console::active() => {
+                let h = &self.console_scroll;
+                let off = h.offset();
+                let step = if matches!(pad, Pad::Up | Pad::Down) { px(140.) } else { px(220.) };
+                let y = if matches!(pad, Pad::Down | Pad::ScrollDown) { off.y - step } else { off.y + step };
+                h.set_offset(point(off.x, y.clamp(-h.max_offset().y, px(0.))));
+                cx.notify();
+                true
+            }
             _ => false,
         }
     }
@@ -122,8 +220,17 @@ impl PadTarget for WatchStatsPage {
     }
 }
 
-/// The months of a year, for a caller that wants them (the page draws its own).
-#[allow(dead_code)]
-fn year_months(recap: &Recap) -> Vec<(u32, f64)> {
-    months(&recap.days)
+/// "November 2026".
+pub(super) fn month_year(date: NaiveDate) -> String {
+    tr!("{month} {year}", month = heronite_data::stats::month_name(date.month()), year = date.year())
+}
+
+/// The label of the window the page is showing.
+pub(super) fn window_label(recap: &Recap, recency: Recency) -> String {
+    match recency {
+        Recency::Week => recency.name().to_string(),
+        Recency::Month => month_year(recap.period.start),
+        Recency::Year => recap.period.start.year().to_string(),
+        Recency::All => tr!("All time").to_string(),
+    }
 }
