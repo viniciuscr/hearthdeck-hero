@@ -78,8 +78,7 @@ impl CollectionView {
                         if search.is_empty() { SharedString::from(tr!("Search titles")) } else { format!("{search}\u{2502}").into() },
                     ),
                 );
-        let kinds: Vec<(SharedString, Option<usize>)> =
-            [(tr!("All"), 0usize), (tr!("Movies"), 1), (tr!("Series"), 2)].into_iter().map(|(label, _)| (label.into(), None)).collect();
+        let kinds: Vec<(SharedString, Option<usize>)> = (0..3).map(|kind| (watch_kind_label(kind), None)).collect();
         let sorts: Vec<(SharedString, Option<usize>)> = super::layouts::WATCH_SORT.iter().map(|label| (tr(label).into(), None)).collect();
         let genre = f.genre.clone().unwrap_or_else(|| tr!("Any genre").to_string());
         let provider = f.provider.clone().unwrap_or_else(|| tr!("Any provider").to_string());
@@ -332,6 +331,7 @@ impl CollectionView {
                 let current = choice_index(f.provider.as_deref(), &providers);
                 (tr!("Provider").into(), values, current)
             }
+            Item::Kind => (tr!("Media type").into(), (0..3).map(watch_kind_label).collect(), f.kind.min(2)),
             Item::Sort => match catalog_kind {
                 Some(kind) => {
                     let sorts = self.watch_descriptor(kind).map(|(_, descriptor)| descriptor.sorts).unwrap_or_default();
@@ -392,13 +392,13 @@ impl CollectionView {
         let (target, spec) = self.filters_target();
         let catalog_kind = crate::collection::watch_catalog::feed_kind(&spec.source);
         match item {
-            Item::Genre | Item::Provider => {
+            Item::Genre | Item::Provider | Item::Kind => {
                 let games = self.console_games(&spec.source);
                 let before = self.tab_nav(target).grid.filters.clone();
-                if item == Item::Genre {
-                    self.tab_nav(target).grid.filters.genre = choice_value(index, &watch_sources::genres(&games));
-                } else {
-                    self.tab_nav(target).grid.filters.provider = choice_value(index, &watch_sources::providers(&games));
+                match item {
+                    Item::Genre => self.tab_nav(target).grid.filters.genre = choice_value(index, &watch_sources::genres(&games)),
+                    Item::Provider => self.tab_nav(target).grid.filters.provider = choice_value(index, &watch_sources::providers(&games)),
+                    _ => self.tab_nav(target).grid.filters.kind = index.min(2),
                 }
                 if self.tab_nav(target).grid.filters != before {
                     self.keep_grid_filters(target, (before.show, before.favourites));
@@ -458,6 +458,119 @@ impl CollectionView {
             }
             _ => {}
         }
+    }
+
+    /// The chip bar over a Watch grid: one chip per row of the Filters panel, so
+    /// the two cannot disagree. The label says what the chip is, the value what
+    /// it is set to — a catalogue tab's are its source's.
+    pub(super) fn watch_chips(&mut self) -> Vec<(SharedString, SharedString)> {
+        let (target, spec) = self.filters_target();
+        let f = self.tab_nav(target).grid.filters.clone();
+        let search = self.console.search.clone();
+        let catalog_kind = crate::collection::watch_catalog::feed_kind(&spec.source);
+        self.filter_items()
+            .into_iter()
+            .map(|item| match item {
+                Item::Search => {
+                    let value = if search.is_empty() { SharedString::from("\u{2014}") } else { SharedString::from(search.clone()) };
+                    (tr!("Search").into(), value)
+                }
+                Item::Kind => (tr!("Media type").into(), watch_kind_label(f.kind)),
+                Item::Sort => match catalog_kind {
+                    Some(kind) => (tr!("Sort").into(), sort_name(self.watch_feed_sort(kind))),
+                    None => (tr!("Sort").into(), tr(WATCH_SORT.get(f.sort).copied().unwrap_or(WATCH_SORT[0])).into()),
+                },
+                Item::Genre => (tr!("Genre").into(), f.genre.clone().unwrap_or_else(|| tr!("Any genre").to_string()).into()),
+                Item::Provider => (tr!("Provider").into(), f.provider.clone().unwrap_or_else(|| tr!("Any provider").to_string()).into()),
+                Item::Catalog => {
+                    let value = catalog_kind.and_then(|kind| {
+                        let catalogs = self.watch_catalogs_of(kind);
+                        let (source, chosen) = (self.watch_feed_source(kind), self.watch_feed_catalog(kind));
+                        let at = catalogs.iter().position(|(id, catalog)| *id == source && catalog.id == chosen)?;
+                        self.catalog_labels(&catalogs).get(at).cloned()
+                    });
+                    (tr!("Catalog").into(), value.unwrap_or_default())
+                }
+                Item::Filter(index) => {
+                    let chosen = catalog_kind.and_then(|kind| {
+                        let (_, descriptor) = self.watch_descriptor(kind)?;
+                        let filter = descriptor.filters.get(index)?.clone();
+                        let value = self.watch_feed_filters(kind).into_iter().find(|(id, _)| *id == filter.id).map(|(_, value)| value);
+                        let (at, _) = crate::collection::watch_catalog::filter_steps(&filter, value.as_deref());
+                        let text = crate::collection::watch_catalog::filter_at(&filter, at)
+                            .map(|value| filter_value(&filter.id, value))
+                            .unwrap_or_else(|| tr!("All").into());
+                        Some((filter_label(&filter.id, &filter.label), text))
+                    });
+                    chosen.unwrap_or_else(|| (tr!("Filter").into(), SharedString::default()))
+                }
+                // The games' rows: never on a Watch tab.
+                Item::Show | Item::Favourites | Item::Pick(_) => (SharedString::default(), SharedString::default()),
+            })
+            .collect()
+    }
+
+    /// X on a Watch chip: that row back to its "any", the rest untouched.
+    pub(super) fn watch_chip_reset(&mut self, item: Item, cx: &mut Context<Self>) {
+        let (target, spec) = self.filters_target();
+        let catalog_kind = crate::collection::watch_catalog::feed_kind(&spec.source);
+        let before = self.tab_nav(target).grid.filters.clone();
+        match item {
+            Item::Search => self.console.search.clear(),
+            Item::Kind => self.tab_nav(target).grid.filters.kind = 0,
+            Item::Sort => match catalog_kind {
+                Some(kind) => {
+                    if let Some(order) = self.watch_descriptor(kind).and_then(|(_, descriptor)| descriptor.sorts.first().copied()) {
+                        let (source, catalog, filters) =
+                            (self.watch_feed_source(kind), self.watch_feed_catalog(kind), self.watch_feed_filters(kind));
+                        self.watch_feed_select(kind, source, catalog, order, filters, cx);
+                    }
+                }
+                None => self.tab_nav(target).grid.filters.sort = 0,
+            },
+            Item::Genre => self.tab_nav(target).grid.filters.genre = None,
+            Item::Provider => self.tab_nav(target).grid.filters.provider = None,
+            Item::Catalog => {
+                if let Some(kind) = catalog_kind {
+                    if let Some((source, catalog)) = self.watch_catalogs_of(kind).first().cloned() {
+                        let (sort, filters) = (self.watch_feed_sort(kind), self.watch_feed_filters(kind));
+                        self.watch_feed_select(kind, source, catalog.id, sort, filters, cx);
+                    }
+                }
+            }
+            Item::Filter(index) => {
+                if let Some(kind) = catalog_kind {
+                    if let Some(filter) = self.watch_descriptor(kind).and_then(|(_, descriptor)| descriptor.filters.get(index).cloned()) {
+                        let mut kept: Vec<(String, String)> =
+                            self.watch_feed_filters(kind).into_iter().filter(|(id, _)| *id != filter.id).collect();
+                        // A required filter keeps a value: its first.
+                        if filter.required {
+                            if let Some(value) = filter.values.first() {
+                                kept.push((filter.id.clone(), value.clone()));
+                            }
+                        }
+                        let (source, catalog, sort) =
+                            (self.watch_feed_source(kind), self.watch_feed_catalog(kind), self.watch_feed_sort(kind));
+                        self.watch_feed_select(kind, source, catalog, sort, kept, cx);
+                    }
+                }
+            }
+            // The games' rows: never on a Watch tab.
+            Item::Show | Item::Favourites | Item::Pick(_) => {}
+        }
+        if self.tab_nav(target).grid.filters != before || matches!(item, Item::Search) {
+            self.keep_grid_filters(target, (before.show, before.favourites));
+            self.console_show_filtered();
+        }
+    }
+}
+
+/// A Watch tab's media type: all, films or series.
+fn watch_kind_label(kind: usize) -> SharedString {
+    match kind {
+        1 => tr!("Movies").into(),
+        2 => tr!("Series").into(),
+        _ => tr!("All").into(),
     }
 }
 

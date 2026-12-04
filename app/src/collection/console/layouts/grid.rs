@@ -14,6 +14,7 @@ use heronite_i18n::{n_, tr};
 
 use super::super::super::CollectionView;
 use super::super::choices::Pick;
+use super::super::filters::Item;
 use super::super::hero::{clip, HeroSize};
 use super::super::sources::keys;
 use super::super::tile::label_room;
@@ -178,10 +179,6 @@ pub(crate) const SORT: [&str; 4] = [n_!("A\u{2013}Z"), n_!("Last played"), n_!("
 /// the person is scrolling), then the three sorts a title can be ordered by.
 pub(crate) const WATCH_SORT: [&str; 4] = [n_!("Popular"), n_!("A\u{2013}Z"), n_!("Newest"), n_!("Recently watched")];
 
-/// A Watch tab's chips: media type, sort, genre, provider and search
-/// (Fork-Seam: F-008; the games' chips come from [`Chip`], which has no fixed
-/// count).
-const WATCH_CHIPS: usize = 5;
 /// The steps of the Show chip (`show`, `favourites`): all, installed,
 /// favourites, not installed.
 const SHOW_STEPS: [(usize, bool); 4] = [(0, false), (1, false), (0, true), (2, false)];
@@ -268,40 +265,8 @@ impl Nav {
     }
 
     /// `group`: the name of the smart category picked, shown in the Category chip.
-    /// `watch` and `fixed_kind`: a Watch tab's own chips (Fork-Seam: F-008).
-    fn chips(
-        &self,
-        lib: &Library,
-        cats: &Categories,
-        search: &str,
-        group: Option<&str>,
-        watch: bool,
-        fixed_kind: Option<&str>,
-    ) -> Vec<(SharedString, SharedString)> {
+    fn chips(&self, lib: &Library, cats: &Categories, search: &str, group: Option<&str>) -> Vec<(SharedString, SharedString)> {
         let f = &self.filters;
-        if watch {
-            let kind = match fixed_kind {
-                Some("movie") => tr!("Movies"),
-                Some("series") => tr!("Series"),
-                _ => match f.kind {
-                    1 => tr!("Movies"),
-                    2 => tr!("Series"),
-                    _ => tr!("All"),
-                },
-            };
-            let genre = f.genre.clone().unwrap_or_else(|| tr!("Any genre").to_string());
-            let provider = f.provider.clone().unwrap_or_else(|| tr!("Any provider").to_string());
-            // The chip names the order the grid applies (`WATCH_SORT`, the same
-            // list the pad cycles): Popular is the feed's own order.
-            let sort = WATCH_SORT.get(f.sort).copied().unwrap_or(WATCH_SORT[0]);
-            return vec![
-                (tr!("Media type").into(), kind.into()),
-                (tr!("Sort").into(), tr(sort).into()),
-                (tr!("Genre").into(), genre.into()),
-                (tr!("Provider").into(), provider.into()),
-                (tr!("Search").into(), if search.is_empty() { "\u{2014}".into() } else { search.to_string().into() }),
-            ];
-        }
         let status = status_options(lib);
         let category = match (group, category_options(cats).get(f.category).cloned().flatten()) {
             (Some(name), _) => name.to_string(),
@@ -369,17 +334,6 @@ pub(super) fn jump_letter(letters: &[char], i: usize, forward: bool) -> usize {
         j -= 1;
     }
     j
-}
-
-/// Steps a Watch chip through "any" and the list's values: `None` → the first →
-/// … → the last → `None`. The selection is kept by **value**, so a page that
-/// adds a genre does not change which one is chosen.
-fn cycle_watch_value(current: &mut Option<String>, values: &[String]) {
-    let at = current.as_ref().and_then(|chosen| values.iter().position(|value| value == chosen));
-    *current = match at {
-        None => values.first().cloned(),
-        Some(last) => values.get(last + 1).cloned(),
-    };
 }
 
 /// Width of the game panel for a window `vw` design px wide.
@@ -492,10 +446,14 @@ impl CollectionView {
         let group = self.console.tab_navs.get(tab).map_or(0, |n| n.grid.filters.group);
         let group = group.checked_sub(1).and_then(|i| self.smart_groups.groups.get(i)).map(|g| g.name.clone());
         let cats = std::mem::take(&mut self.categories);
-        let watch = self.space == crate::collection::Space::Watch;
-        let fixed_kind = spec.source.strip_prefix("type:");
-        let nav = &mut self.tab_nav(tab).grid;
-        let chips = nav.chips(&lib, &cats, &search, group.as_deref(), watch, fixed_kind);
+        // Fork-Seam: F-008 — a Watch grid's chips are the Filters panel's own
+        // rows, so a catalogue tab shows its source's catalogs, orders and filters
+        // rather than the games' set.
+        let chips = if self.space == Space::Watch {
+            self.watch_chips()
+        } else {
+            self.tab_nav(tab).grid.chips(&lib, &cats, &search, group.as_deref())
+        };
         self.categories = cats;
         let nav = &mut self.tab_nav(tab).grid;
         nav.cols = cols;
@@ -751,6 +709,46 @@ impl CollectionView {
 
     pub(super) fn grid_pad(&mut self, tab: usize, spec: &TabSpec, pad: Pad, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(lib) = self.lib.clone() else { return false };
+        // Fork-Seam: F-008 — a Watch grid's bar is the Filters panel's own list:
+        // A opens the row's values (the search its keyboard), X resets the row,
+        // ◀ ▶ move along the bar, and Y opens the panel.
+        if self.space == Space::Watch {
+            if let Some(at) = self.tab_nav(tab).grid.toolbar {
+                let items = self.filter_items();
+                let at = at.min(items.len().saturating_sub(1));
+                let item = items[at];
+                let before = (self.tab_nav(tab).grid.filters.show, self.tab_nav(tab).grid.filters.favourites);
+                match pad {
+                    Pad::Left => self.tab_nav(tab).grid.toolbar = Some(at.saturating_sub(1)),
+                    Pad::Right => self.tab_nav(tab).grid.toolbar = Some((at + 1).min(items.len().saturating_sub(1))),
+                    Pad::Down if !self.grid_keys(tab, spec).is_empty() => self.tab_nav(tab).grid.toolbar = None,
+                    Pad::A if item == Item::Search => {
+                        self.console_search(window, cx);
+                        return true;
+                    }
+                    Pad::A => {
+                        self.open_watch_pick(item, window, cx);
+                        return true;
+                    }
+                    Pad::X => {
+                        self.watch_chip_reset(item, cx);
+                        return true;
+                    }
+                    Pad::Y => {
+                        self.open_console_filters(window, cx);
+                        return true;
+                    }
+                    _ => return false,
+                }
+                if !matches!(pad, Pad::Left | Pad::Right | Pad::Down) {
+                    let nav = &mut self.tab_nav(tab).grid;
+                    nav.index = 0;
+                    nav.restart = true;
+                    self.keep_grid_filters(tab, before);
+                }
+                return true;
+            }
+        }
         let nav = &self.tab_nav(tab).grid;
         let chips = Chip::all(&nav.filters);
         let chip = nav.toolbar.map(|i| chips[i.min(chips.len() - 1)]);
@@ -778,58 +776,9 @@ impl CollectionView {
         let keys = self.grid_keys(tab, spec);
         let wrap = look::theme().nav.wrap;
         let by_letter = self.grid_letters(tab);
-        let watch = self.space == crate::collection::Space::Watch;
-        // The Watch chips (media type, sort, genre, provider) act on the Watch
-        // filters; the genre and provider lists are the tab's own, the same the
-        // filter applies.
-        let watch_values = watch.then(|| {
-            let games = self.console_games(&spec.source);
-            (watch_sources::genres(&games), watch_sources::providers(&games))
-        });
         let nav = &mut self.tab_nav(tab).grid;
         let cols = nav.cols.max(1);
         let before = (nav.filters.show, nav.filters.favourites);
-        if let Some(chip) = nav.toolbar {
-            if let Some((genres, providers)) = watch_values.as_ref() {
-                match pad {
-                    Pad::Left => nav.toolbar = Some(chip.saturating_sub(1)),
-                    Pad::Right => nav.toolbar = Some((chip + 1).min(WATCH_CHIPS - 1)),
-                    Pad::Down if !keys.is_empty() => nav.toolbar = None,
-                    Pad::A => {
-                        let f = &mut nav.filters;
-                        match chip {
-                            // A fixed-kind tab (Movies / Series) has no type to choose.
-                            0 if !spec.source.starts_with("type:") => f.kind = (f.kind + 1) % 3,
-                            1 => f.sort = (f.sort + 1) % WATCH_SORT.len(),
-                            2 => cycle_watch_value(&mut f.genre, genres),
-                            3 => cycle_watch_value(&mut f.provider, providers),
-                            _ => {
-                                self.console_search(window, cx);
-                                return true;
-                            }
-                        }
-                    }
-                    Pad::X => {
-                        let f = &mut nav.filters;
-                        match chip {
-                            0 => f.kind = 0,
-                            1 => f.sort = 0,
-                            2 => f.genre = None,
-                            3 => f.provider = None,
-                            _ => self.console.search.clear(),
-                        }
-                    }
-                    _ => return false,
-                }
-                if !matches!(pad, Pad::Left | Pad::Right | Pad::Down) {
-                    let nav = &mut self.tab_nav(tab).grid;
-                    nav.index = 0;
-                    nav.restart = true;
-                    self.keep_grid_filters(tab, before);
-                }
-                return true;
-            }
-        }
         if let (Some(at), Some(chip)) = (nav.toolbar, chip) {
             match pad {
                 Pad::Left => nav.toolbar = Some(at.min(chips.len() - 1).saturating_sub(1)),
@@ -904,12 +853,22 @@ impl CollectionView {
     }
 
     pub(super) fn grid_hints(&self, tab: usize, _spec: &TabSpec) -> Vec<Hint> {
-        if let Some((nav, at)) = self.console.tab_navs.get(tab).and_then(|n| Some((&n.grid, n.grid.toolbar?))) {
-            let chips = Chip::all(&nav.filters);
-            // Sort, Status and Category list their values.
-            let a = match chips[at.min(chips.len() - 1)] {
-                Chip::Sort | Chip::Status | Chip::Category => tr!("Choose"),
-                _ => tr!("Change"),
+        if let Some(at) = self.console.tab_navs.get(tab).and_then(|n| n.grid.toolbar) {
+            let a = if self.space == Space::Watch {
+                // Fork-Seam: F-008 — a Watch chip opens its values' list; the
+                // search chip opens the keyboard.
+                let items = self.filter_items();
+                match items.get(at.min(items.len().saturating_sub(1))) {
+                    Some(Item::Search) | None => tr!("Type"),
+                    Some(_) => tr!("Choose"),
+                }
+            } else {
+                let chips = self.console.tab_navs.get(tab).map_or_else(Vec::new, |n| Chip::all(&n.grid.filters));
+                // Sort, Status and Category list their values.
+                match chips.get(at).copied() {
+                    Some(Chip::Sort | Chip::Status | Chip::Category) => tr!("Choose"),
+                    _ => tr!("Change"),
+                }
             };
             let mut h = vec![
                 crate::console::hint(Btn::A, a),
@@ -1017,26 +976,6 @@ mod tests {
         nav.index = 0;
         nav.follow_anchor(&keys(&["tt9", "tt8"]));
         assert_eq!(nav.index, 0);
-    }
-
-    /// A Watch filter is the **name**, not a slot in a list: a page that adds a
-    /// genre sorted before the chosen one must not change the filter.
-    #[test]
-    fn a_watch_filter_cycles_by_value() {
-        let values = ["Action", "Drama", "Horror"].map(str::to_owned);
-        let mut chosen = None;
-        cycle_watch_value(&mut chosen, &values);
-        assert_eq!(chosen.as_deref(), Some("Action"));
-
-        // The page lands a genre sorted before the chosen one.
-        let grown = ["Aardvark", "Action", "Drama", "Horror"].map(str::to_owned);
-        assert_eq!(chosen.as_deref(), Some("Action"), "the choice is a name, not an index");
-        cycle_watch_value(&mut chosen, &grown);
-        assert_eq!(chosen.as_deref(), Some("Drama"));
-        cycle_watch_value(&mut chosen, &grown);
-        assert_eq!(chosen.as_deref(), Some("Horror"));
-        cycle_watch_value(&mut chosen, &grown);
-        assert_eq!(chosen, None, "after the last value the chip returns to any");
     }
 
     /// The Category choice goes through "any", the manual categories and

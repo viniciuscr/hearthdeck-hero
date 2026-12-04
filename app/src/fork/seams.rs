@@ -145,8 +145,8 @@ const SEAMS: &[Seam] = &[
     Seam {
         file: "app/src/collection/console/layouts/grid.rs",
         register: &["F-008", "F-021"],
-        sites: &["Fork-Seam: F-008", "fn watch_keys", "const WATCH_CHIPS"],
-        why: "the grid's Watch filters, its own ordering (`watch_keys`) and its chips",
+        sites: &["Fork-Seam: F-008", "fn watch_keys", "self.watch_chips()"],
+        why: "the grid's Watch filters, its own ordering (`watch_keys`) and its chips, which are the panel's rows",
     },
     Seam {
         file: "app/src/collection/console/layouts/spotlight/mod.rs",

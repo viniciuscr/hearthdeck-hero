@@ -158,8 +158,10 @@ Every phase runs `cargo fmt --all -- --check`,
 - **Extensions reach the film page as upstream's console reaches a game's page**
   (F-025): a row in the action list opens the widget's own surface over the
   page, and the values an extension published for the title print as a small
-  block in the Details tab. The panel's filters open their values in upstream's
-  picker, and the Home draws the shelves extensions publish (the one shelf kind
+  block in the Details tab. A Watch tab's filter rows open their values in
+  upstream's picker, and the chip bar over the covers is that same row list — a
+  catalogue tab's chips are its source's catalogs, orders and filters, never the
+  games' set. The Home draws the shelves extensions publish (the one shelf kind
   a Watch theme may declare). No extension code is dispatched from the page's
   layouts.
 
