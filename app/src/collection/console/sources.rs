@@ -424,7 +424,57 @@ impl CollectionView {
                 }
             }
         }
+        // The extensions' own shelves, after the person's rails: what they
+        // publish for console mode and this library has. Settings → Extensions
+        // keeps the per-shelf off switch (`ext_shelf_hidden`), and a shelf with
+        // no title here takes no room.
+        shelves.extend(self.ext_watch_shelves(all));
         shelves
+    }
+
+    /// The extension shelves the Watch home draws: a theme's own, in its order,
+    /// then the rest the extensions publish, each with the titles this library
+    /// has and the surface its last tile opens. A shelf switched off in
+    /// Settings → Extensions, or with no title here, takes no room.
+    fn ext_watch_shelves(&self, all: &[&CollectionGame]) -> Vec<Shelf> {
+        // `ext:<id>.<shelf>` → the name its extension gave it.
+        let published = crate::console::ext_surface::ext_console_shelves();
+        let label_of = |kind: &str| published.iter().find(|(id, _)| id == kind).map(|(_, label)| label.clone());
+        // The theme's own order first (the one shelf kind a Watch theme may
+        // declare), then whatever else the extensions publish.
+        let mut kinds: Vec<(String, String)> = crate::console::look::theme()
+            .shelves
+            .iter()
+            .filter(|shelf| shelf.on)
+            .filter(|shelf| heronite_data::console_theme::parse_ext_ref(&shelf.kind).is_some())
+            .map(|shelf| (shelf.kind.clone(), shelf.title.clone()))
+            .collect();
+        kinds.extend(published.iter().cloned());
+        let by_key: HashMap<&str, &CollectionGame> = all.iter().map(|game| (game.key.as_str(), *game)).collect();
+        let mut out: Vec<Shelf> = Vec::new();
+        for (kind, title) in kinds {
+            if out.iter().any(|shelf| shelf.kind.as_ref() == kind.as_str()) || self.ext_shelf_hidden(&kind) {
+                continue;
+            }
+            let keys: Vec<SharedString> =
+                published_keys(&crate::console::ext_surface::ext_shelf_game_keys(&kind), |key| by_key.contains_key(key))
+                    .into_iter()
+                    .map(SharedString::from)
+                    .collect();
+            if keys.is_empty() {
+                continue;
+            }
+            // The theme's title wins when it wrote one; else the extension's.
+            let title = Some(title).filter(|title| !title.is_empty()).or_else(|| label_of(&kind)).unwrap_or_default();
+            out.push(Shelf {
+                title: SharedString::from(title),
+                total: keys.len(),
+                kind: SharedString::from(kind.clone()),
+                surface: crate::console::ext_surface::ext_shelf_surface(&kind),
+                keys,
+            });
+        }
+        out
     }
 
     /// The Shelf tab's rails, in order: where the person stopped (one rail per
@@ -586,6 +636,12 @@ fn continue_groups<'a, G>(items: impl Iterator<Item = (&'a str, &'a str, &'a str
     rails.into_iter().map(|(provider, _, title, games)| (format!("shelf:continue:{provider}"), title, games)).collect()
 }
 
+/// The published keys `has` names, in the published order: what an extension
+/// lists and this library holds.
+fn published_keys(published: &[String], has: impl Fn(&str) -> bool) -> Vec<String> {
+    published.iter().filter(|key| has(key.as_str())).cloned().collect()
+}
+
 /// A rail from the titles it holds.
 fn shelf(kind: String, title: String, games: Vec<&CollectionGame>) -> Shelf {
     let keys: Vec<SharedString> = games.iter().map(|game| SharedString::from(game.key.clone())).collect();
@@ -678,5 +734,17 @@ mod tests {
         let enabled = vec![rail("tmdb:popular:movie")];
         let marked = [("movie:tmdb:discover:Popular", "stremio:tt3")];
         assert!(collection_shelves(&enabled, marked.into_iter()).is_empty(), "only a rail's own mark is membership");
+    }
+
+    #[test]
+    fn an_extension_shelf_keeps_its_order_and_leaves_out_what_the_library_lacks() {
+        let published = ["stremio:tt2".to_string(), "stremio:gone".to_string(), "stremio:tt1".to_string()];
+        let here = ["stremio:tt1", "stremio:tt2"];
+        assert_eq!(
+            published_keys(&published, |key| here.contains(&key)),
+            ["stremio:tt2", "stremio:tt1"],
+            "the extension's order, only what this space has"
+        );
+        assert!(published_keys(&published, |_| false).is_empty(), "a shelf with no title here takes no room");
     }
 }

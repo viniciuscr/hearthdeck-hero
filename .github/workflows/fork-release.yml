@@ -165,7 +165,7 @@ jobs:
         env:
           HEARTHDECK_TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           HEARTHDECK_SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
-        run: cargo build --release -p heronite -p heronite-epic-login
+        run: cargo build --release -p heronite -p heronite-epic-login -p heronite-ext-host
       - name: Install nfpm
         run: |
           curl -fsSL -o "$RUNNER_TEMP/nfpm.tar.gz" \

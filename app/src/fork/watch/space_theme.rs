@@ -75,9 +75,13 @@ pub fn validate(mut theme: ConsoleTheme, space: Space) -> ConsoleTheme {
                     tab.name = tr!("Watch").to_string();
                 }
             }
-            // The first page is the rails Settings lists: a theme's shelves would
-            // be a second, invisible owner of the same screen.
-            theme.shelves.clear();
+            // The first page is the rails Settings lists: a theme's game shelves
+            // would be a second, invisible owner of the same screen. An
+            // extension's shelf is the one a theme may add here (F-025): it names
+            // titles the person's own rails cannot (`ext:<id>.<shelf>`), and the
+            // extension's own switch (Settings → Extensions) hides it wherever it
+            // is drawn.
+            theme.shelves.retain(|shelf| heronite_data::console_theme::parse_ext_ref(&shelf.kind).is_some());
             theme
         }
     }
@@ -278,6 +282,21 @@ mod tests {
         theme.shelves.push(ShelfSpec { kind: "provider:top-movies".into(), on: true, title: "Top movies".into() });
         let watch = present(theme, Space::Watch);
         assert!(watch.shelves.is_empty(), "Settings → Watch → Home owns the first page");
+    }
+
+    #[test]
+    fn a_theme_may_bring_an_extensions_shelf_to_watch() {
+        let mut theme = presets::classic();
+        theme.shelves.push(ShelfSpec { kind: "provider:top-movies".into(), on: true, title: "Top movies".into() });
+        theme.shelves.push(ShelfSpec { kind: "ext:cinema-plus.continue".into(), on: true, title: String::new() });
+        theme.shelves.push(ShelfSpec { kind: "ext:cinema-plus.new".into(), on: false, title: "New".into() });
+        let watch = present(theme, Space::Watch);
+        let kinds: Vec<&str> = watch.shelves.iter().map(|shelf| shelf.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            ["ext:cinema-plus.continue", "ext:cinema-plus.new"],
+            "an extension's shelf is the one the theme may place here; switched-off ones are kept for the switch, the home leaves them out"
+        );
     }
 
     #[test]

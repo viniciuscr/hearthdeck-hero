@@ -7,4 +7,5 @@
 
 pub(super) mod details;
 pub(super) mod episode;
+pub(super) mod extensions;
 pub(super) mod marks;

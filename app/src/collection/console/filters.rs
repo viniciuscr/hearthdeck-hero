@@ -205,7 +205,12 @@ impl CollectionView {
         // filters exist.
         if self.space == Space::Watch {
             if let Some(kind) = crate::collection::watch_catalog::feed_kind(&spec.source) {
-                let cycling = matches!(pad, Pad::Left | Pad::Right | Pad::A);
+                // A opens the list of every value (the picker); ◀ ▶ step it.
+                if pad == Pad::A && matches!(items[i], Item::Catalog | Item::Sort | Item::Filter(_)) {
+                    self.open_watch_pick(items[i], window, cx);
+                    return true;
+                }
+                let cycling = matches!(pad, Pad::Left | Pad::Right);
                 let catalogs = self.watch_catalogs_of(kind);
                 if cycling && !catalogs.is_empty() && matches!(items[i], Item::Catalog | Item::Sort | Item::Filter(_)) {
                     let source = self.watch_feed_source(kind);
@@ -213,13 +218,7 @@ impl CollectionView {
                     let sort = self.watch_feed_sort(kind);
                     let filters = self.watch_feed_filters(kind);
                     let descriptor = self.watch_descriptor(kind);
-                    let step = |at: usize, total: usize| {
-                        if pad == Pad::A {
-                            (at + 1) % total
-                        } else {
-                            layouts::step(at, total, pad.dir(), false)
-                        }
-                    };
+                    let step = |at: usize, total: usize| layouts::step(at, total, pad.dir(), false);
                     match items[i] {
                         Item::Catalog => {
                             let at = catalogs.iter().position(|(id, catalog)| *id == source && catalog.id == current).unwrap_or(0);
@@ -294,14 +293,19 @@ impl CollectionView {
             (Pad::A, Item::Show) => f.show = (f.show + 1) % SHOW.len(),
             (Pad::Left | Pad::Right | Pad::A, Item::Favourites) => f.favourites = !f.favourites,
             (Pad::Left | Pad::Right, Item::Pick(p)) => self.step_pick(p, &mut f, &spec.source, pad.dir()),
-            // Fork-Seam: F-008 — the Watch rows.
-            (Pad::Left | Pad::Right | Pad::A, Item::Sort) => f.sort = turn(f.sort, WATCH_SORT.len()),
+            // Fork-Seam: F-008 — the Watch rows. A opens the list of every value;
+            // ◀ ▶ step it.
+            (Pad::A, Item::Sort | Item::Genre | Item::Provider) => {
+                self.open_watch_pick(items[i], window, cx);
+                return true;
+            }
+            (Pad::Left | Pad::Right, Item::Sort) => f.sort = layouts::step(f.sort, WATCH_SORT.len(), pad.dir(), false),
             (Pad::Left | Pad::Right | Pad::A, Item::Kind) => f.kind = turn(f.kind, 3),
-            (Pad::Left | Pad::Right | Pad::A, Item::Genre) => {
+            (Pad::Left | Pad::Right, Item::Genre) => {
                 let at = f.genre.as_ref().and_then(|chosen| genres.iter().position(|genre| genre == chosen)).map_or(0, |i| i + 1);
                 f.genre = turn(at, genres.len() + 1).checked_sub(1).and_then(|i| genres.get(i).cloned());
             }
-            (Pad::Left | Pad::Right | Pad::A, Item::Provider) => {
+            (Pad::Left | Pad::Right, Item::Provider) => {
                 let at =
                     f.provider.as_ref().and_then(|chosen| providers.iter().position(|provider| provider == chosen)).map_or(0, |i| i + 1);
                 f.provider = turn(at, providers.len() + 1).checked_sub(1).and_then(|i| providers.get(i).cloned());
@@ -361,6 +365,10 @@ impl CollectionView {
             Some(Item::Search) => vec![hint(Btn::A, tr!("Type"))],
             Some(Item::Favourites) => vec![hint(Btn::A, tr!("Change"))],
             Some(Item::Pick(_)) => vec![hint(Btn::A, tr!("Choose")), hint(Btn::LeftRight, tr!("Change"))],
+            // Fork-Seam: F-008 — the Watch rows with a list open the picker on A.
+            Some(Item::Catalog | Item::Sort | Item::Filter(_) | Item::Genre | Item::Provider) if self.space == Space::Watch => {
+                vec![hint(Btn::A, tr!("Choose")), hint(Btn::LeftRight, tr!("Change"))]
+            }
             _ => vec![hint(Btn::LeftRight, tr!("Change"))],
         };
         h.push(hint(Btn::X, tr!("Reset all")));

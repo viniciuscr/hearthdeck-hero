@@ -155,6 +155,13 @@ Every phase runs `cargo fmt --all -- --check`,
   instead of being hooked.
 - **Styles mirror a vocabulary, not pixels.** A Watch style is not a copy of
   upstream's implementation; it is the same arrangement, drawn by the page.
+- **Extensions reach the film page as upstream's console reaches a game's page**
+  (F-025): a row in the action list opens the widget's own surface over the
+  page, and the values an extension published for the title print as a small
+  block in the Details tab. The panel's filters open their values in upstream's
+  picker, and the Home draws the shelves extensions publish (the one shelf kind
+  a Watch theme may declare). No extension code is dispatched from the page's
+  layouts.
 
 ## 8. Known film-shaped defects this work fixes (Phase 1)
 

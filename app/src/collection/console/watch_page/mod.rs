@@ -39,6 +39,7 @@ use engine::{focused_episode, mark_at, mark_route, marks_len, rail_press, rail_r
 mod sections;
 use sections::details::{detail_lines, facts_line, title_status, watched_line};
 use sections::episode::{episode_card, episode_row};
+use sections::extensions::ext_data_sections;
 
 mod style;
 
@@ -427,6 +428,9 @@ impl CollectionView {
                 if failed {
                     about = about.child(div().text_size(u(14.)).text_color(theme::text_dim()).child(tr!("Details unavailable right now.")));
                 }
+                // The extensions' data for this title (F-025): a small block per
+                // extension that published a value for it.
+                about = about.children(ext_data_sections(&g.key));
                 about.into_any_element()
             }
             DetailTab::Streams => {
@@ -867,7 +871,17 @@ impl CollectionView {
     /// The page's rows: Play, then for a series the season row and that
     /// season's episodes. The marks and the streams are not rows: the marks are
     /// the icons above the list, and the streams are the card's second tab.
+    /// The page's rows: the title's own (Play, the season and episode picker),
+    /// then one row per console widget an extension offers for it, which opens
+    /// the widget's surface over the page.
     fn watch_rows(&mut self, game: &CollectionGame, details: Option<&TitleDetails>, locale: DateLocale) -> Vec<Row> {
+        let mut rows = self.watch_title_rows(game, details, locale);
+        rows.extend(self.console_widget_rows());
+        rows
+    }
+
+    /// The title's own rows, without the extensions'.
+    fn watch_title_rows(&mut self, game: &CollectionGame, details: Option<&TitleDetails>, locale: DateLocale) -> Vec<Row> {
         // A title no source here has: one line, and nothing that pretends it can
         // play or be marked (there is no local record to mark).
         if crate::fork::watch::sources::imported(game) {
@@ -933,6 +947,8 @@ impl CollectionView {
             }
             rows
         };
+        // An extension's console widget for this title, above "Full page".
+        rows.extend(self.console_widget_rows());
         rows.push(Row::action("full", tr!("Full page")).icon(Icon::OpenInNew));
         rows
     }
@@ -966,12 +982,16 @@ impl CollectionView {
                 self.watch_set_full(true);
                 cx.notify();
             }
-            _ => {}
+            _ => {
+                // An extension's widget row from the sheet.
+                self.run_ext_game_row(game, id, cx);
+            }
         }
     }
 
     /// A on a row of the list: Play starts the best of the picked title or
-    /// episode, an episode row starts that episode's.
+    /// episode, an episode row starts that episode's, and anything else is an
+    /// extension's (a console widget opens, a game-menu item runs).
     fn watch_press_row(&mut self, game: &CollectionGame, id: &str, cx: &mut Context<Self>) {
         if id == "primary" {
             let video = self.watch_picked_video(game);
@@ -980,7 +1000,11 @@ impl CollectionView {
         }
         if let Some(index) = id.strip_prefix("episode:").and_then(|index| index.parse::<usize>().ok()) {
             self.watch_press_episode(game, index, cx);
+            return;
         }
+        // The extensions' rows: `run_ext_game_row` runs the one whose id it is,
+        // and does nothing for an id it does not know.
+        self.run_ext_game_row(game, id, cx);
     }
 
     /// A on an episode: it becomes the pick and its best stream starts at once.

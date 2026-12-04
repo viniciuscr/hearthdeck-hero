@@ -1424,6 +1424,11 @@ Fork-owned code (`crates/watch*`,
 `app/src/collection/watch_service.rs`, `app/src/fork/watch/**`, this document)
 is not a deviation and is not listed here; only upstream files are.
 
+v2.1.0's extension surfaces are F-025: the Watch panel opens a filter's values in
+upstream's console picker, the Home draws the shelves extensions publish (a theme
+may declare one, `ext:<id>.<shelf>`), and a film page offers their console
+widgets as rows and prints the values they published for the title.
+
 ## Phase 0 probe checklist
 
 1. `GET http://127.0.0.1:11470/settings` with the Stremio service running;

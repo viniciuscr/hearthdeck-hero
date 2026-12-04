@@ -4,12 +4,14 @@
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_i18n::{tr, trc};
-use heronite_watch::catalog::CatalogSort;
+use heronite_watch::catalog::{CatalogDescriptor, CatalogSort};
 
 use super::filters::{segments, Item};
+use super::layouts::WATCH_SORT;
 use crate::collection::CollectionView;
 use crate::console::kit::{self, u};
 use crate::console::motion;
+use crate::console::picker::{Choice, Picked, Picker};
 use crate::console::pointer::{self, Clickable};
 use crate::console::Pad;
 use crate::fork::watch::sources as watch_sources;
@@ -112,27 +114,7 @@ impl CollectionView {
             let source = self.watch_feed_source(kind);
             let chosen = self.watch_feed_catalog(kind);
             let at = catalogs.iter().position(|(id, catalog)| *id == source && catalog.id == chosen).unwrap_or(0);
-            // A chip names its source only when more than one source is on, so a
-            // single-source setup reads as it always did.
-            let several = {
-                let mut sources: Vec<&str> = catalogs.iter().map(|(id, _)| id.as_str()).collect();
-                sources.sort_unstable();
-                sources.dedup();
-                sources.len() > 1
-            };
-            let names: Vec<SharedString> = catalogs
-                .iter()
-                .map(|(id, catalog)| {
-                    let name = catalog_name(id, &catalog.id, &catalog.name);
-                    let source = self.watch_source_name(id);
-                    // A chip names its source only when more than one source is
-                    // on, and not when its catalog already says it ("Trending on
-                    // Simkl" needs no "Simkl ·" in front).
-                    let label = if several && !name.contains(source.as_str()) { format!("{source} · {name}") } else { name.to_string() };
-                    SharedString::from(label)
-                })
-                .collect();
-            let labels: Vec<(SharedString, Option<usize>)> = names.into_iter().map(|name| (name, None)).collect();
+            let labels: Vec<(SharedString, Option<usize>)> = self.catalog_labels(&catalogs).into_iter().map(|name| (name, None)).collect();
             rows.push((None, kit::caption(tr!("Catalog")).into_any_element()));
             rows.push((
                 Some(Item::Catalog),
@@ -296,6 +278,187 @@ impl CollectionView {
                 .into_any_element(),
         )
     }
+
+    /// The catalogs a Watch tab browses, named as the panel names them: a
+    /// source's name in front only when more than one source offers catalogs, and
+    /// never when the catalog's own name already carries it ("Trending on Simkl"
+    /// needs no "Simkl ·" in front).
+    fn catalog_labels(&self, catalogs: &[(String, CatalogDescriptor)]) -> Vec<SharedString> {
+        let mut sources: Vec<&str> = catalogs.iter().map(|(id, _)| id.as_str()).collect();
+        sources.sort_unstable();
+        sources.dedup();
+        let several = sources.len() > 1;
+        catalogs
+            .iter()
+            .map(|(id, catalog)| {
+                let name = catalog_name(id, &catalog.id, &catalog.name);
+                let source = self.watch_source_name(id);
+                catalog_chip(several, &source, name)
+            })
+            .collect()
+    }
+
+    /// A on a Watch row that has a list: every value at once, the current one
+    /// checked, each with how many titles of the tab it would show where that
+    /// is one pass over them. The pick applies at once; B closes it unchanged.
+    pub(super) fn open_watch_pick(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+        let (target, spec) = self.filters_target();
+        let games = self.console_games(&spec.source);
+        let f = self.tab_nav(target).grid.filters.clone();
+        let catalog_kind = crate::collection::watch_catalog::feed_kind(&spec.source);
+        let mut counts: Option<Vec<usize>> = None;
+        let (title, values, current): (SharedString, Vec<SharedString>, usize) = match item {
+            Item::Genre => {
+                let genres = watch_sources::genres(&games);
+                let mut values: Vec<SharedString> = vec![tr!("Any genre").into()];
+                values.extend(genres.iter().map(|genre| SharedString::from(genre.clone())));
+                counts = Some(
+                    std::iter::once(games.len())
+                        .chain(genres.iter().map(|genre| games.iter().filter(|game| watch_sources::has_genre(game, genre)).count()))
+                        .collect(),
+                );
+                let current = choice_index(f.genre.as_deref(), &genres);
+                (tr!("Genre").into(), values, current)
+            }
+            Item::Provider => {
+                let providers = watch_sources::providers(&games);
+                let mut values: Vec<SharedString> = vec![tr!("Any provider").into()];
+                values.extend(providers.iter().map(|provider| SharedString::from(provider.clone())));
+                counts = Some(
+                    std::iter::once(games.len())
+                        .chain(providers.iter().map(|provider| games.iter().filter(|game| game.source_label == *provider).count()))
+                        .collect(),
+                );
+                let current = choice_index(f.provider.as_deref(), &providers);
+                (tr!("Provider").into(), values, current)
+            }
+            Item::Sort => match catalog_kind {
+                Some(kind) => {
+                    let sorts = self.watch_descriptor(kind).map(|(_, descriptor)| descriptor.sorts).unwrap_or_default();
+                    let order = self.watch_feed_sort(kind);
+                    let current = sorts.iter().position(|sort| *sort == order).unwrap_or(0);
+                    let values: Vec<SharedString> = sorts.iter().map(|sort| sort_name(*sort)).collect();
+                    (tr!("Sort").into(), values, current)
+                }
+                None => {
+                    let values: Vec<SharedString> = WATCH_SORT.iter().map(|label| tr(label).into()).collect();
+                    (tr!("Sort").into(), values, f.sort.min(WATCH_SORT.len() - 1))
+                }
+            },
+            Item::Catalog => {
+                let Some(kind) = catalog_kind else { return };
+                let catalogs = self.watch_catalogs_of(kind);
+                if catalogs.is_empty() {
+                    return;
+                }
+                let (source, chosen) = (self.watch_feed_source(kind), self.watch_feed_catalog(kind));
+                let current = catalogs.iter().position(|(id, catalog)| *id == source && catalog.id == chosen).unwrap_or(0);
+                let values = self.catalog_labels(&catalogs);
+                (tr!("Catalog").into(), values, current)
+            }
+            Item::Filter(index) => {
+                let Some(kind) = catalog_kind else { return };
+                let Some((_, descriptor)) = self.watch_descriptor(kind) else { return };
+                let Some(filter) = descriptor.filters.get(index).cloned() else { return };
+                let chosen = self.watch_feed_filters(kind).into_iter().find(|(id, _)| *id == filter.id).map(|(_, value)| value);
+                let mut values: Vec<SharedString> = Vec::new();
+                // An optional filter has "All" before its values; a required one
+                // has no empty state.
+                if !filter.required {
+                    values.push(tr!("All").into());
+                }
+                values.extend(filter.values.iter().map(|value| filter_value(&filter.id, value)));
+                let (current, _) = crate::collection::watch_catalog::filter_steps(&filter, chosen.as_deref());
+                (filter_label(&filter.id, &filter.label), values, current)
+            }
+            _ => return,
+        };
+        let choices: Vec<Choice> = values
+            .into_iter()
+            .enumerate()
+            .map(|(index, label)| Choice { label, count: counts.as_ref().and_then(|counts| counts.get(index).copied()) })
+            .collect();
+        let picker = cx.new(|_| Picker::new(title, choices, current));
+        let sub = cx.subscribe_in(&picker, window, move |this, _, ev: &Picked, _, cx| {
+            this.close_console_overlay(cx);
+            this.pick_watch_value(item, ev.0, cx);
+        });
+        self.open_console_overlay(&picker, sub, cx);
+    }
+
+    /// The value `index` of the list [`open_watch_pick`](Self::open_watch_pick)
+    /// showed for `item`: applied to the tab at once.
+    pub(super) fn pick_watch_value(&mut self, item: Item, index: usize, cx: &mut Context<Self>) {
+        let (target, spec) = self.filters_target();
+        let catalog_kind = crate::collection::watch_catalog::feed_kind(&spec.source);
+        match item {
+            Item::Genre | Item::Provider => {
+                let games = self.console_games(&spec.source);
+                let before = self.tab_nav(target).grid.filters.clone();
+                if item == Item::Genre {
+                    self.tab_nav(target).grid.filters.genre = choice_value(index, &watch_sources::genres(&games));
+                } else {
+                    self.tab_nav(target).grid.filters.provider = choice_value(index, &watch_sources::providers(&games));
+                }
+                if self.tab_nav(target).grid.filters != before {
+                    self.keep_grid_filters(target, (before.show, before.favourites));
+                    self.console_show_filtered();
+                }
+            }
+            Item::Sort => match catalog_kind {
+                Some(kind) => {
+                    let Some(order) = self.watch_descriptor(kind).and_then(|(_, descriptor)| descriptor.sorts.get(index).copied()) else {
+                        return;
+                    };
+                    let (source, catalog, filters) =
+                        (self.watch_feed_source(kind), self.watch_feed_catalog(kind), self.watch_feed_filters(kind));
+                    self.watch_feed_select(kind, source, catalog, order, filters, cx);
+                }
+                None => {
+                    let before = self.tab_nav(target).grid.filters.clone();
+                    self.tab_nav(target).grid.filters.sort = index.min(WATCH_SORT.len() - 1);
+                    if self.tab_nav(target).grid.filters != before {
+                        self.keep_grid_filters(target, (before.show, before.favourites));
+                        self.console_show_filtered();
+                    }
+                }
+            },
+            Item::Catalog => {
+                let Some(kind) = catalog_kind else { return };
+                let Some((chosen_source, chosen)) = self.watch_catalogs_of(kind).get(index).cloned() else { return };
+                let sort = self.watch_feed_sort(kind);
+                let mut kept: Vec<(String, String)> = self
+                    .watch_feed_filters(kind)
+                    .into_iter()
+                    .filter(|(id, _)| chosen.filters.iter().any(|filter| filter.id == *id))
+                    .collect();
+                // A catalog that cannot be asked without a filter takes its first
+                // value, or its chip would browse nothing.
+                for filter in &chosen.filters {
+                    if filter.required && !kept.iter().any(|(id, _)| *id == filter.id) {
+                        if let Some(value) = filter.values.first() {
+                            kept.push((filter.id.clone(), value.clone()));
+                        }
+                    }
+                }
+                let order = if chosen.sorts.contains(&sort) { sort } else { chosen.sorts.first().copied().unwrap_or_default() };
+                self.watch_feed_select(kind, chosen_source, chosen.id, order, kept, cx);
+            }
+            Item::Filter(filter_index) => {
+                let Some(kind) = catalog_kind else { return };
+                let Some((_, descriptor)) = self.watch_descriptor(kind) else { return };
+                let Some(filter) = descriptor.filters.get(filter_index).cloned() else { return };
+                let mut kept: Vec<(String, String)> =
+                    self.watch_feed_filters(kind).into_iter().filter(|(id, _)| *id != filter.id).collect();
+                if let Some(value) = crate::collection::watch_catalog::filter_at(&filter, index) {
+                    kept.push((filter.id.clone(), value.to_owned()));
+                }
+                let (source, catalog, sort) = (self.watch_feed_source(kind), self.watch_feed_catalog(kind), self.watch_feed_sort(kind));
+                self.watch_feed_select(kind, source, catalog, sort, kept, cx);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A catalog's chip: the ids we know read in the person's language, anything
@@ -361,9 +524,30 @@ fn filter_value(id: &str, value: &str) -> SharedString {
     }
 }
 
+/// Where a chosen value sits among the values a row lists, "any" first: `0` is
+/// any, `1` the first value. A name the titles no longer have reads as any.
+fn choice_index(chosen: Option<&str>, values: &[String]) -> usize {
+    chosen.and_then(|chosen| values.iter().position(|value| value == chosen)).map_or(0, |index| index + 1)
+}
+
+/// The value a picker index picks, "any" first: `None` is any, or past the list.
+fn choice_value(index: usize, values: &[String]) -> Option<String> {
+    index.checked_sub(1).and_then(|index| values.get(index).cloned())
+}
+
+/// A catalog's chip: its own name, with the source's in front only when more
+/// than one source offers catalogs and the name does not already carry it.
+fn catalog_chip(several: bool, source: &str, name: SharedString) -> SharedString {
+    if several && !name.contains(source) {
+        SharedString::from(format!("{source} · {name}"))
+    } else {
+        name
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{catalog_name, filter_label, filter_value};
+    use super::{catalog_chip, catalog_name, choice_index, choice_value, filter_label, filter_value};
 
     use core::prelude::v1::test;
 
@@ -398,5 +582,23 @@ mod tests {
             "Trending",
             "the labels are keyed by source too: another source's `trending` is its own word"
         );
+    }
+
+    #[test]
+    fn a_choice_list_starts_with_any_and_reads_the_value_back() {
+        let values = vec!["Drama".to_string(), "Comedy".to_string()];
+        assert_eq!(choice_index(None, &values), 0);
+        assert_eq!(choice_index(Some("Comedy"), &values), 2);
+        assert_eq!(choice_index(Some("Gone"), &values), 0, "a name the titles no longer have is any");
+        assert_eq!(choice_value(0, &values), None, "the first row is any");
+        assert_eq!(choice_value(1, &values), Some("Drama".to_string()));
+        assert_eq!(choice_value(3, &values), None, "past the list");
+    }
+
+    #[test]
+    fn a_catalog_names_its_source_only_when_it_has_to() {
+        assert_eq!(catalog_chip(true, "TMDB", "Popular".into()).as_ref(), "TMDB · Popular");
+        assert_eq!(catalog_chip(true, "TMDB", "Trending on TMDB".into()).as_ref(), "Trending on TMDB", "the name already says it");
+        assert_eq!(catalog_chip(false, "TMDB", "Popular".into()).as_ref(), "Popular", "one source needs no name in front");
     }
 }
