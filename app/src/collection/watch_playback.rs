@@ -1106,11 +1106,11 @@ impl CollectionView {
         let style = crate::console::themes::read_for(&self.app_paths, super::Space::Watch, |prefs| {
             crate::fork::watch::page_config::read(prefs).style
         });
-        self.watch.tab = if style == crate::fork::watch::page_config::PageStyle::Tabs { DetailTab::Streams } else { DetailTab::Details };
-        // Hero opens on its marks; the others on the list or the sheet.
-        if style == crate::fork::watch::page_config::PageStyle::Hero {
-            self.watch.pane = Pane::Marks;
-        }
+        // Every arrangement opens on the details; only where the pad goes depends
+        // on it (`watch_opening`). A page used to open on Streams in Tabs.
+        let (tab, pane) = watch_opening(style);
+        self.watch.tab = tab;
+        self.watch.pane = pane;
     }
 
     /// The watched mark the page last drew (`None` when the row has none), which
@@ -1568,6 +1568,19 @@ fn tab_pane(tab: DetailTab) -> Pane {
     }
 }
 
+/// Where a page opens, by its arrangement: **the details**, with the pad where
+/// that arrangement puts its content — the list beside the card (Stage, Stage
+/// Wide, Sheet), the card itself in Tabs (it is the only pane), or the marks in
+/// Hero. A title is read before its streams.
+fn watch_opening(style: crate::fork::watch::page_config::PageStyle) -> (DetailTab, Pane) {
+    use crate::fork::watch::page_config::PageStyle;
+    match style {
+        PageStyle::Hero => (DetailTab::Details, Pane::Marks),
+        PageStyle::Tabs => (DetailTab::Details, Pane::Card),
+        PageStyle::Stage | PageStyle::StageWide | PageStyle::Sheet => (DetailTab::Details, Pane::List),
+    }
+}
+
 /// The episode the picker shows: the chosen one of the chosen season.
 pub(super) fn picked_episode(details: &TitleDetails, selection: Selection) -> Option<&Episode> {
     let season = details.seasons().get(selection.season).copied()?;
@@ -1644,6 +1657,18 @@ mod tests {
     use super::*;
     // `gpui_kit::*` brings gpui's `test` macro into scope.
     use core::prelude::v1::test;
+
+    #[test]
+    fn a_page_opens_on_its_details_and_the_pad_goes_where_the_style_puts_the_content() {
+        use crate::fork::watch::page_config::PageStyle;
+        for style in PageStyle::ALL.iter().copied() {
+            assert_eq!(watch_opening(style).0, DetailTab::Details, "{style:?} opens on the details, never the streams");
+        }
+        assert_eq!(watch_opening(PageStyle::Tabs).1, Pane::Card, "Tabs' only pane is the card");
+        assert_eq!(watch_opening(PageStyle::Stage).1, Pane::List, "the list holds the pad beside the card");
+        assert_eq!(watch_opening(PageStyle::Sheet).1, Pane::List);
+        assert_eq!(watch_opening(PageStyle::Hero).1, Pane::Marks, "Hero opens on its marks");
+    }
 
     fn stream(name: &str, description: &str, seeders: u32, size: u64) -> StreamChoice {
         StreamChoice {
