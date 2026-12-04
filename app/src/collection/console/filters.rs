@@ -40,6 +40,18 @@ use crate::ui::icon;
 /// The labels of the Grid's `SHOW`, short enough for a third of the panel.
 const SHOW_LABELS: [&str; 3] = [n_!("All"), n_!("Installed"), n_!("Not installed")];
 
+/// The catalogue filters a Watch tab keeps, in this order: what a console person
+/// browses by. The rest a source declares (length, language, adult, a show's
+/// status, a network, a country) stay on its own screens; a console panel is a
+/// panel, not a form.
+const KEY_FILTERS: [&str; 3] = ["genre", "year", "rating"];
+
+/// The indices of [`KEY_FILTERS`] in a catalogue's own filter list, in that
+/// order; a source that declares none of them shows none.
+fn key_filter_indices(filters: &[heronite_watch::catalog::CatalogFilter]) -> Vec<usize> {
+    KEY_FILTERS.iter().filter_map(|id| filters.iter().position(|filter| filter.id == *id)).collect()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Item {
     Search,
@@ -138,19 +150,17 @@ impl CollectionView {
             let mut v = vec![Item::Search];
             if let Some(kind) = crate::collection::watch_catalog::feed_kind(&spec.source) {
                 // A catalog tab is browsed by what the provider declares: its
-                // catalogs, the orders it can page by, and its own filters — none
-                // of which a search carries (TMDB's `/search` takes no discover
-                // filters), so the panel keeps only the field while one is typed.
+                // catalogs, the orders it can page by, and the key filters a
+                // console browses by (genre, year, rating) — none of which a search
+                // carries (TMDB's `/search` takes no discover filters), so the
+                // panel keeps only the field while one is typed.
                 if self.console.search.trim().is_empty() && !self.watch_catalogs_of(kind).is_empty() {
                     v.push(Item::Catalog);
-                    let descriptor = self.watch_descriptor(kind);
-                    if descriptor.as_ref().is_some_and(|(_, descriptor)| descriptor.sorts.len() > 1) {
-                        v.push(Item::Sort);
-                    }
-                    if let Some((_, descriptor)) = descriptor.as_ref() {
-                        for index in 0..descriptor.filters.len() {
-                            v.push(Item::Filter(index));
+                    if let Some((_, descriptor)) = self.watch_descriptor(kind) {
+                        if descriptor.sorts.len() > 1 {
+                            v.push(Item::Sort);
                         }
+                        v.extend(key_filter_indices(&descriptor.filters).into_iter().map(Item::Filter));
                     }
                 }
                 return v;
@@ -588,7 +598,7 @@ pub(super) fn segments(options: &[(SharedString, Option<usize>)], current: usize
 
 #[cfg(test)]
 mod tests {
-    use super::filters_own_list;
+    use super::{filters_own_list, key_filter_indices};
     use heronite_data::console_theme::Layout;
 
     #[test]
@@ -597,5 +607,18 @@ mod tests {
         for l in [Layout::Spotlight, Layout::Cinema, Layout::Carousel, Layout::Shelves, Layout::Dashboard, Layout::Xbox] {
             assert!(!filters_own_list(l), "{l:?}");
         }
+    }
+
+    #[test]
+    fn a_catalogue_keeps_only_the_key_filters() {
+        use heronite_watch::catalog::CatalogFilter;
+        let filter = |id: &str| CatalogFilter { id: id.to_owned(), label: id.to_owned(), values: vec!["a".to_owned()], required: false };
+        // TMDB's order: length, genre, adult, rating, year, status.
+        let tmdb = ["length", "genre", "adult", "rating", "year", "status"].map(filter);
+        assert_eq!(key_filter_indices(&tmdb), [1, 4, 3], "genre, year, rating — the order the panel draws");
+        // Simkl's: network, country, genre, year.
+        let simkl = ["network", "country", "genre", "year"].map(filter);
+        assert_eq!(key_filter_indices(&simkl), [2, 3], "the ones it has, in the panel's order");
+        assert!(key_filter_indices(&[filter("network")]).is_empty(), "a source with none of them shows none");
     }
 }

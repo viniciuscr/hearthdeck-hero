@@ -160,10 +160,11 @@ Every phase runs `cargo fmt --all -- --check`,
   page, and the values an extension published for the title print as a small
   block in the Details tab. A Watch tab's filter rows open their values in
   upstream's picker, and the chip bar over the covers is that same row list — a
-  catalogue tab's chips are its source's catalogs, orders and filters, never the
-  games' set. The Home draws the shelves extensions publish (the one shelf kind
-  a Watch theme may declare). No extension code is dispatched from the page's
-  layouts.
+  catalogue tab's chips are its source's catalogs, its orders and the key filters
+  it declares (**genre, year, rating**; the rest of a source's form stays on its
+  own screens), never the games' set. The Home draws the shelves extensions
+  publish (the one shelf kind a Watch theme may declare). No extension code is
+  dispatched from the page's layouts.
 
 ## 8. Known film-shaped defects this work fixes (Phase 1)
 

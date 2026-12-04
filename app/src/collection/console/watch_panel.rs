@@ -46,11 +46,6 @@ impl CollectionView {
         let shown = self.grid_keys(target, &spec).len();
         let f = self.tab_nav(target).grid.filters.clone();
         let search = self.console.search.clone();
-        // A search is a search: TMDB's `/search` takes no discover filters, so
-        // the browse controls are hidden while one is typed instead of being
-        // shown and ignored.
-        let searching = !search.trim().is_empty();
-        let fixed = spec.source.starts_with("type:");
 
         let tint = |on: bool| -> Hsla {
             if on {
@@ -96,7 +91,9 @@ impl CollectionView {
         // focuses (a caption focuses nothing). A row's place in this list is its
         // child index, which is what the list scrolls to.
         let mut rows: Vec<(Option<Item>, AnyElement)> = vec![(Some(Item::Search), field.into_any_element())];
-        if !fixed {
+        // Every row below is one `filter_items()` entry, so the panel draws what
+        // the chip bar over the covers draws, in the same order.
+        if items.contains(&Item::Kind) {
             rows.push((None, kit::caption(tr!("Media type")).into_any_element()));
             rows.push((
                 Some(Item::Kind),
@@ -108,7 +105,7 @@ impl CollectionView {
         // the orders it can page by (hidden when there is only one) and its own
         // filters. A search carries none of them, so it keeps the field alone.
         let catalog_kind = crate::collection::watch_catalog::feed_kind(&spec.source);
-        if let Some(kind) = catalog_kind.filter(|_| !searching) {
+        if let Some(kind) = catalog_kind.filter(|_| items.contains(&Item::Catalog)) {
             let catalogs = self.watch_catalogs_of(kind);
             let source = self.watch_feed_source(kind);
             let chosen = self.watch_feed_catalog(kind);
@@ -121,7 +118,7 @@ impl CollectionView {
                     .into_any_element(),
             ));
             if let Some((_, descriptor)) = self.watch_descriptor(kind) {
-                if descriptor.sorts.len() > 1 {
+                if items.contains(&Item::Sort) {
                     let order = self.watch_feed_sort(kind);
                     let at = descriptor.sorts.iter().position(|sort| *sort == order).unwrap_or(0);
                     let options: Vec<(SharedString, Option<usize>)> =
@@ -133,7 +130,9 @@ impl CollectionView {
                             .into_any_element(),
                     ));
                 }
-                for (index, filter) in descriptor.filters.iter().enumerate() {
+                for item in items.iter().copied() {
+                    let Item::Filter(index) = item else { continue };
+                    let Some(filter) = descriptor.filters.get(index) else { continue };
                     let chosen_value = self.watch_feed_filters(kind).into_iter().find(|(id, _)| *id == filter.id).map(|(_, value)| value);
                     // A required filter has no empty state: it always shows one of
                     // its values (the first, when nothing was chosen, which is what
@@ -167,13 +166,15 @@ impl CollectionView {
             }
         } else if catalog_kind.is_none() {
             // Not a catalog tab: the local filters and sorts are the ones to show.
-            rows.push((None, kit::caption(tr!("Sort")).into_any_element()));
-            rows.push((
-                Some(Item::Sort),
-                segments(&sorts, f.sort, focus == Item::Sort, |k| to(Item::Sort, &pointer::along(f.sort, k, Pad::Left, Pad::Right)))
-                    .into_any_element(),
-            ));
-            if !genres.is_empty() {
+            if items.contains(&Item::Sort) {
+                rows.push((None, kit::caption(tr!("Sort")).into_any_element()));
+                rows.push((
+                    Some(Item::Sort),
+                    segments(&sorts, f.sort, focus == Item::Sort, |k| to(Item::Sort, &pointer::along(f.sort, k, Pad::Left, Pad::Right)))
+                        .into_any_element(),
+                ));
+            }
+            if items.contains(&Item::Genre) && !genres.is_empty() {
                 let at = f.genre.as_ref().and_then(|chosen| genres.iter().position(|genre| genre == chosen));
                 let on = focus == Item::Genre;
                 rows.push((
@@ -196,7 +197,7 @@ impl CollectionView {
                     .into_any_element(),
                 ));
             }
-            if !providers.is_empty() {
+            if items.contains(&Item::Provider) && !providers.is_empty() {
                 let at = f.provider.as_ref().and_then(|chosen| providers.iter().position(|provider| provider == chosen));
                 let on = focus == Item::Provider;
                 rows.push((
