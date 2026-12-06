@@ -4230,6 +4230,7 @@ dependencies = [
  "chrono",
  "heronite-data",
  "heronite-watch-addon",
+ "heronite-watch-animeids",
  "heronite-watch-catalogs",
  "heronite-watch-core",
  "heronite-watch-metadata",
@@ -4258,13 +4259,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "heronite-watch-anilist"
+version = "2.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "heronite-watch-animeids",
+ "heronite-watch-core",
+ "log",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "heronite-watch-animeids"
 version = "2.1.0"
 dependencies = [
  "anyhow",
  "heronite-watch-core",
+ "log",
  "serde",
  "serde_json",
+ "tempfile",
  "url",
 ]
 
@@ -4290,6 +4307,21 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+ "url",
+]
+
+[[package]]
+name = "heronite-watch-mal"
+version = "2.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "getrandom 0.3.4",
+ "heronite-watch-animeids",
+ "heronite-watch-core",
+ "log",
+ "serde",
+ "serde_json",
  "url",
 ]
 
@@ -4345,6 +4377,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "url",
 ]
 
 [[package]]

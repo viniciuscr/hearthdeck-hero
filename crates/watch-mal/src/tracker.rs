@@ -1,0 +1,470 @@
+//! Delivering events to a MyAnimeList list.
+//!
+//! One anime entry holds a status and a count of watched episodes
+//! (`my_list_status`), so an event becomes a read of the entry and, when it
+//! changes anything, one `PUT` (or `DELETE`). Reading first is what keeps the
+//! tracker from ever lowering a count the person raised elsewhere.
+//!
+//! MAL does not publish a rate limit, and a 403 can mean "DoS detected" rather
+//! than "forbidden", so requests are spaced at least [`GAP`] apart across the
+//! whole process, and a 403 is retried later instead of dropped.
+//! <https://myanimelist.net/apiconfig/references/api/v2>
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use serde::Deserialize;
+use url::Url;
+
+use heronite_watch_animeids::resolve;
+use heronite_watch_core::http::Transport;
+use heronite_watch_core::tracker::{Delivery, ListChange, TrackEvent, TrackedTitle, TrackedView, TrackedWatch, WatchTracker};
+
+/// MAL's API root.
+pub const API: &str = "https://api.myanimelist.net/v2";
+/// The least time between two requests of this process.
+pub const GAP: Duration = Duration::from_secs(1);
+
+/// When the last request left, shared by every tracker of the process: two
+/// accounts or two threads still talk to one server from one address.
+static LAST_REQUEST: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// The delivery side of one signed-in account.
+pub struct MalTracker<'a> {
+    http: &'a dyn Transport,
+    token: String,
+    gap: Duration,
+}
+
+impl<'a> MalTracker<'a> {
+    pub fn new(http: &'a dyn Transport, token: &str) -> Self {
+        Self { http, token: token.to_owned(), gap: GAP }
+    }
+
+    /// The same, with another spacing between requests. A test passes zero; the
+    /// app has no reason to.
+    pub fn with_gap(mut self, gap: Duration) -> Self {
+        self.gap = gap;
+        self
+    }
+
+    fn pause(&self) {
+        if self.gap.is_zero() {
+            return;
+        }
+        let mut last = LAST_REQUEST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(sent) = *last {
+            if let Some(wait) = self.gap.checked_sub(sent.elapsed()) {
+                std::thread::sleep(wait);
+            }
+        }
+        *last = Some(Instant::now());
+    }
+
+    fn entry_url(&self, anime: u64) -> Url {
+        Url::parse(&format!("{API}/anime/{anime}/my_list_status")).expect("a numeric path")
+    }
+
+    /// The anime and the person's entry for it.
+    fn read(&self, anime: u64) -> std::result::Result<Anime, Delivery> {
+        let url = Url::parse(&format!("{API}/anime/{anime}?fields=num_episodes,my_list_status")).expect("a numeric path");
+        self.pause();
+        let (status, body) = self.http.get_bearer_answer(&url, &self.token).map_err(retry)?;
+        refused(status)?;
+        serde_json::from_slice(&body)
+            .map_err(|e| Delivery::Retry { reason: format!("MyAnimeList's answer is unreadable: {e}"), after: None })
+    }
+
+    /// Writes the entry; only the fields given change.
+    fn write(&self, anime: u64, fields: &[(&str, &str)]) -> std::result::Result<(), Delivery> {
+        self.pause();
+        let (status, _) = self.http.put_form_bearer(&self.entry_url(anime), fields, &self.token).map_err(retry)?;
+        refused(status)
+    }
+
+    /// Removes the entry; one that is not there is as good as removed.
+    fn remove(&self, anime: u64) -> std::result::Result<(), Delivery> {
+        self.pause();
+        let (status, _) = self.http.delete_bearer(&self.entry_url(anime), &self.token).map_err(retry)?;
+        if status == 404 {
+            return Ok(());
+        }
+        refused(status)
+    }
+
+    /// The MAL id: the title's own, else ARM's answer for the ids it has.
+    fn anime_id(&self, title: &TrackedTitle) -> std::result::Result<u64, Delivery> {
+        let Some(ids) = title.anime.as_ref().filter(|ids| !ids.is_empty()) else {
+            return Err(Delivery::Unmatched("this title has no anime database id for MyAnimeList".into()));
+        };
+        if let Some(mal) = ids.mal {
+            return Ok(mal);
+        }
+        match resolve(self.http, ids) {
+            Ok(Some(mapping)) => mapping.anime.mal.ok_or_else(|| Delivery::Unmatched("MyAnimeList does not list this anime".into())),
+            Ok(None) => Err(Delivery::Unmatched("no MyAnimeList id is known for this anime".into())),
+            Err(error) => Err(Delivery::Retry { reason: format!("looking up the MyAnimeList id: {error:#}"), after: None }),
+        }
+    }
+
+    fn event(&self, event: &TrackEvent) -> std::result::Result<Delivery, Delivery> {
+        let anime = self.anime_id(&event.title)?;
+        match (&event.watch, &event.view) {
+            (TrackedWatch::InProgress { .. }, _) => Err(Delivery::Unmatched("MyAnimeList keeps no positions".into())),
+            (TrackedWatch::Watched, TrackedView::Movie) => {
+                self.write(anime, &[("status", "completed"), ("num_watched_episodes", "1")])?;
+                Ok(Delivery::Delivered)
+            }
+            (TrackedWatch::Unwatched, TrackedView::Movie) => {
+                self.remove(anime)?;
+                Ok(Delivery::Delivered)
+            }
+            (TrackedWatch::Watched, TrackedView::Episode { number, .. }) => self.watched_episode(anime, *number),
+            (TrackedWatch::Unwatched, TrackedView::Episode { number, .. }) => self.unwatched_episode(anime, *number),
+        }
+    }
+
+    /// Episode `number` was watched: the count becomes `number` unless it is
+    /// already that or more, and the entry is completed when that was the last.
+    fn watched_episode(&self, anime: u64, number: u32) -> std::result::Result<Delivery, Delivery> {
+        let found = self.read(anime)?;
+        let current = found.watched();
+        if current >= number {
+            return Ok(Delivery::Delivered);
+        }
+        let status = if found.num_episodes > 0 && number >= found.num_episodes { "completed" } else { "watching" };
+        self.write(anime, &[("status", status), ("num_watched_episodes", &number.to_string())])?;
+        Ok(Delivery::Delivered)
+    }
+
+    /// Episode `number` was un-marked: the count drops to the one before it, but
+    /// only when it had reached it. A count of zero is a planned entry again.
+    fn unwatched_episode(&self, anime: u64, number: u32) -> std::result::Result<Delivery, Delivery> {
+        let found = self.read(anime)?;
+        if found.my_list_status.is_none() || found.watched() < number {
+            return Ok(Delivery::Delivered);
+        }
+        let count = number.saturating_sub(1);
+        let status = if count == 0 { "plan_to_watch" } else { "watching" };
+        self.write(anime, &[("status", status), ("num_watched_episodes", &count.to_string())])?;
+        Ok(Delivery::Delivered)
+    }
+
+    fn list(&self, change: &ListChange) -> std::result::Result<Delivery, Delivery> {
+        if change.list != "watchlist" {
+            return Err(Delivery::Unmatched("MyAnimeList keeps a plan-to-watch list, no other".into()));
+        }
+        let anime = self.anime_id(&change.title)?;
+        let found = self.read(anime)?;
+        if change.member {
+            // An entry that exists is the person's own doing; a plan must not
+            // demote it.
+            if found.my_list_status.is_none() {
+                self.write(anime, &[("status", "plan_to_watch")])?;
+            }
+        } else if found.my_list_status.as_ref().is_some_and(|entry| entry.status == "plan_to_watch") {
+            self.remove(anime)?;
+        }
+        Ok(Delivery::Delivered)
+    }
+}
+
+impl WatchTracker for MalTracker<'_> {
+    fn id(&self) -> &'static str {
+        crate::PROVIDER
+    }
+
+    fn name(&self) -> &'static str {
+        "MyAnimeList"
+    }
+
+    fn deliver(&self, event: &TrackEvent) -> Result<Delivery> {
+        Ok(self.event(event).unwrap_or_else(|outcome| outcome))
+    }
+
+    fn sync_list(&self, change: &ListChange) -> Result<Delivery> {
+        Ok(self.list(change).unwrap_or_else(|outcome| outcome))
+    }
+}
+
+/// A transport failure is the network: ask again later.
+fn retry(error: anyhow::Error) -> Delivery {
+    Delivery::Retry { reason: format!("MyAnimeList could not be reached: {error:#}"), after: None }
+}
+
+/// `Ok` for a success; otherwise what the outbox should do with the status.
+/// 401 is the token (signing in again is the only cure); 403 may be MAL's
+/// throttling and a 429 or 5xx is plainly temporary, so those are retried.
+fn refused(status: u16) -> std::result::Result<(), Delivery> {
+    match status {
+        200..=299 => Ok(()),
+        401 => Err(Delivery::Unmatched("sign in to MyAnimeList again".into())),
+        404 => Err(Delivery::Unmatched("MyAnimeList does not know this anime".into())),
+        403 | 429 | 500..=599 => Err(Delivery::Retry { reason: format!("MyAnimeList answered HTTP {status}"), after: None }),
+        status => Err(Delivery::Unmatched(format!("MyAnimeList refused this (HTTP {status})"))),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct Anime {
+    #[serde(default)]
+    num_episodes: u32,
+    #[serde(default)]
+    my_list_status: Option<ListStatus>,
+}
+
+#[derive(Deserialize)]
+struct ListStatus {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    num_episodes_watched: u32,
+}
+
+impl Anime {
+    fn watched(&self) -> u32 {
+        self.my_list_status.as_ref().map_or(0, |entry| entry.num_episodes_watched)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use heronite_watch_core::tracker::AnimeIds;
+
+    #[derive(Default)]
+    struct Fake {
+        entry: &'static str,
+        read_status: Option<u16>,
+        write_status: u16,
+        arm: Option<&'static str>,
+        seen: Mutex<Vec<String>>,
+        tokens: Mutex<Vec<String>>,
+    }
+
+    impl Fake {
+        fn with(entry: &'static str) -> Self {
+            Self { entry, write_status: 200, ..Default::default() }
+        }
+        fn seen(&self) -> Vec<String> {
+            self.seen.lock().unwrap().clone()
+        }
+        fn log(&self, line: String) {
+            self.seen.lock().unwrap().push(line);
+        }
+    }
+
+    fn form(fields: &[(&str, &str)]) -> String {
+        fields.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&")
+    }
+
+    impl Transport for Fake {
+        fn get(&self, url: &Url) -> Result<Vec<u8>> {
+            self.log(format!("ARM {url}"));
+            self.arm.map(|body| body.as_bytes().to_vec()).ok_or_else(|| anyhow::anyhow!("no ARM"))
+        }
+        fn post_json(&self, _: &Url, _: &serde_json::Value) -> Result<Vec<u8>> {
+            unreachable!()
+        }
+        fn get_bearer_answer(&self, url: &Url, token: &str) -> Result<(u16, Vec<u8>)> {
+            self.log(format!("GET {url}"));
+            self.tokens.lock().unwrap().push(token.to_owned());
+            Ok((self.read_status.unwrap_or(200), self.entry.as_bytes().to_vec()))
+        }
+        fn put_form_bearer(&self, url: &Url, fields: &[(&str, &str)], token: &str) -> Result<(u16, Vec<u8>)> {
+            self.log(format!("PUT {} {}", url.path(), form(fields)));
+            self.tokens.lock().unwrap().push(token.to_owned());
+            Ok((self.write_status, b"{}".to_vec()))
+        }
+        fn delete_bearer(&self, url: &Url, _: &str) -> Result<(u16, Vec<u8>)> {
+            self.log(format!("DELETE {}", url.path()));
+            Ok((self.write_status, Vec::new()))
+        }
+    }
+
+    const WATCHING_3_OF_12: &str =
+        r#"{"id":1,"num_episodes":12,"my_list_status":{"status":"watching","num_episodes_watched":3,"score":0,"is_rewatching":false}}"#;
+    const NO_ENTRY: &str = r#"{"id":1,"num_episodes":12}"#;
+    const PLANNED: &str = r#"{"id":1,"num_episodes":12,"my_list_status":{"status":"plan_to_watch","num_episodes_watched":0}}"#;
+
+    fn title(mal: Option<u64>, kitsu: Option<u64>) -> TrackedTitle {
+        TrackedTitle {
+            imdb: None,
+            kind: "series".into(),
+            title: "Frieren".into(),
+            year: None,
+            anime: Some(AnimeIds { mal, kitsu, ..Default::default() }),
+        }
+    }
+
+    fn event(view: TrackedView, watch: TrackedWatch) -> TrackEvent {
+        TrackEvent { seq: 1, at: Utc::now(), title: title(Some(52991), None), view, watch }
+    }
+
+    fn episode(number: u32) -> TrackedView {
+        TrackedView::Episode { season: 1, number }
+    }
+
+    fn tracker(fake: &Fake) -> MalTracker<'_> {
+        MalTracker::new(fake, "tok").with_gap(Duration::ZERO)
+    }
+
+    #[test]
+    fn a_watched_episode_raises_the_count_and_keeps_watching() {
+        let fake = Fake::with(WATCHING_3_OF_12);
+        let delivery = tracker(&fake).deliver(&event(episode(4), TrackedWatch::Watched)).unwrap();
+        assert_eq!(delivery, Delivery::Delivered);
+        let seen = fake.seen();
+        assert!(seen[0].starts_with("GET https://api.myanimelist.net/v2/anime/52991?fields=num_episodes"), "{seen:?}");
+        assert_eq!(seen[1], "PUT /v2/anime/52991/my_list_status status=watching&num_watched_episodes=4");
+        assert!(fake.tokens.lock().unwrap().iter().all(|t| t == "tok"));
+    }
+
+    #[test]
+    fn the_last_episode_completes_the_entry() {
+        let fake = Fake::with(WATCHING_3_OF_12);
+        tracker(&fake).deliver(&event(episode(12), TrackedWatch::Watched)).unwrap();
+        assert_eq!(fake.seen()[1], "PUT /v2/anime/52991/my_list_status status=completed&num_watched_episodes=12");
+    }
+
+    #[test]
+    fn a_count_is_never_lowered_by_a_watch() {
+        let fake = Fake::with(WATCHING_3_OF_12);
+        let delivery = tracker(&fake).deliver(&event(episode(2), TrackedWatch::Watched)).unwrap();
+        assert_eq!(delivery, Delivery::Delivered);
+        assert_eq!(fake.seen().len(), 1, "only the read: {:?}", fake.seen());
+    }
+
+    #[test]
+    fn a_first_episode_creates_the_entry() {
+        let fake = Fake::with(NO_ENTRY);
+        tracker(&fake).deliver(&event(episode(1), TrackedWatch::Watched)).unwrap();
+        assert_eq!(fake.seen()[1], "PUT /v2/anime/52991/my_list_status status=watching&num_watched_episodes=1");
+    }
+
+    #[test]
+    fn a_movie_is_completed_with_one_episode_and_removed_when_unwatched() {
+        let fake = Fake::with(NO_ENTRY);
+        tracker(&fake).deliver(&event(TrackedView::Movie, TrackedWatch::Watched)).unwrap();
+        assert_eq!(fake.seen(), vec!["PUT /v2/anime/52991/my_list_status status=completed&num_watched_episodes=1"]);
+        let fake = Fake::with(NO_ENTRY);
+        tracker(&fake).deliver(&event(TrackedView::Movie, TrackedWatch::Unwatched)).unwrap();
+        assert_eq!(fake.seen(), vec!["DELETE /v2/anime/52991/my_list_status"]);
+    }
+
+    #[test]
+    fn deleting_an_entry_that_is_absent_is_fine() {
+        let fake = Fake { write_status: 404, ..Fake::with(NO_ENTRY) };
+        let delivery = tracker(&fake).deliver(&event(TrackedView::Movie, TrackedWatch::Unwatched)).unwrap();
+        assert_eq!(delivery, Delivery::Delivered);
+    }
+
+    #[test]
+    fn a_position_is_not_something_mal_keeps() {
+        let fake = Fake::with(NO_ENTRY);
+        let delivery = tracker(&fake).deliver(&event(episode(1), TrackedWatch::InProgress { position_ms: 1, duration_ms: 2 })).unwrap();
+        assert_eq!(delivery, Delivery::Unmatched("MyAnimeList keeps no positions".into()));
+        assert!(fake.seen().is_empty());
+    }
+
+    #[test]
+    fn an_unwatched_episode_steps_the_count_back_only_when_it_had_reached_it() {
+        let fake = Fake::with(WATCHING_3_OF_12);
+        tracker(&fake).deliver(&event(episode(3), TrackedWatch::Unwatched)).unwrap();
+        assert_eq!(fake.seen()[1], "PUT /v2/anime/52991/my_list_status status=watching&num_watched_episodes=2");
+        let fake = Fake::with(WATCHING_3_OF_12);
+        tracker(&fake).deliver(&event(episode(5), TrackedWatch::Unwatched)).unwrap();
+        assert_eq!(fake.seen().len(), 1, "a later episode's un-mark changes nothing");
+        let fake = Fake::with(WATCHING_3_OF_12);
+        tracker(&fake).deliver(&event(episode(1), TrackedWatch::Unwatched)).unwrap();
+        assert_eq!(fake.seen()[1], "PUT /v2/anime/52991/my_list_status status=plan_to_watch&num_watched_episodes=0");
+    }
+
+    #[test]
+    fn a_missing_mal_id_comes_from_arm() {
+        let fake = Fake { arm: Some(r#"{"anilist":1,"myanimelist":777,"kitsu":42}"#), ..Fake::with(NO_ENTRY) };
+        let mut event = event(episode(1), TrackedWatch::Watched);
+        event.title = title(None, Some(42));
+        tracker(&fake).deliver(&event).unwrap();
+        let seen = fake.seen();
+        assert!(seen[0].starts_with("ARM ") && seen[0].contains("kitsu"), "{seen:?}");
+        assert!(seen[1].contains("/anime/777?"), "{seen:?}");
+        assert!(seen[2].starts_with("PUT /v2/anime/777/"), "{seen:?}");
+    }
+
+    #[test]
+    fn an_unknown_anime_is_unmatched_and_an_arm_outage_is_retried() {
+        let fake = Fake { arm: Some("null"), ..Fake::with(NO_ENTRY) };
+        let mut unknown = event(episode(1), TrackedWatch::Watched);
+        unknown.title = title(None, Some(42));
+        assert!(matches!(tracker(&fake).deliver(&unknown).unwrap(), Delivery::Unmatched(_)));
+        let down = Fake::with(NO_ENTRY);
+        assert!(matches!(tracker(&down).deliver(&unknown).unwrap(), Delivery::Retry { .. }));
+        let mut none = unknown.clone();
+        none.title.anime = None;
+        assert!(matches!(tracker(&down).deliver(&none).unwrap(), Delivery::Unmatched(_)));
+    }
+
+    #[test]
+    fn a_rejected_token_asks_to_sign_in_and_throttling_is_retried() {
+        let fake = Fake { read_status: Some(401), ..Fake::with(NO_ENTRY) };
+        assert_eq!(
+            tracker(&fake).deliver(&event(episode(1), TrackedWatch::Watched)).unwrap(),
+            Delivery::Unmatched("sign in to MyAnimeList again".into())
+        );
+        for status in [403, 429, 503] {
+            let fake = Fake { write_status: status, ..Fake::with(NO_ENTRY) };
+            let delivery = tracker(&fake).deliver(&event(episode(1), TrackedWatch::Watched)).unwrap();
+            assert!(matches!(delivery, Delivery::Retry { .. }), "{status}: {delivery:?}");
+        }
+        let fake = Fake { read_status: Some(404), ..Fake::with("{}") };
+        assert!(matches!(tracker(&fake).deliver(&event(episode(1), TrackedWatch::Watched)).unwrap(), Delivery::Unmatched(_)));
+    }
+
+    /// A transport that cannot do the call at all is the network, not a verdict.
+    #[test]
+    fn a_transport_error_is_retried() {
+        struct Down;
+        impl Transport for Down {
+            fn get(&self, _: &Url) -> Result<Vec<u8>> {
+                anyhow::bail!("down")
+            }
+            fn post_json(&self, _: &Url, _: &serde_json::Value) -> Result<Vec<u8>> {
+                anyhow::bail!("down")
+            }
+        }
+        let delivery = MalTracker::new(&Down, "t").with_gap(Duration::ZERO).deliver(&event(episode(1), TrackedWatch::Watched)).unwrap();
+        assert!(matches!(delivery, Delivery::Retry { .. }));
+    }
+
+    fn change(list: &str, member: bool) -> ListChange {
+        ListChange { title: title(Some(52991), None), list: list.into(), member }
+    }
+
+    #[test]
+    fn the_watchlist_plans_only_what_is_not_listed_and_unplans_only_a_plan() {
+        let fake = Fake::with(NO_ENTRY);
+        tracker(&fake).sync_list(&change("watchlist", true)).unwrap();
+        assert_eq!(fake.seen()[1], "PUT /v2/anime/52991/my_list_status status=plan_to_watch");
+        let fake = Fake::with(WATCHING_3_OF_12);
+        tracker(&fake).sync_list(&change("watchlist", true)).unwrap();
+        assert_eq!(fake.seen().len(), 1, "a watched entry is not demoted");
+        let fake = Fake::with(PLANNED);
+        tracker(&fake).sync_list(&change("watchlist", false)).unwrap();
+        assert_eq!(fake.seen()[1], "DELETE /v2/anime/52991/my_list_status");
+        let fake = Fake::with(WATCHING_3_OF_12);
+        tracker(&fake).sync_list(&change("watchlist", false)).unwrap();
+        assert_eq!(fake.seen().len(), 1, "a started entry is not deleted");
+        let fake = Fake::with(NO_ENTRY);
+        assert!(matches!(tracker(&fake).sync_list(&change("favourites", true)).unwrap(), Delivery::Unmatched(_)));
+        assert!(fake.seen().is_empty());
+    }
+
+    #[test]
+    fn it_names_itself() {
+        let fake = Fake::default();
+        assert_eq!((tracker(&fake).id(), tracker(&fake).name()), ("mal", "MyAnimeList"));
+    }
+}

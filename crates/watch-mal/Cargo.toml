@@ -1,0 +1,20 @@
+[package]
+name = "heronite-watch-mal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MyAnimeList for Watch: the PKCE sign-in with refresh and the anime tracker (my_list_status)"
+
+[dependencies]
+heronite-watch-core = { path = "../watch-core" }
+heronite-watch-animeids = { path = "../watch-animeids" }
+anyhow.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+getrandom = "0.3"
+url = "2"
+
+[lints]
+workspace = true

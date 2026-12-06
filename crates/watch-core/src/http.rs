@@ -61,6 +61,29 @@ pub trait Transport: Send + Sync {
         let _ = (url, token);
         anyhow::bail!("this transport cannot carry an Authorization header")
     }
+
+    /// A POST of `application/x-www-form-urlencoded` fields, status and body
+    /// returned whatever the status is. `token`, when given, is a bearer. Some
+    /// OAuth servers (MyAnimeList's token endpoint) take nothing else, and
+    /// answer a refusal with a body worth reading.
+    fn post_form(&self, url: &Url, fields: &[(&str, &str)], token: Option<&str>) -> Result<(u16, Vec<u8>)> {
+        let _ = (url, fields, token);
+        anyhow::bail!("this transport cannot send a form")
+    }
+
+    /// A PUT of form fields with a bearer, status and body returned (MyAnimeList
+    /// updates a list entry this way).
+    fn put_form_bearer(&self, url: &Url, fields: &[(&str, &str)], token: &str) -> Result<(u16, Vec<u8>)> {
+        let _ = (url, fields, token);
+        anyhow::bail!("this transport cannot send a form")
+    }
+
+    /// A DELETE with a bearer, status and body returned: a tracker treats a 404
+    /// ("it was not there") as done, which a status-only error would hide.
+    fn delete_bearer(&self, url: &Url, token: &str) -> Result<(u16, Vec<u8>)> {
+        let _ = (url, token);
+        anyhow::bail!("this transport cannot send a DELETE")
+    }
 }
 
 /// A whole answer: status, headers and body.
@@ -225,9 +248,53 @@ impl Transport for UreqTransport {
     fn post_json_bearer(&self, url: &Url, token: &str, body: &Value) -> Result<(u16, Vec<u8>)> {
         self.post_json_with(url, Some(token), body)
     }
+
+    fn post_form(&self, url: &Url, fields: &[(&str, &str)], token: Option<&str>) -> Result<(u16, Vec<u8>)> {
+        let request = self.agent.post(url.as_str()).config().timeout_global(Some(self.timeout)).build();
+        self.send_form(url, request, fields, token)
+    }
+
+    fn put_form_bearer(&self, url: &Url, fields: &[(&str, &str)], token: &str) -> Result<(u16, Vec<u8>)> {
+        let request = self.agent.put(url.as_str()).config().timeout_global(Some(self.timeout)).build();
+        self.send_form(url, request, fields, Some(token))
+    }
+
+    fn delete_bearer(&self, url: &Url, token: &str) -> Result<(u16, Vec<u8>)> {
+        let mut response = self
+            .agent
+            .delete(url.as_str())
+            .config()
+            .timeout_global(Some(self.timeout))
+            .build()
+            .header("authorization", format!("Bearer {token}"))
+            .call()
+            .map_err(|e| transport_error(url, e))?;
+        let status = response.status().as_u16();
+        let bytes = response.body_mut().with_config().limit(self.max_bytes).read_to_vec().map_err(|e| anyhow!("{}", failure(url, e)))?;
+        Ok((status, bytes))
+    }
 }
 
 impl UreqTransport {
+    /// A form-encoded request with a body (POST or PUT), the status kept.
+    fn send_form(
+        &self,
+        url: &Url,
+        request: ureq::RequestBuilder<ureq::typestate::WithBody>,
+        fields: &[(&str, &str)],
+        token: Option<&str>,
+    ) -> Result<(u16, Vec<u8>)> {
+        let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
+        let mut request = request.header("content-type", "application/x-www-form-urlencoded");
+        if let Some(token) = token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        let mut response = request.send(body.as_str()).map_err(|e| transport_error(url, e))?;
+        let status = response.status().as_u16();
+        let bytes = response.body_mut().with_config().limit(self.max_bytes).read_to_vec().map_err(|e| anyhow!("{}", failure(url, e)))?;
+        Ok((status, bytes))
+    }
+
     /// The one POST: JSON in, status and body out, an optional bearer token on
     /// the way. The status is kept whether or not it is a success.
     fn post_json_with(&self, url: &Url, token: Option<&str>, body: &Value) -> Result<(u16, Vec<u8>)> {
@@ -343,6 +410,17 @@ mod tests {
         let (status, body) = UreqTransport::new().post_json_answer(&url, &serde_json::json!({})).expect("the answer is read");
         assert_eq!(status, 400);
         assert_eq!(String::from_utf8_lossy(&body), r#"{"error":"authorization_pending"}"#, "the OAuth error code is the protocol");
+    }
+
+    #[test]
+    fn a_form_and_a_delete_keep_the_status_of_a_refusal() {
+        let url = answer_once(400, r#"{"error":"invalid_grant"}"#);
+        let (status, body) = UreqTransport::new().post_form(&url, &[("grant_type", "refresh_token")], None).expect("an answer");
+        assert_eq!((status, String::from_utf8_lossy(&body).contains("invalid_grant")), (400, true));
+        let url = answer_once(404, "{}");
+        assert_eq!(UreqTransport::new().put_form_bearer(&url, &[("status", "watching")], "tok").expect("an answer").0, 404);
+        let url = answer_once(404, "{}");
+        assert_eq!(UreqTransport::new().delete_bearer(&url, "tok").expect("an answer").0, 404);
     }
 
     #[test]
