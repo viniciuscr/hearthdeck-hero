@@ -334,6 +334,16 @@ the rules that apply while building it.
 > order the feed sent), **A–Z**, **Newest** and **Last played** — it had lost
 > "Popular" and slid the other three labels by one.
 >
+> **Revision 2026-12-06 — a library load never asks the network.** The load
+> (`heronite_watch::library::library`) only reads the projection, after folding
+> in the person's own marks when `movies.json` changed — a mark no longer
+> re-fetches every rail to show itself on the grid. The rails refresh is a job of
+> its own (`refresh_if_due`, run by `app/src/collection/watch_jobs.rs` with the
+> import pull): asked every few seconds while Watch is on screen, it fetches when
+> the two-minute window passed or the rails turned on changed, and reloads when
+> it wrote. Catalogue pages that land together cost one reload (a 250 ms settle in
+> `watch_catalog.rs`), and so do titles adopting their art.
+>
 > **Revision 2026-11-20 — a card says where a title comes from, and dims what
 > cannot be played.** A catalogue stamps every title it lists with the provider
 > that would resolve a stream (Stremio), so every film read "Stremio" — in the

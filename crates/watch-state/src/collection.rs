@@ -113,6 +113,22 @@ where
     })
 }
 
+/// Edits the stored titles in place, in their order, and writes them back when
+/// `edit` says it changed something. `Ok(false)` when the root holds no titles
+/// yet (the first refresh writes it) or nothing changed.
+///
+/// No network and no merge: the same titles, the same order, other values.
+pub fn rewrite(root: &Path, edit: impl FnOnce(&mut [Title]) -> bool) -> Result<bool> {
+    with_lock(root, || {
+        let mut titles = stored(root);
+        if titles.is_empty() || !edit(&mut titles) {
+            return Ok(false);
+        }
+        write_root(root, &titles)?;
+        Ok(true)
+    })
+}
+
 /// Whether a stored title outlives the refresh that is writing now.
 ///
 /// The rules, in order: a title **the answer still carries** keeps its place

@@ -353,86 +353,127 @@ fn placeholder_item(placeholder: &Placeholder) -> MovieItem {
     }
 }
 
-/// The movies Collection, refreshed from the providers when possible. A
-/// provider failure keeps the last good library instead of emptying the screen.
 /// How long a rails refresh stays good for.
 ///
 /// A page landing reloads the library so the grid can show what was just
 /// appended, and re-fetching every rail on each page is what made the grid
 /// rebuild under the person scrolling (a live rail answers in another order
-/// seconds later) — besides costing a request per page. Within this window a
-/// reload only re-reads the file; a rail turned on or off refreshes at once.
+/// seconds later) — besides costing a request per page. Within this window
+/// [`refresh_if_due`] does nothing; a rail turned on or off refreshes at once.
 const REFRESH_AFTER: Duration = Duration::from_secs(120);
 
-/// What the last refresh saw: when it ran, the rails it asked for, and the
-/// person's own record at that moment (`movies.json`'s modified time).
+/// What the last refresh saw: when it ran and the rails it asked for.
 struct Refreshed {
     at: Instant,
     rails: Vec<String>,
-    record: Option<std::time::SystemTime>,
 }
 
+/// The last rails refresh of this process.
+static LAST_REFRESH: Mutex<Option<Refreshed>> = Mutex::new(None);
+
+/// One refresh at a time: two jobs asking at once must not both fetch every
+/// rail (Simkl's calendar is 2.5 MB).
+static REFRESHING: Mutex<()> = Mutex::new(());
+
+/// The `movies.json` the projection last took the person's marks from, and its
+/// modified time then (`None`: the file was missing).
+static LAST_FOLD: Mutex<Option<(std::path::PathBuf, Option<std::time::SystemTime>)>> = Mutex::new(None);
+
 /// The modified time of the person's record, which is what the fold into the
-/// projection reads. `None` when the file is missing or its time cannot be read:
-/// that is not "unchanged", so the first read after it lands refreshes.
+/// projection reads. `None` when the file is missing or its time cannot be read.
 fn record_stamp(app: &AppPaths) -> Option<std::time::SystemTime> {
     std::fs::metadata(heronite_watch_state::store::movies_path(app)).and_then(|meta| meta.modified()).ok()
 }
 
 /// Whether the rails are due a refresh: never fetched, fetched long enough ago,
-/// the set the person turned on changed, or **their own record changed** (a mark
-/// or a finished session folds into the projection, and waiting the whole window
-/// for it would show a stale mark on the grid).
-fn refresh_due(last: Option<&Refreshed>, rails: &[String], record: Option<std::time::SystemTime>) -> bool {
+/// or the set the person turned on changed.
+///
+/// A mark is **not** a reason: it is local, and [`library`] folds it into the
+/// projection without asking any source (`fold_marks`).
+fn refresh_due(last: Option<&Refreshed>, rails: &[String]) -> bool {
     let Some(last) = last else { return true };
-    last.at.elapsed() >= REFRESH_AFTER || last.rails.as_slice() != rails || last.record != record
+    last.at.elapsed() >= REFRESH_AFTER || last.rails.as_slice() != rails
 }
 
-/// The movies Collection, refreshed from the providers when possible. A
-/// provider failure keeps the last good library instead of emptying the screen.
+/// The movies Collection as the projection holds it now. **No network**: the
+/// sources are asked by [`refresh_if_due`], which the app runs as a job of its
+/// own and follows with a reload when it wrote.
+///
+/// A mark or a finished session (a change to `movies.json`) is folded into the
+/// projection here first, so a cover never says "Not watched" under a page that
+/// says "Watched" — without fetching every rail to get there.
 pub fn library(app: &AppPaths, include_hidden: bool) -> Result<Library> {
     let root = app.cache.join(ROOT);
-    let http = UreqTransport::new();
+    if let Err(error) = fold_marks(app, &root) {
+        log::warn!("watch projection: the person's marks could not be folded in: {error:#}");
+    }
+    Library::load_with(&DataPaths::at(root), include_hidden)
+}
+
+/// Folds `movies.json` into the stored titles when it changed since the last
+/// fold. A projection not written yet is left alone: the first refresh writes it,
+/// marks included.
+fn fold_marks(app: &AppPaths, root: &std::path::Path) -> Result<()> {
+    let seen = (heronite_watch_state::store::movies_path(app), record_stamp(app));
+    let mut last = LAST_FOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if last.as_ref() == Some(&seen) {
+        return Ok(());
+    }
+    let local = crate::progress::LocalProgress::read(app);
+    let folded = collection::rewrite(root, |titles| {
+        if local.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for title in titles.iter_mut() {
+            let record = title.providers.iter().find_map(|provider| local.for_title(provider.as_str(), title.key.id.as_str()));
+            if let Some(record) = record {
+                let before = title.watched.clone();
+                fold_watch(title, record);
+                changed |= title.watched != before;
+            }
+        }
+        changed
+    })?;
+    if folded {
+        log::debug!("watch projection: the person's marks were folded in without a refresh");
+    }
+    *last = Some(seen);
+    Ok(())
+}
+
+/// Asks every source for its rails when they are due ([`REFRESH_AFTER`], or
+/// the rails turned on changed) and writes the projection. `Ok(true)` when it
+/// wrote, so the caller reloads; `Ok(false)` when nothing was due or another
+/// refresh was already running. A provider failure keeps the last good library.
+///
+/// Network work: never call it on the UI thread, and never from a library load.
+pub fn refresh_if_due(app: &AppPaths) -> Result<bool> {
+    let root = app.cache.join(ROOT);
     // The collection rails this build has and the person turned on. The refresh
     // keeps a rail's titles while its source cannot answer, and drops the ones a
     // rail no longer holds — or a rail that is now off — with the rail.
     let rails = crate::collections::enabled(app);
     let ids: Vec<String> = rails.iter().map(|(_, rail)| rail.id.clone()).collect();
-    static LAST_REFRESH: Mutex<Option<Refreshed>> = Mutex::new(None);
-    let record = record_stamp(app);
-    let due = {
-        let last = LAST_REFRESH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        refresh_due(last.as_ref(), &ids, record)
-    };
-    // One refresh at a time: a page landing, a mark and a rail's keep can each
-    // start a load, and each would otherwise fetch every rail again (Simkl's
-    // calendar is 2.5 MB). A load that finds a refresh running reads the file and
-    // lets the refresh it waited for stand.
-    static REFRESHING: Mutex<()> = Mutex::new(());
-    let running = if due {
-        match REFRESHING.try_lock() {
-            Ok(guard) => Some(guard),
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => None,
-        }
-    } else {
-        None
-    };
-    if due && running.is_none() {
-        log::debug!("movies provider: a refresh is already running; reading the file");
+    let due = refresh_due(LAST_REFRESH.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref(), &ids);
+    if !due {
+        return Ok(false);
     }
-    if let Some(_refreshing) = running {
-        match collection::refresh(&root, &ids, || items(&http, app, &rails)) {
-            Ok(()) => {
-                let mut last = LAST_REFRESH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                // The stamp is read **before** the fold: a write that lands while
-                // it runs is one the next load must see.
-                *last = Some(Refreshed { at: Instant::now(), rails: ids, record });
-            }
-            Err(error) => log::warn!("movies provider: {error:#}; keeping the last library"),
+    let _running = match REFRESHING.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            log::debug!("movies provider: a refresh is already running");
+            return Ok(false);
         }
-    }
-    Library::load_with(&DataPaths::at(root), include_hidden)
+    };
+    let http = UreqTransport::new();
+    // The marks the fetch folds in are read inside it: a mark landing while the
+    // rails are asked is folded by the next load (`fold_marks`).
+    let at = Instant::now();
+    collection::refresh(&root, &ids, || items(&http, app, &rails))?;
+    *LAST_REFRESH.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Refreshed { at, rails: ids });
+    Ok(true)
 }
 
 /// Writes the metadata source's pictures for one title into the projection now.
@@ -1020,13 +1061,12 @@ mod tests {
     #[test]
     fn a_page_reload_does_not_refetch_the_rails_but_a_new_rail_does() {
         let rails = vec!["tmdb:top-rated:movie".to_owned()];
-        let record = None;
-        assert!(refresh_due(None, &rails, record), "the first load fetches");
-        let just_now = Refreshed { at: Instant::now(), rails: rails.clone(), record };
-        assert!(!refresh_due(Some(&just_now), &rails, record), "a page landing reloads the file, not the rails");
-        let stale = Refreshed { at: Instant::now() - REFRESH_AFTER - Duration::from_secs(1), rails: rails.clone(), record };
-        assert!(refresh_due(Some(&stale), &rails, record), "the window passes");
-        assert!(refresh_due(Some(&just_now), &["other:rail".to_owned()], record), "turning a rail on refreshes at once");
+        assert!(refresh_due(None, &rails), "the first refresh fetches");
+        let just_now = Refreshed { at: Instant::now(), rails: rails.clone() };
+        assert!(!refresh_due(Some(&just_now), &rails), "inside the window nothing is fetched");
+        let stale = Refreshed { at: Instant::now() - REFRESH_AFTER - Duration::from_secs(1), rails: rails.clone() };
+        assert!(refresh_due(Some(&stale), &rails), "the window passes");
+        assert!(refresh_due(Some(&just_now), &["other:rail".to_owned()]), "turning a rail on refreshes at once");
     }
 
     #[test]
@@ -1141,6 +1181,39 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_reaches_the_projection_without_a_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppPaths { config: dir.path().join("config"), cache: dir.path().join("cache") };
+        let root = app.cache.join(ROOT);
+        std::fs::create_dir_all(&root).unwrap();
+        let item =
+            MovieItem { id: "tt1".into(), kind: "movie".into(), name: "A Film".into(), provider: "stremio".into(), ..MovieItem::default() };
+        heronite_watch_state::collection::write_root(&root, &[Title::of_item(&item)]).unwrap();
+        let finished = || heronite_watch_state::collection::titles(&root)[0].watched.as_ref().is_some_and(|watched| watched.finished);
+        library(&app, true).unwrap();
+        assert!(!finished(), "nothing marked yet");
+
+        let mark = crate::progress::Mark {
+            provider: "stremio",
+            id: "tt1",
+            imdb: Some("tt1"),
+            kind: "movie",
+            name: "A Film",
+            year: None,
+            target: crate::progress::MarkTarget::Movie,
+        };
+        crate::progress::set_watched(&app, &mark, true).unwrap();
+        library(&app, true).unwrap();
+        assert!(finished(), "the load folds the mark in: no source was asked");
+
+        // The record's modified time has a coarse grain on some file systems.
+        std::thread::sleep(Duration::from_millis(20));
+        crate::progress::set_watched(&app, &mark, false).unwrap();
+        library(&app, true).unwrap();
+        assert!(!finished(), "and takes it away again");
+    }
+
+    #[test]
     fn the_projections_two_readers_agree() {
         let dir = tempfile::tempdir().unwrap();
         let at = chrono::DateTime::parse_from_rfc3339("2026-11-12T20:00:00Z").expect("an rfc3339 instant").with_timezone(&chrono::Utc);
@@ -1192,24 +1265,5 @@ mod tests {
         };
         assert_eq!(view(&raw), view(loaded.titles()), "the raw decode and the loaded-library decode must agree");
         assert!(!raw[1].available(), "and the placeholder is one, whichever reader");
-    }
-
-    #[test]
-    fn the_rails_refresh_when_the_persons_record_moved_inside_the_window() {
-        use std::time::SystemTime;
-
-        let rails = vec!["cinemeta".to_owned()];
-        let seen = SystemTime::UNIX_EPOCH;
-        let now = || Refreshed { at: Instant::now(), rails: rails.clone(), record: Some(seen) };
-
-        assert!(refresh_due(None, &rails, Some(seen)), "never fetched is due");
-        assert!(!refresh_due(Some(&now()), &rails, Some(seen)), "same rails, same record, inside the window: not due");
-        assert!(refresh_due(Some(&now()), &rails, Some(seen + std::time::Duration::from_secs(1))), "a mark landed: due now");
-        assert!(refresh_due(Some(&now()), &rails, None), "the record went away: due");
-        assert!(!refresh_due(Some(&now()), &rails, Some(seen)), "and a record that did not move is not");
-        assert!(refresh_due(Some(&now()), &["tmdb".to_owned()], Some(seen)), "another set of rails is due");
-
-        let old = Refreshed { at: Instant::now() - REFRESH_AFTER - std::time::Duration::from_secs(1), ..now() };
-        assert!(refresh_due(Some(&old), &rails, Some(seen)), "long enough ago is due");
     }
 }

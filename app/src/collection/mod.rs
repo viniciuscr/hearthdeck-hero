@@ -103,6 +103,7 @@ pub mod stage;
 mod vm;
 pub(crate) mod watch_catalog;
 mod watch_facts;
+mod watch_jobs;
 mod watch_personal;
 mod watch_playback;
 mod watch_service;
@@ -200,7 +201,7 @@ pub struct CollectionView {
     /// When the import was last asked (Watch space only). The import's own cursor
     /// decides whether a tick does anything; this is only a clock, so a screen that
     /// redraws constantly does not ask the providers constantly.
-    import_ticked_at: Option<Instant>,
+    watch_jobs: watch_jobs::WatchJobs,
     first_frame_logged: bool,
     /// `HERONITE_DEBUG_DESKTOP` was started (`desktop_script.rs`).
     desktop_script_started: bool,
@@ -588,7 +589,7 @@ impl CollectionView {
         let onboarding = onboarding::OnboardingGlue::load(&app_paths);
         let mut this = Self {
             started,
-            import_ticked_at: None,
+            watch_jobs: Default::default(),
             first_frame_logged: false,
             desktop_script_started: false,
             data_paths,
@@ -918,7 +919,7 @@ impl Render for CollectionView {
         }
         self.schedule_ui_save(cx);
         self.ensure_hltb_for_focus(cx);
-        self.watch_import_tick(cx);
+        self.watch_jobs_tick(cx);
         let main = self.render_desktop(window, cx);
         self.with_ext_overlay(main)
     }
