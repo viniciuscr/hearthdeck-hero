@@ -37,26 +37,26 @@ pub(super) struct WatchService {
 impl CollectionView {
     /// Whether the service answered already (no need to look again).
     pub(super) fn watch_service_ready(&self) -> bool {
-        self.watch_service.up
+        self.watch.service.up
     }
 
     /// Starts the service if it is down, then plays `index` of `key`'s current
     /// streams. Runs off the UI thread; the caller is the play that needed it.
     pub(super) fn watch_service_start(&mut self, key: String, index: usize, cx: &mut Context<Self>) {
-        self.watch_service.starting = true;
-        self.watch_service.pending = Some((key.clone(), index));
+        self.watch.service.starting = true;
+        self.watch.service.pending = Some((key.clone(), index));
         cx.notify();
         let endpoints = heronite_watch::Endpoints::default();
         cx.spawn(async move |this, cx| {
             let result = cx.background_spawn(async move { start(&endpoints) }).await;
             this.update(cx, |this, cx| {
-                this.watch_service.starting = false;
-                this.watch_service.pending = None;
+                this.watch.service.starting = false;
+                this.watch.service.pending = None;
                 match result {
                     Ok(child) => {
                         // `None`: it was already running, so it is not ours to stop.
-                        this.watch_service.child = child;
-                        this.watch_service.up = true;
+                        this.watch.service.child = child;
+                        this.watch.service.up = true;
                         if let Some(game) = this.lib.as_ref().and_then(|lib| lib.get(key.as_str())).cloned() {
                             this.watch_play_stream(&game, index, cx);
                         }
@@ -76,8 +76,8 @@ impl CollectionView {
     /// The session ended: stop the service this app started, unless the person
     /// asked to keep it warm.
     pub(super) fn watch_service_finished(&mut self, cx: &mut Context<Self>) {
-        let Some(mut child) = self.watch_service.child.take() else { return };
-        self.watch_service.up = false;
+        let Some(mut child) = self.watch.service.child.take() else { return };
+        self.watch.service.up = false;
         if !heronite_watch::settings::read(&self.app_paths).stop_service_when_done {
             // Dropping the handle leaves it running; the next play finds it.
             log::debug!("watch service: left running (Settings → Watch)");

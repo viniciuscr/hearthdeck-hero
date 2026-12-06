@@ -159,9 +159,9 @@ impl CollectionView {
         let first = self.lib.is_none();
         // The person's shelf is not part of the library: read it with it, and let
         // its rails be rebuilt against what just loaded.
-        self.watch_personal = heronite_watch::personal::read(&self.app_paths);
-        self.watch_personal_ready = true;
-        self.watch_collections = l.collections;
+        self.watch.personal = heronite_watch::personal::read(&self.app_paths);
+        self.watch.personal_ready = true;
+        self.watch.collections = l.collections;
         self.forget_watch_shelves();
         let s = &l.lib.settings;
         let bg = &s.background;

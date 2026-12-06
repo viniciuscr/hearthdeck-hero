@@ -208,7 +208,7 @@ impl CollectionView {
             "status" => status_is(lib, g, value),
             "category" => self.categories.contains(value, &g.runner, &g.app_name),
             "type" => {
-                crate::fork::watch::sources::kind(g) == value && self.watch_catalog.visible(value, crate::fork::watch::sources::id(g))
+                crate::fork::watch::sources::kind(g) == value && self.watch.catalog.visible(value, crate::fork::watch::sources::id(g))
             }
             "genre" => crate::fork::watch::sources::has_genre(g, value),
             "smart" => self.in_smart(value, g),
@@ -418,7 +418,7 @@ impl CollectionView {
                 }
                 continue;
             }
-            if let Some((_, descriptor)) = self.watch_collections.iter().find(|(_, rail)| rail.id == *id) {
+            if let Some((_, descriptor)) = self.watch.collections.iter().find(|(_, rail)| rail.id == *id) {
                 if let Some(rail) = collection_shelf(descriptor, marked.iter().copied()) {
                     shelves.push(rail);
                 }
@@ -501,8 +501,8 @@ impl CollectionView {
         // title the projection no longer holds is not drawn (it still is in the
         // file; opening those is the next slice).
         for (kind, title, items) in [
-            ("shelf:watchlist", tr!("Watchlist"), &self.watch_personal.watchlist),
-            ("shelf:favourites", tr!("Favourites"), &self.watch_personal.favourites),
+            ("shelf:watchlist", tr!("Watchlist"), &self.watch.personal.watchlist),
+            ("shelf:favourites", tr!("Favourites"), &self.watch.personal.favourites),
         ] {
             let games: Vec<&CollectionGame> = items
                 .iter()

@@ -103,10 +103,10 @@ pub mod stage;
 mod vm;
 pub(crate) mod watch_catalog;
 mod watch_facts;
-mod watch_jobs;
 mod watch_personal;
 mod watch_playback;
 mod watch_service;
+mod watch_space;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -198,10 +198,6 @@ impl Space {
 
 pub struct CollectionView {
     started: Instant,
-    /// When the import was last asked (Watch space only). The import's own cursor
-    /// decides whether a tick does anything; this is only a clock, so a screen that
-    /// redraws constantly does not ask the providers constantly.
-    watch_jobs: watch_jobs::WatchJobs,
     first_frame_logged: bool,
     /// `HERONITE_DEBUG_DESKTOP` was started (`desktop_script.rs`).
     desktop_script_started: bool,
@@ -369,20 +365,9 @@ pub struct CollectionView {
     palette: palette::Host,
     /// Console mode state (`console/`).
     console: console::ConsoleUi,
-    /// The focused film's streams and its mpv session (`watch_playback.rs`).
-    watch: watch_playback::WatchPlayback,
-    /// The Stremio service this app started, if any (`watch_service.rs`).
-    watch_service: watch_service::WatchService,
-    /// The person's watchlist and favourites (`watch_personal.rs`).
-    watch_personal: heronite_watch::personal::PersonalLibrary,
-    /// Whether the shelf has been read from its file yet.
-    watch_personal_ready: bool,
-    /// The catalog feeds of the Movies and Series tabs (`watch_catalog.rs`).
-    watch_catalog: watch_catalog::WatchCatalog,
-    /// The collection rails the person has on, in the order they are drawn: read
-    /// with the library (`load.rs`), because declaring one builds a transport and
-    /// the Shelf tab's rails are drawn on a render path.
-    watch_collections: Vec<(String, heronite_watch::collections::CollectionDescriptor)>,
+    /// The Watch space's own state: playback, catalogue, shelf, service and jobs
+    /// (`watch_space.rs`).
+    watch: watch_space::WatchSpace,
     /// The controller outside console mode (`desktop_pad.rs`).
     desktop_pad: desktop_pad::DesktopPad,
     /// Language the precomputed view models and the search placeholder were
@@ -589,7 +574,6 @@ impl CollectionView {
         let onboarding = onboarding::OnboardingGlue::load(&app_paths);
         let mut this = Self {
             started,
-            watch_jobs: Default::default(),
             first_frame_logged: false,
             desktop_script_started: false,
             data_paths,
@@ -690,11 +674,6 @@ impl CollectionView {
             palette: palette::Host::new(window, cx),
             console: Default::default(),
             watch: Default::default(),
-            watch_service: Default::default(),
-            watch_personal: Default::default(),
-            watch_personal_ready: false,
-            watch_catalog: Default::default(),
-            watch_collections: Vec::new(),
             desktop_pad: Default::default(),
             lang: heronite_i18n::current(),
             theme_tabs: HashMap::new(),

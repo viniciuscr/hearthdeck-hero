@@ -1,7 +1,11 @@
-//! The Watch space's background jobs: the rails refresh and the trackers'
-//! import pull.
+//! The Watch space's state on the Collection view, and its background jobs.
 //!
-//! Fork-owned, like `watch_playback.rs`. Network work runs here and only here,
+//! Fork-owned, like `watch_playback.rs`. `CollectionView` carries the whole
+//! space as one field (`watch`), so upstream's struct and constructor gain one
+//! line for it however the space grows.
+//!
+//! The jobs are the rails refresh and the trackers' import pull. Network work
+//! runs here and only here,
 //! never inside a library load: the load reads the projection
 //! (`heronite_watch::library::library`), and a job that wrote to it asks for the
 //! reload that shows what it wrote. Both jobs are asked from one hook
@@ -12,7 +16,28 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::prelude::*;
 
-use super::{CollectionView, Space};
+use super::{watch_catalog, watch_playback, watch_service, CollectionView, Space};
+
+/// Everything the Watch space keeps on the Collection view.
+#[derive(Default)]
+pub(super) struct WatchSpace {
+    /// The focused film's streams and its mpv session (`watch_playback.rs`).
+    pub(super) playback: watch_playback::WatchPlayback,
+    /// The Stremio service this app started, if any (`watch_service.rs`).
+    pub(super) service: watch_service::WatchService,
+    /// The person's watchlist and favourites (`watch_personal.rs`).
+    pub(super) personal: heronite_watch::personal::PersonalLibrary,
+    /// Whether the shelf has been read from its file yet.
+    pub(super) personal_ready: bool,
+    /// The catalog feeds of the Movies and Series tabs (`watch_catalog.rs`).
+    pub(super) catalog: watch_catalog::WatchCatalog,
+    /// The collection rails the person has on, in the order they are drawn: read
+    /// with the library (`load.rs`), because declaring one builds a transport and
+    /// the Shelf tab's rails are drawn on a render path.
+    pub(super) collections: Vec<(String, heronite_watch::collections::CollectionDescriptor)>,
+    /// The rails refresh and the import pull (below).
+    pub(super) jobs: WatchJobs,
+}
 
 /// How often the rails job asks whether a refresh is due. The asking is a
 /// settings read; the refresh itself waits for its own window
@@ -48,11 +73,11 @@ impl CollectionView {
         if !matches!(self.space, Space::Watch) {
             return;
         }
-        if self.watch_jobs.rails_wanted() {
+        if self.watch.jobs.rails_wanted() {
             self.watch_refresh_rails(cx);
         }
-        if self.watch_jobs.import_wanted() {
-            self.watch_jobs.import_at = Some(Instant::now());
+        if self.watch.jobs.import_wanted() {
+            self.watch.jobs.import_at = Some(Instant::now());
             self.watch_tick_imports(cx);
         }
     }
@@ -60,13 +85,13 @@ impl CollectionView {
     /// Asks the sources for the rails when they are due, and reloads the library
     /// when the projection changed. A failure keeps the last good library.
     fn watch_refresh_rails(&mut self, cx: &mut Context<Self>) {
-        self.watch_jobs.rails_running = true;
-        self.watch_jobs.rails_checked_at = Some(Instant::now());
+        self.watch.jobs.rails_running = true;
+        self.watch.jobs.rails_checked_at = Some(Instant::now());
         let app = self.app_paths.clone();
         cx.spawn(async move |this, cx| {
             let wrote = cx.background_spawn(async move { heronite_watch::library::refresh_if_due(&app) }).await;
             this.update(cx, |this, cx| {
-                this.watch_jobs.rails_running = false;
+                this.watch.jobs.rails_running = false;
                 match wrote {
                     // A refresh that lands after the person left Watch is read by
                     // the next Watch load; the games' library is not reloaded for it.

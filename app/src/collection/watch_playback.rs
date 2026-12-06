@@ -390,21 +390,21 @@ fn trailer_of(item: Option<&str>, key: &str, state: &TitleState) -> Trailer {
 impl CollectionView {
     /// Drops the loaded sources and asks a running mpv to quit.
     pub(super) fn watch_reset(&mut self) {
-        if let Some(running) = &self.watch.running {
+        if let Some(running) = &self.watch.playback.running {
             running.stop.store(true, Ordering::Relaxed);
         }
-        self.watch = WatchPlayback::default();
+        self.watch.playback = WatchPlayback::default();
     }
 
     /// Loads what the metadata sources know about `game`, once per title: the
     /// facade answers from its week-long cache before it asks anyone.
     pub(super) fn watch_ensure_details(&mut self, game: &CollectionGame, cx: &mut Context<Self>) {
         let key = game.key.clone();
-        if self.watch.info.item.as_deref() == Some(key.as_str()) && !matches!(self.watch.info.state, TitleState::Idle) {
+        if self.watch.playback.info.item.as_deref() == Some(key.as_str()) && !matches!(self.watch.playback.info.state, TitleState::Idle) {
             return;
         }
-        self.watch.info.item = Some(key.clone());
-        self.watch.info.state = TitleState::Loading;
+        self.watch.playback.info.item = Some(key.clone());
+        self.watch.playback.info.state = TitleState::Loading;
         cx.notify();
 
         let app = self.app_paths.clone();
@@ -456,14 +456,14 @@ impl CollectionView {
                 // Another title took the page while this one loaded: a press
                 // that waited for these details waited for nothing, and must
                 // not play a trailer by itself when they are asked for again.
-                if this.watch.info.item.as_deref() != Some(key.as_str()) {
-                    if this.watch.trailer_pending.as_deref() == Some(key.as_str()) {
-                        this.watch.trailer_pending = None;
+                if this.watch.playback.info.item.as_deref() != Some(key.as_str()) {
+                    if this.watch.playback.trailer_pending.as_deref() == Some(key.as_str()) {
+                        this.watch.playback.trailer_pending = None;
                     }
                     return;
                 }
                 let mut art = false;
-                this.watch.info.state = match result {
+                this.watch.playback.info.state = match result {
                     Ok((Some(details), resume, written)) => {
                         art = written;
                         log::info!(
@@ -472,9 +472,9 @@ impl CollectionView {
                             details.similar.len(),
                             details.recommended.len()
                         );
-                        this.watch.info.resume = resume;
+                        this.watch.playback.info.resume = resume;
                         // The new details decide which episode the picker opens on.
-                        this.watch.pick = Pick::default();
+                        this.watch.playback.pick = Pick::default();
                         TitleState::Ready(Arc::new(details))
                     }
                     Ok((None, _, _)) => {
@@ -489,9 +489,9 @@ impl CollectionView {
                 // A trailer pressed on a cover asked for these details: it plays
                 // now, or says why it cannot. A failed answer is said here, so a
                 // press never asks the sources twice in a row.
-                if this.watch.trailer_pending.as_deref() == Some(key.as_str()) {
-                    this.watch.trailer_pending = None;
-                    if matches!(this.watch.info.state, TitleState::Failed) {
+                if this.watch.playback.trailer_pending.as_deref() == Some(key.as_str()) {
+                    this.watch.playback.trailer_pending = None;
+                    if matches!(this.watch.playback.info.state, TitleState::Failed) {
                         this.watch_notify(tr!("Details unavailable right now."), true, cx);
                     } else if let Some(game) = this.lib.as_ref().and_then(|lib| lib.get(&key)).cloned() {
                         this.watch_play_trailer(&game, cx);
@@ -513,7 +513,7 @@ impl CollectionView {
     /// The IMDb id of the title the page is open on: the page a keep belongs to,
     /// and the only one whose rails the library keeps (`related:{imdb}`).
     pub(super) fn watch_page_id(&self) -> Option<String> {
-        let key = SharedString::from(self.watch.info.item.clone()?);
+        let key = SharedString::from(self.watch.playback.info.item.clone()?);
         let game = self.lib.as_ref()?.get(&key)?;
         Some(crate::fork::watch::sources::id(game).to_owned())
     }
@@ -528,7 +528,7 @@ impl CollectionView {
     /// (`related:{imdb}`), so the next page's rails take these away instead of
     /// the library growing with every page ever looked at.
     pub(super) fn watch_ensure_rails(&mut self, cx: &mut Context<Self>) {
-        let TitleState::Ready(details) = &self.watch.info.state else {
+        let TitleState::Ready(details) = &self.watch.playback.info.state else {
             log::debug!(target: "heronite_app", "watch rails: the details are not in yet");
             return;
         };
@@ -540,7 +540,7 @@ impl CollectionView {
         // The page is recorded **before** any ask, whatever the outcome: a keep
         // that fails must not look like a new page on the next render, which is
         // what reset the attempt count and hid the failure the card draws.
-        if self.watch.rails.enter(&page, || heronite_watch::catalog::kept_ids(&app)) {
+        if self.watch.playback.rails.enter(&page, || heronite_watch::catalog::kept_ids(&app)) {
             log::info!(target: "heronite_app", "watch rails: {page} is in view");
         }
         let rails = details.similar.len() + details.recommended.len();
@@ -551,7 +551,7 @@ impl CollectionView {
             .iter()
             .flat_map(|lib| lib.games.iter())
             .map(|game| crate::fork::watch::sources::id(game).to_owned())
-            .chain(self.watch.rails.held().iter().cloned())
+            .chain(self.watch.playback.rails.held().iter().cloned())
             .collect();
         // The **whole** set, never only what looks missing: the keep replaces the
         // page's scoped feed, so handing it a subset deletes the rest — which came
@@ -560,19 +560,19 @@ impl CollectionView {
             details.similar.iter().chain(details.recommended.iter()).map(heronite_watch::metadata::related_title).collect();
         let missing =
             details.similar.iter().chain(details.recommended.iter()).filter(|related| !known.contains(related.id.as_str())).count();
-        match self.watch.rails.step(missing) {
+        match self.watch.playback.rails.step(missing) {
             RailStep::Wait => {
-                if self.watch.rails.speak() {
+                if self.watch.playback.rails.speak() {
                     log::debug!(target: "heronite_app", "watch rails: {page} is being kept or reloading");
                 }
             }
             RailStep::Done => {
-                if self.watch.rails.speak() {
+                if self.watch.playback.rails.speak() {
                     log::info!(target: "heronite_app", "watch rails: {page} has all {rails} titles in the library");
                 }
             }
             RailStep::Failed { missing } => {
-                if self.watch.rails.speak() {
+                if self.watch.playback.rails.speak() {
                     log::warn!(
                         target: "heronite_app",
                         "watch rails: {page} still misses {missing} of {rails} titles after {RAILS_TRIES} keeps; giving up"
@@ -586,7 +586,7 @@ impl CollectionView {
                     details.similar.len(),
                     details.recommended.len()
                 );
-                self.watch.rails.began();
+                self.watch.playback.rails.began();
                 let asking = page.clone();
                 cx.spawn(async move |this, cx| {
                     let result = cx.background_spawn(async move { heronite_watch::catalog::keep_related(&app, &asking, titles) }).await;
@@ -594,14 +594,14 @@ impl CollectionView {
                         match result {
                             Ok(added) => {
                                 log::info!(target: "heronite_app", "watch rails: wrote {added} title(s) for {page}, reloading");
-                                this.watch.rails.kept();
+                                this.watch.playback.rails.kept();
                                 // The reload is what turns them into library
                                 // titles: a tile takes its art from the library.
                                 this.reload(cx);
                             }
                             Err(error) => {
                                 log::warn!(target: "heronite_app", "watch rails: keeping {page}'s titles failed: {error:#}");
-                                this.watch.rails.keep_failed();
+                                this.watch.playback.rails.keep_failed();
                             }
                         }
                         cx.notify();
@@ -615,45 +615,45 @@ impl CollectionView {
 
     /// Whether that ask failed (the rail says so instead of waiting for ever).
     pub(super) fn watch_rails_failed(&self) -> bool {
-        self.watch.rails.failed()
+        self.watch.playback.rails.failed()
     }
 
     /// Whether this wait has already been said (renders must not repeat it).
     pub(super) fn watch_rails_spoke(&self) -> bool {
-        self.watch.rails.spoke()
+        self.watch.playback.rails.spoke()
     }
 
     /// Says it: the next render of this wait is silent.
     pub(super) fn watch_rails_say(&mut self) {
-        self.watch.rails.say();
+        self.watch.playback.rails.say();
     }
 
     /// The load the keep asked for failed: the next render may ask again (the
     /// bound decides when to stop), instead of waiting for a load that will never
     /// come.
     pub(super) fn watch_rails_reload_failed(&mut self) {
-        if !self.watch.rails.was_waiting() {
+        if !self.watch.playback.rails.was_waiting() {
             return;
         }
-        self.watch.rails.reload_lost();
+        self.watch.playback.rails.reload_lost();
         log::warn!(target: "heronite_app", "watch rails: the reload the keep asked for failed; the page asks again");
     }
 
     /// A reload landed: say what the library holds of the page's rails, so the
     /// next keep is asked for only when something is really missing.
     pub(super) fn watch_rails_reloaded(&mut self) {
-        if !self.watch.rails.was_waiting() {
+        if !self.watch.playback.rails.was_waiting() {
             return;
         }
-        self.watch.rails.reloaded();
-        let TitleState::Ready(details) = &self.watch.info.state else { return };
+        self.watch.playback.rails.reloaded();
+        let TitleState::Ready(details) = &self.watch.playback.info.state else { return };
         // The projection counts too: a hidden title is kept, not missing.
         let known: std::collections::HashSet<String> = self
             .lib
             .iter()
             .flat_map(|lib| lib.games.iter())
             .map(|game| crate::fork::watch::sources::id(game).to_owned())
-            .chain(self.watch.rails.held().iter().cloned())
+            .chain(self.watch.playback.rails.held().iter().cloned())
             .collect();
         let total = details.similar.len() + details.recommended.len();
         let found = details.similar.iter().chain(details.recommended.iter()).filter(|related| known.contains(related.id.as_str())).count();
@@ -668,10 +668,10 @@ impl CollectionView {
     /// The details of `key`, when they arrived. The `Arc` keeps the page able to
     /// draw them while it borrows the view mutably.
     pub(super) fn watch_details(&self, key: &str) -> Option<Arc<TitleDetails>> {
-        if self.watch.info.item.as_deref() != Some(key) {
+        if self.watch.playback.info.item.as_deref() != Some(key) {
             return None;
         }
-        match &self.watch.info.state {
+        match &self.watch.playback.info.state {
             TitleState::Ready(details) => Some(details.clone()),
             _ => None,
         }
@@ -679,7 +679,7 @@ impl CollectionView {
 
     /// Whether the sources could not be asked for `key`'s details.
     pub(super) fn watch_details_failed(&self, key: &str) -> bool {
-        self.watch.info.item.as_deref() == Some(key) && matches!(self.watch.info.state, TitleState::Failed)
+        self.watch.playback.info.item.as_deref() == Some(key) && matches!(self.watch.playback.info.state, TitleState::Failed)
     }
 
     /// What the page's own stream probe found for `game`, when it was about the
@@ -687,10 +687,10 @@ impl CollectionView {
     /// knows what the last load asked. A series' answer is one episode's, so it
     /// says nothing here.
     pub(super) fn watch_streams_known(&self, game: &CollectionGame) -> Option<bool> {
-        if self.watch.item.as_deref() != Some(game.key.as_str()) || self.watch.video.is_some() {
+        if self.watch.playback.item.as_deref() != Some(game.key.as_str()) || self.watch.playback.video.is_some() {
             return None;
         }
-        match &self.watch.state {
+        match &self.watch.playback.state {
             StreamsState::Ready(streams) => Some(!streams.is_empty()),
             _ => None,
         }
@@ -734,7 +734,7 @@ impl CollectionView {
     /// What is known about `key`'s trailer without asking: the details may not
     /// describe this title yet (a cover never opened it).
     fn watch_trailer(&self, key: &str) -> Trailer {
-        trailer_of(self.watch.info.item.as_deref(), key, &self.watch.info.state)
+        trailer_of(self.watch.playback.info.item.as_deref(), key, &self.watch.playback.info.state)
     }
 
     /// Loads the streams of `game` (or of one episode, when `video` names it)
@@ -758,10 +758,10 @@ impl CollectionView {
     pub(super) fn watch_ensure_streams(&mut self, game: &CollectionGame, video: Option<&str>, cx: &mut Context<Self>) {
         let key = game.key.clone();
         let video = video.map(str::to_owned);
-        let current = self.watch.item.as_deref() == Some(key.as_str()) && self.watch.video == video;
+        let current = self.watch.playback.item.as_deref() == Some(key.as_str()) && self.watch.playback.video == video;
         // Loading, loaded or failed: the page draws what it has. Play resets a
         // failure to ask again.
-        if current && !matches!(self.watch.state, StreamsState::Idle) {
+        if current && !matches!(self.watch.playback.state, StreamsState::Idle) {
             return;
         }
         // A placeholder — a title an import found and no source here has — names
@@ -772,22 +772,22 @@ impl CollectionView {
         // that resolves its IMDb id, `library::from_parts_resolved`.)
         if crate::fork::watch::sources::imported(game) {
             if !current {
-                self.watch.streams_nav.reset();
+                self.watch.playback.streams_nav.reset();
             }
-            self.watch.item = Some(key);
-            self.watch.video = video;
-            self.watch.selected = 0;
-            self.watch.state = StreamsState::Ready(Vec::new());
+            self.watch.playback.item = Some(key);
+            self.watch.playback.video = video;
+            self.watch.playback.selected = 0;
+            self.watch.playback.state = StreamsState::Ready(Vec::new());
             cx.notify();
             return;
         }
         if !current {
-            self.watch.streams_nav.reset();
+            self.watch.playback.streams_nav.reset();
         }
-        self.watch.item = Some(key.clone());
-        self.watch.video = video.clone();
-        self.watch.state = StreamsState::Loading;
-        self.watch.selected = 0;
+        self.watch.playback.item = Some(key.clone());
+        self.watch.playback.video = video.clone();
+        self.watch.playback.state = StreamsState::Loading;
+        self.watch.playback.selected = 0;
         cx.notify();
 
         let app = self.app_paths.clone();
@@ -821,17 +821,17 @@ impl CollectionView {
                 .await;
             this.update(cx, |this, cx| {
                 // Another title or episode took the page while this one loaded.
-                if this.watch.item.as_deref() != Some(key.as_str()) || this.watch.video != video {
+                if this.watch.playback.item.as_deref() != Some(key.as_str()) || this.watch.playback.video != video {
                     return;
                 }
-                this.watch.state = match result {
+                this.watch.playback.state = match result {
                     Ok(streams) => StreamsState::Ready(streams),
                     Err(error) => StreamsState::Error(tr!("Could not load streams: {error}", error = format!("{error:#}")).to_string()),
                 };
                 // A on an episode, or Play: the best stream starts as soon as it
                 // is known.
-                let play_now = this.watch.pending.take() == Some(this.watch.video.clone());
-                let has_streams = matches!(&this.watch.state, StreamsState::Ready(streams) if !streams.is_empty());
+                let play_now = this.watch.playback.pending.take() == Some(this.watch.playback.video.clone());
+                let has_streams = matches!(&this.watch.playback.state, StreamsState::Ready(streams) if !streams.is_empty());
                 cx.notify();
                 if play_now {
                     match (has_streams, this.lib.as_ref().and_then(|lib| lib.get(&key)).cloned()) {
@@ -869,12 +869,12 @@ impl CollectionView {
             self.watch_notify(tr!("Not currently present in any available stream source."), true, cx);
             return;
         }
-        if self.watch.running.as_ref().is_some_and(|running| running.key == game.key) {
+        if self.watch.playback.running.as_ref().is_some_and(|running| running.key == game.key) {
             self.watch_stop(cx);
             return;
         }
-        let same = self.watch.item.as_deref() == Some(game.key.as_str()) && self.watch.video.as_deref() == video;
-        match (same, &self.watch.state) {
+        let same = self.watch.playback.item.as_deref() == Some(game.key.as_str()) && self.watch.playback.video.as_deref() == video;
+        match (same, &self.watch.playback.state) {
             (true, StreamsState::Ready(streams)) if !streams.is_empty() => {
                 self.watch_play_stream(game, 0, cx);
                 return;
@@ -884,51 +884,51 @@ impl CollectionView {
                 return;
             }
             (true, StreamsState::Loading) => {
-                self.watch.pending = Some(video.map(str::to_owned));
+                self.watch.playback.pending = Some(video.map(str::to_owned));
                 cx.notify();
                 return;
             }
             _ => {}
         }
         // Idle, failed or another title/episode: ask again and play the best.
-        self.watch.item = Some(game.key.clone());
-        self.watch.video = video.map(str::to_owned);
-        self.watch.state = StreamsState::Idle;
-        self.watch.streams_nav.reset();
-        self.watch.pending = Some(video.map(str::to_owned));
+        self.watch.playback.item = Some(game.key.clone());
+        self.watch.playback.video = video.map(str::to_owned);
+        self.watch.playback.state = StreamsState::Idle;
+        self.watch.playback.streams_nav.reset();
+        self.watch.playback.pending = Some(video.map(str::to_owned));
         self.watch_ensure_streams(game, video, cx);
     }
 
     /// Which card the page shows beside the list.
     pub(super) fn watch_tab(&self) -> DetailTab {
-        self.watch.tab
+        self.watch.playback.tab
     }
 
     /// The card the page draws for a title with `images` stills: the tab it
     /// remembers, or the details when the gallery is not a card of its own (one
     /// to three stills fit in them, under the overview).
     pub(super) fn watch_tab_for(&self, images: usize) -> DetailTab {
-        DetailTab::tabs(images).into_iter().find(|tab| *tab == self.watch.tab).unwrap_or(DetailTab::Details)
+        DetailTab::tabs(images).into_iter().find(|tab| *tab == self.watch.playback.tab).unwrap_or(DetailTab::Details)
     }
 
     /// LB / RB: the card beside this one, with the pad where that card expects
     /// it. RB walks the tab bar forwards, LB back, and either end wraps.
     pub(super) fn watch_switch_tab(&mut self, forward: bool, images: usize, cx: &mut Context<Self>) -> DetailTab {
-        self.watch.tab = self.watch_tab_for(images).next(forward, images);
-        self.watch.pane = tab_pane(self.watch.tab);
+        self.watch.playback.tab = self.watch_tab_for(images).next(forward, images);
+        self.watch.playback.pane = tab_pane(self.watch.playback.tab);
         // A rail opens on its first card, whichever card the page came from, and
         // its titles join the library the first time it is shown.
-        self.watch.rail = 0;
-        if self.watch.tab.is_rail() {
+        self.watch.playback.rail = 0;
+        if self.watch.playback.tab.is_rail() {
             self.watch_ensure_rails(cx);
         }
-        self.watch.tab
+        self.watch.playback.tab
     }
 
     /// LB / RB in Tabs: make the Streams tab (and its list) the one shown.
     pub(super) fn watch_show_streams(&mut self, game: &CollectionGame, cx: &mut Context<Self>) {
-        self.watch.tab = DetailTab::Streams;
-        self.watch.pane = Pane::List;
+        self.watch.playback.tab = DetailTab::Streams;
+        self.watch.playback.pane = Pane::List;
         let video = self.watch_picked_video(game);
         self.watch_ensure_streams(game, video.as_deref(), cx);
         cx.notify();
@@ -936,23 +936,23 @@ impl CollectionView {
 
     /// The card of the rail the pad is on (clamped to `len`).
     pub(super) fn watch_rail_focus(&self, len: usize) -> usize {
-        self.watch.rail_focus(len)
+        self.watch.playback.rail_focus(len)
     }
 
     /// The card of a rail's grid the pad is on.
     pub(super) fn watch_set_rail(&mut self, index: usize) {
-        self.watch.rail = index;
+        self.watch.playback.rail = index;
     }
 
     /// A rail's card was pressed: the page turns to that title once the library
     /// has it (`watch_take_opening`). The press adds it and reloads.
     pub(super) fn watch_open_soon(&mut self, id: &str) {
-        self.watch.opening = Some(id.to_owned());
+        self.watch.playback.opening = Some(id.to_owned());
     }
 
     /// The title a rail's card opened, once: the page takes it and turns.
     pub(super) fn watch_take_opening(&mut self) -> Option<String> {
-        self.watch.opening.take()
+        self.watch.playback.opening.take()
     }
 
     /// L3 (the click of the left stick), when the title has a trailer: it plays
@@ -963,7 +963,7 @@ impl CollectionView {
     /// A cover on the list never opened the page, so the details may not be in
     /// hand yet: the press asks for them and the trailer starts with the answer.
     pub(super) fn watch_play_trailer(&mut self, game: &CollectionGame, cx: &mut Context<Self>) {
-        if let Some(running) = &self.watch.running {
+        if let Some(running) = &self.watch.playback.running {
             if running.key == game.key {
                 running.stop.store(true, Ordering::Relaxed);
             } else {
@@ -981,20 +981,20 @@ impl CollectionView {
             Trailer::Unavailable => {
                 // The sources could not be asked: the press asks again, and
                 // the trailer plays (or the answer is said) with the new one.
-                self.watch.info.state = TitleState::Idle;
-                self.watch.trailer_pending = Some(game.key.clone());
+                self.watch.playback.info.state = TitleState::Idle;
+                self.watch.playback.trailer_pending = Some(game.key.clone());
                 self.watch_ensure_details(game, cx);
                 return;
             }
             Trailer::Unasked => {
-                self.watch.trailer_pending = Some(game.key.clone());
+                self.watch.playback.trailer_pending = Some(game.key.clone());
                 self.watch_ensure_details(game, cx);
                 return;
             }
         };
         let title = format!("{} \u{2014} {}", game.title, self.watch_title(game));
         let stop = Arc::new(AtomicBool::new(false));
-        self.watch.running = Some(Running { key: game.key.clone(), stop: stop.clone() });
+        self.watch.playback.running = Some(Running { key: game.key.clone(), stop: stop.clone() });
         // mpv resolves the page through yt-dlp before it shows a frame, which
         // takes a moment: say it is opening, or the press looks like it missed.
         self.watch_notify(tr!("Opening the trailer…"), false, cx);
@@ -1022,8 +1022,8 @@ impl CollectionView {
         result: Result<Result<(), anyhow::Error>, futures::channel::oneshot::Canceled>,
         cx: &mut Context<Self>,
     ) {
-        if self.watch.running.as_ref().is_some_and(|running| running.key == key) {
-            self.watch.running = None;
+        if self.watch.playback.running.as_ref().is_some_and(|running| running.key == key) {
+            self.watch.playback.running = None;
         }
         if let Ok(Err(error)) = result {
             log::warn!("watch trailer: {error:#}");
@@ -1034,111 +1034,111 @@ impl CollectionView {
 
     /// Which side the pad drives (◀ ▶ move between them).
     pub(super) fn watch_pane(&self) -> Pane {
-        self.watch.pane
+        self.watch.playback.pane
     }
 
     /// The page was left: the next open starts on its own style, not on the
     /// last "Full page" or More sheet.
     pub(super) fn watch_close_page(&mut self) {
-        self.watch.page = None;
-        self.watch.full = false;
-        self.watch.more = false;
+        self.watch.playback.page = None;
+        self.watch.playback.full = false;
+        self.watch.playback.more = false;
     }
 
     /// "Full page" from Hero or Sheet: the Stage page until this page closes.
     pub(super) fn watch_full(&self) -> bool {
-        self.watch.full
+        self.watch.playback.full
     }
 
     pub(super) fn watch_set_full(&mut self, full: bool) {
-        self.watch.full = full;
+        self.watch.playback.full = full;
         if full {
-            self.watch.more = false;
-            self.watch.pane = Pane::List;
+            self.watch.playback.more = false;
+            self.watch.playback.pane = Pane::List;
         }
     }
 
     /// Hero's More sheet.
     pub(super) fn watch_more(&self) -> bool {
-        self.watch.more
+        self.watch.playback.more
     }
 
     pub(super) fn watch_set_more(&mut self, more: bool) {
-        self.watch.more = more;
-        self.watch.pane = if more { Pane::List } else { Pane::Marks };
+        self.watch.playback.more = more;
+        self.watch.playback.pane = if more { Pane::List } else { Pane::Marks };
         if more {
-            self.watch.sheet_nav = ListNav::default();
+            self.watch.playback.sheet_nav = ListNav::default();
         }
     }
 
     /// The sheet's rows, for rendering and for its presses.
     pub(super) fn watch_sheet_nav(&mut self) -> &mut ListNav {
-        &mut self.watch.sheet_nav
+        &mut self.watch.playback.sheet_nav
     }
 
     pub(super) fn watch_focus_pane(&mut self, pane: Pane) {
-        self.watch.pane = pane;
+        self.watch.playback.pane = pane;
     }
 
     /// The card's stream list, to render it and to route its presses.
     pub(super) fn watch_streams_nav(&mut self) -> &mut ListNav {
-        &mut self.watch.streams_nav
+        &mut self.watch.playback.streams_nav
     }
 
     /// Opens the page of `key`: a title the page was not on starts with the list
     /// in hand and the first mark focused, so no focus crosses from one page to
     /// the next (a shorter row would otherwise open with the pad outside it).
     pub(super) fn watch_open_page(&mut self, key: &str) {
-        if self.watch.page.as_deref() == Some(key) {
+        if self.watch.playback.page.as_deref() == Some(key) {
             return;
         }
-        self.watch.page = Some(key.to_owned());
+        self.watch.playback.page = Some(key.to_owned());
         // Another title opens on the list's first row, at the first card of any
         // rail, with the details card showing.
-        self.watch.rail = 0;
-        self.watch.pane = Pane::List;
-        self.watch.mark = 0;
+        self.watch.playback.rail = 0;
+        self.watch.playback.pane = Pane::List;
+        self.watch.playback.mark = 0;
         // Until this title is drawn, the row's shape is the previous title's.
-        self.watch.drawn = None;
+        self.watch.playback.drawn = None;
         // "Full page" and Hero's More last for one page, not one title's file.
-        self.watch.full = false;
-        self.watch.more = false;
-        self.watch.sheet_nav = ListNav::default();
+        self.watch.playback.full = false;
+        self.watch.playback.more = false;
+        self.watch.playback.sheet_nav = ListNav::default();
         let style = crate::console::themes::read_for(&self.app_paths, super::Space::Watch, |prefs| {
             crate::fork::watch::page_config::read(prefs).style
         });
         // Every arrangement opens on the details; only where the pad goes depends
         // on it (`watch_opening`). A page used to open on Streams in Tabs.
         let (tab, pane) = watch_opening(style);
-        self.watch.tab = tab;
-        self.watch.pane = pane;
+        self.watch.playback.tab = tab;
+        self.watch.playback.pane = pane;
     }
 
     /// The watched mark the page last drew (`None` when the row has none), which
     /// is how the pad knows the row's shape without asking the record again.
     pub(super) fn watch_drawn(&self) -> Option<bool> {
-        self.watch.drawn
+        self.watch.playback.drawn
     }
 
     /// Records the row the render drew: the pad reads it back (`watch_drawn`), so
     /// the two cannot disagree about which icon a press is on.
     pub(super) fn watch_set_drawn(&mut self, drawn: Option<bool>) {
-        self.watch.drawn = drawn;
+        self.watch.playback.drawn = drawn;
     }
 
     /// The mark of the icon row the pad is on (clamped to `len`).
     pub(super) fn watch_mark_focus(&self, len: usize) -> usize {
-        self.watch.mark.min(len.saturating_sub(1))
+        self.watch.playback.mark.min(len.saturating_sub(1))
     }
 
     /// ◀ ▶ on the icon row: the mark beside it, around the ends.
     pub(super) fn watch_move_mark(&mut self, right: bool, len: usize) {
         if len == 0 {
-            self.watch.mark = 0;
+            self.watch.playback.mark = 0;
             return;
         }
         let at = self.watch_mark_focus(len);
-        self.watch.mark = if right { (at + 1) % len } else { (at + len - 1) % len };
+        self.watch.playback.mark = if right { (at + 1) % len } else { (at + len - 1) % len };
     }
 
     /// The episode the picker shows, when the title is a series with episodes.
@@ -1263,13 +1263,13 @@ impl CollectionView {
     /// The picker's selection for `key`: the episode the stored progress points
     /// at, else the first episode of the first season.
     pub(super) fn watch_ensure_selection(&mut self, key: &str, details: &TitleDetails) -> Selection {
-        let selection = match self.watch.pick.item.as_deref() {
-            Some(item) if item == key => self.watch.pick.selection,
-            _ => default_selection(details, self.watch.info.resume.as_deref()),
+        let selection = match self.watch.playback.pick.item.as_deref() {
+            Some(item) if item == key => self.watch.playback.pick.selection,
+            _ => default_selection(details, self.watch.playback.info.resume.as_deref()),
         };
         let selection = clamp_selection(details, selection);
-        if self.watch.pick.item.as_deref() != Some(key) || self.watch.pick.selection != selection {
-            self.watch.pick = Pick { item: Some(key.to_owned()), selection };
+        if self.watch.playback.pick.item.as_deref() != Some(key) || self.watch.playback.pick.selection != selection {
+            self.watch.playback.pick = Pick { item: Some(key.to_owned()), selection };
         }
         selection
     }
@@ -1278,27 +1278,27 @@ impl CollectionView {
     pub(super) fn watch_pick_season(&mut self, key: &str, details: &TitleDetails, season: usize) -> Selection {
         let season = season.min(details.season_count().saturating_sub(1));
         let selection = clamp_selection(details, Selection { season, episode: 0 });
-        self.watch.pick = Pick { item: Some(key.to_owned()), selection };
+        self.watch.playback.pick = Pick { item: Some(key.to_owned()), selection };
         selection
     }
 
     /// The episode the focus settled on: what A would play.
     pub(super) fn watch_pick_episode(&mut self, key: &str, selection: Selection) -> Selection {
-        self.watch.pick = Pick { item: Some(key.to_owned()), selection };
+        self.watch.playback.pick = Pick { item: Some(key.to_owned()), selection };
         selection
     }
 
     /// The episode the stored progress points at: the picker ticks it.
     pub(super) fn watch_resume(&self) -> Option<&str> {
-        self.watch.info.resume.as_deref()
+        self.watch.playback.info.resume.as_deref()
     }
 
     /// Forgets the loaded streams: another season's episodes come next.
     pub(super) fn watch_forget_streams(&mut self) {
-        self.watch.item = None;
-        self.watch.video = None;
-        self.watch.pending = None;
-        self.watch.state = StreamsState::Idle;
+        self.watch.playback.item = None;
+        self.watch.playback.video = None;
+        self.watch.playback.pending = None;
+        self.watch.playback.state = StreamsState::Idle;
     }
 
     /// Play / Stop for a title: a film's own best stream, a series' picked
@@ -1310,12 +1310,12 @@ impl CollectionView {
 
     /// Starts `streams[index]` through the Stremio service and mpv.
     pub(super) fn watch_play_stream(&mut self, game: &CollectionGame, index: usize, cx: &mut Context<Self>) {
-        if self.watch.item.as_deref() != Some(game.key.as_str()) {
+        if self.watch.playback.item.as_deref() != Some(game.key.as_str()) {
             return;
         }
-        let StreamsState::Ready(streams) = &self.watch.state else { return };
+        let StreamsState::Ready(streams) = &self.watch.playback.state else { return };
         let Some(stream) = streams.get(index).cloned() else { return };
-        if let Some(running) = &self.watch.running {
+        if let Some(running) = &self.watch.playback.running {
             if running.key != game.key {
                 self.watch_notify(tr!("Another title is playing. Stop it first."), true, cx);
             }
@@ -1323,15 +1323,15 @@ impl CollectionView {
         }
         // A torrent needs the local service: start it first when it is down
         // (`watch_service.rs`); the play here runs again once it answers.
-        if stream.info_hash.is_some() && !self.watch_service_ready() && !self.watch_service.starting {
+        if stream.info_hash.is_some() && !self.watch_service_ready() && !self.watch.service.starting {
             self.watch_notify(tr!("Starting the Stremio service…"), false, cx);
             self.watch_service_start(game.key.clone(), index, cx);
             return;
         }
 
-        self.watch.selected = index;
+        self.watch.playback.selected = index;
         let stop = Arc::new(AtomicBool::new(false));
-        self.watch.running = Some(Running { key: game.key.clone(), stop: stop.clone() });
+        self.watch.playback.running = Some(Running { key: game.key.clone(), stop: stop.clone() });
         self.playing.insert(game.app_name.clone(), true);
         self.refresh_focus();
         cx.notify();
@@ -1345,7 +1345,7 @@ impl CollectionView {
             imdb: Some(crate::fork::watch::sources::id(game).to_owned()).filter(|id| id.starts_with("tt")),
             id: crate::fork::watch::sources::id(game).to_owned(),
             kind: crate::fork::watch::sources::kind(game).to_owned(),
-            video_id: self.watch.video.clone(),
+            video_id: self.watch.playback.video.clone(),
             season: episode.map(|(season, _)| season),
             number: episode.map(|(_, number)| number),
             // What mpv's window and the desktop panels call it: the episode,
@@ -1374,7 +1374,7 @@ impl CollectionView {
 
     /// Asks the running mpv to quit; the session ends and clears `playing`.
     fn watch_stop(&mut self, cx: &mut Context<Self>) {
-        if let Some(running) = &self.watch.running {
+        if let Some(running) = &self.watch.playback.running {
             running.stop.store(true, Ordering::Relaxed);
         }
         cx.notify();
@@ -1388,8 +1388,8 @@ impl CollectionView {
         cx: &mut Context<Self>,
     ) {
         self.playing.remove(app_name);
-        if self.watch.running.as_ref().is_some_and(|running| running.key == key) {
-            self.watch.running = None;
+        if self.watch.playback.running.as_ref().is_some_and(|running| running.key == key) {
+            self.watch.playback.running = None;
         }
         // The service we started was for this session.
         self.watch_service_finished(cx);
@@ -1412,7 +1412,7 @@ impl CollectionView {
     /// The title as a playing session names it: the episode's code and name when
     /// the page picked one, else the title.
     fn watch_title(&self, game: &CollectionGame) -> String {
-        let Some(video) = self.watch.video.as_deref() else { return game.title.clone() };
+        let Some(video) = self.watch.playback.video.as_deref() else { return game.title.clone() };
         let Some(details) = self.watch_details(&game.key) else { return game.title.clone() };
         let Some(episode) = details.episode_with_id(video) else { return game.title.clone() };
         match episode.name.trim() {
@@ -1428,10 +1428,10 @@ impl CollectionView {
 
     /// The rows of one episode's streams (`None`: the title's own, for a film).
     pub(super) fn watch_stream_rows(&self, game: &CollectionGame, video: Option<&str>) -> Vec<Row> {
-        if self.watch.item.as_deref() != Some(game.key.as_str()) || self.watch.video.as_deref() != video {
+        if self.watch.playback.item.as_deref() != Some(game.key.as_str()) || self.watch.playback.video.as_deref() != video {
             return vec![Row::text("watch:loading", tr!("Streams"), tr!("Finding streams\u{2026}")).icon(Icon::Downloading)];
         }
-        match &self.watch.state {
+        match &self.watch.playback.state {
             StreamsState::Idle | StreamsState::Loading => {
                 vec![Row::text("watch:loading", tr!("Streams"), tr!("Finding streams\u{2026}")).icon(Icon::Downloading)]
             }
@@ -1470,10 +1470,10 @@ impl CollectionView {
     }
 
     fn watch_streams_section(&mut self, key: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.watch.item.as_deref() != Some(key) {
+        if self.watch.playback.item.as_deref() != Some(key) {
             return None;
         }
-        let streams = match &self.watch.state {
+        let streams = match &self.watch.playback.state {
             StreamsState::Idle => return None,
             StreamsState::Loading => {
                 return Some(notice(tr!("Finding streams\u{2026}")));

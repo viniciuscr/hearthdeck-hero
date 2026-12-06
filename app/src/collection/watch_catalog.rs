@@ -184,13 +184,13 @@ impl CollectionView {
     /// starts the wait and later ones ride on it; a load already running still
     /// folds a reload asked during it into one (`reload_again`).
     pub(super) fn watch_reload_soon(&mut self, cx: &mut Context<Self>) {
-        if std::mem::replace(&mut self.watch_catalog.reload_pending, true) {
+        if std::mem::replace(&mut self.watch.catalog.reload_pending, true) {
             return;
         }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(RELOAD_SETTLE).await;
             this.update(cx, |this, cx| {
-                this.watch_catalog.reload_pending = false;
+                this.watch.catalog.reload_pending = false;
                 this.reload(cx);
             })
             .ok();
@@ -201,13 +201,13 @@ impl CollectionView {
     /// What the enabled sources declare for a tab's kind, in their order; empty
     /// until the list has been fetched.
     pub(super) fn watch_catalogs_of(&self, kind: &str) -> Vec<(String, CatalogDescriptor)> {
-        self.watch_catalog.declared.clone().unwrap_or_default().into_iter().filter(|(_, catalog)| catalog.kind == kind).collect()
+        self.watch.catalog.declared.clone().unwrap_or_default().into_iter().filter(|(_, catalog)| catalog.kind == kind).collect()
     }
 
     /// The source the tab browses: the one it chose, else the first enabled.
     /// Empty until a source's catalogs have arrived.
     pub(super) fn watch_feed_source(&self, kind: &str) -> String {
-        match self.watch_catalog.feeds.get(kind).map(|feed| feed.source.clone()).filter(|source| !source.is_empty()) {
+        match self.watch.catalog.feeds.get(kind).map(|feed| feed.source.clone()).filter(|source| !source.is_empty()) {
             Some(source) => source,
             None => self.watch_catalogs_of(kind).first().map(|(source, _)| source.clone()).unwrap_or_default(),
         }
@@ -215,7 +215,7 @@ impl CollectionView {
 
     /// The catalog the tab shows now (that source's first one by default).
     pub(super) fn watch_feed_catalog(&self, kind: &str) -> String {
-        match self.watch_catalog.feeds.get(kind).map(|feed| feed.catalog.clone()).filter(|catalog| !catalog.is_empty()) {
+        match self.watch.catalog.feeds.get(kind).map(|feed| feed.catalog.clone()).filter(|catalog| !catalog.is_empty()) {
             Some(catalog) => catalog,
             None => {
                 let source = self.watch_feed_source(kind);
@@ -246,12 +246,12 @@ impl CollectionView {
 
     /// The order the tab shows now.
     pub(super) fn watch_feed_sort(&self, kind: &str) -> CatalogSort {
-        self.watch_catalog.feeds.get(kind).map_or(CatalogSort::Popular, |feed| feed.sort)
+        self.watch.catalog.feeds.get(kind).map_or(CatalogSort::Popular, |feed| feed.sort)
     }
 
     /// The filters the tab shows now.
     pub(super) fn watch_feed_filters(&self, kind: &str) -> Vec<(String, String)> {
-        self.watch_catalog.feeds.get(kind).map(|feed| feed.filters.clone()).unwrap_or_default()
+        self.watch.catalog.feeds.get(kind).map(|feed| feed.filters.clone()).unwrap_or_default()
     }
 
     /// Fetches what the provider declares, once.
@@ -259,22 +259,22 @@ impl CollectionView {
         // Turning a source on or off leaves the cached list stale: its chips and
         // its feeds go with it.
         let epoch = catalogs_epoch();
-        if self.watch_catalog.declared_epoch != epoch {
-            self.watch_catalog.declared_epoch = epoch;
-            self.watch_catalog.declared = None;
-            self.watch_catalog.loading_declared = false;
+        if self.watch.catalog.declared_epoch != epoch {
+            self.watch.catalog.declared_epoch = epoch;
+            self.watch.catalog.declared = None;
+            self.watch.catalog.loading_declared = false;
             // A page in flight belongs to a feed that is gone now: bump each
             // feed's generation in place rather than dropping it, so the page
             // that lands is refused instead of painted into a new feed.
-            for feed in self.watch_catalog.feeds.values_mut() {
+            for feed in self.watch.catalog.feeds.values_mut() {
                 let generation = feed.generation + 1;
                 feed.reset(generation);
             }
         }
-        if self.watch_catalog.declared.is_some() || self.watch_catalog.loading_declared {
+        if self.watch.catalog.declared.is_some() || self.watch.catalog.loading_declared {
             return;
         }
-        self.watch_catalog.loading_declared = true;
+        self.watch.catalog.loading_declared = true;
         let app = self.app_paths.clone();
         cx.spawn(async move |this, cx| {
             let epoch = epoch;
@@ -295,8 +295,8 @@ impl CollectionView {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.watch_catalog.loading_declared = false;
-                if this.watch_catalog.declared_epoch != epoch {
+                this.watch.catalog.loading_declared = false;
+                if this.watch.catalog.declared_epoch != epoch {
                     // The sources changed while this list was being fetched: an
                     // older answer must not win over the newer one.
                     log::debug!("watch catalogs: a stale list was dropped");
@@ -304,8 +304,8 @@ impl CollectionView {
                 }
                 let (declared, sources_on) = declared;
                 log::info!("watch catalogs: {} declared", declared.len());
-                this.watch_catalog.declared = Some(declared);
-                this.watch_catalog.sources_on = sources_on;
+                this.watch.catalog.declared = Some(declared);
+                this.watch.catalog.sources_on = sources_on;
                 cx.notify();
             })
             .ok();
@@ -324,7 +324,7 @@ impl CollectionView {
         filters: Vec<(String, String)>,
         cx: &mut Context<Self>,
     ) {
-        let feed = self.watch_catalog.feeds.entry(kind).or_default();
+        let feed = self.watch.catalog.feeds.entry(kind).or_default();
         if feed.requested && feed.source == source && feed.catalog == catalog && feed.sort == sort && feed.filters == filters {
             return;
         }
@@ -347,10 +347,10 @@ impl CollectionView {
         // Nothing to browse by until the enabled sources have answered: a feed
         // must never ask a source the person turned off.
         self.watch_catalogs_ensure(cx);
-        if self.watch_catalog.declared.is_none() || self.watch_catalogs_of(kind).is_empty() {
+        if self.watch.catalog.declared.is_none() || self.watch_catalogs_of(kind).is_empty() {
             return;
         }
-        let feed = self.watch_catalog.feeds.entry(kind).or_default();
+        let feed = self.watch.catalog.feeds.entry(kind).or_default();
         if feed.done || feed.loading || feed.looking_up.is_some() {
             return;
         }
@@ -368,10 +368,10 @@ impl CollectionView {
     /// the grid's business.
     pub(super) fn watch_feed_start(&mut self, kind: &'static str, cx: &mut Context<Self>) {
         self.watch_catalogs_ensure(cx);
-        if self.watch_catalog.declared.is_none() || self.watch_catalogs_of(kind).is_empty() {
+        if self.watch.catalog.declared.is_none() || self.watch_catalogs_of(kind).is_empty() {
             return;
         }
-        let feed = self.watch_catalog.feeds.entry(kind).or_default();
+        let feed = self.watch.catalog.feeds.entry(kind).or_default();
         if feed.requested || feed.loading || feed.done || feed.looking_up.is_some() {
             return;
         }
@@ -383,7 +383,7 @@ impl CollectionView {
 
     /// The search the tab shows, or the catalog again when the box is empty.
     pub(super) fn watch_feed_search(&mut self, kind: &'static str, query: String, cx: &mut Context<Self>) {
-        let feed = self.watch_catalog.feeds.entry(kind).or_default();
+        let feed = self.watch.catalog.feeds.entry(kind).or_default();
         if feed.loading
             || feed.looking_up.as_deref() == Some(query.as_str())
             || (feed.shown_query.as_deref() == Some(query.as_str()) && feed.requested)
@@ -399,7 +399,7 @@ impl CollectionView {
 
     /// The tab's search box was cleared: the catalog shows again.
     pub(super) fn watch_feed_clear_search(&mut self, kind: &'static str, cx: &mut Context<Self>) {
-        let Some(feed) = self.watch_catalog.feeds.get_mut(kind) else { return };
+        let Some(feed) = self.watch.catalog.feeds.get_mut(kind) else { return };
         if feed.loading || (feed.shown_query.is_none() && feed.looking_up.is_none()) {
             return;
         }
@@ -416,7 +416,7 @@ impl CollectionView {
     /// is empty — never the rails' titles.
     pub(super) fn watch_catalog_empty(&self, kind: &str) -> gpui_kit::AnyElement {
         let icon = crate::icons::Icon::GridView;
-        if self.watch_catalog.declared.is_none() {
+        if self.watch.catalog.declared.is_none() {
             return crate::console::kit::empty(icon, tr!("Loading titles…"), tr!("Asking the catalog sources you turned on."))
                 .into_any_element();
         }
@@ -424,7 +424,7 @@ impl CollectionView {
             // "Nothing is on" and "what is on has nothing here" are different
             // answers, and only the first is a reason to open Settings. The flag
             // comes with the declared list: a render must not read the file.
-            if !self.watch_catalog.sources_on {
+            if !self.watch.catalog.sources_on {
                 return crate::console::kit::empty(
                     icon,
                     tr!("No catalog providers are on"),
@@ -447,14 +447,14 @@ impl CollectionView {
 
     /// Whether the tab is waiting for a page (the grid says so under it).
     pub(super) fn watch_feed_loading(&self, kind: &str) -> bool {
-        self.watch_catalog.loading(kind)
+        self.watch.catalog.loading(kind)
     }
 
     /// Fetches the next page of the tab's feed. The first page of a feed
     /// replaces that kind's pages; later ones are merged, so scrolling deeper
     /// keeps what is already there.
     fn watch_feed_fetch(&mut self, kind: &'static str, cx: &mut Context<Self>) {
-        if self.watch_catalog.feeds.get(kind).is_some_and(|feed| feed.loading) {
+        if self.watch.catalog.feeds.get(kind).is_some_and(|feed| feed.loading) {
             return;
         }
         // A feed asked for before the declared list arrived still knows whose it
@@ -464,7 +464,7 @@ impl CollectionView {
         let Some((first_source, first_catalog)) = declared.first() else {
             return;
         };
-        let feed = self.watch_catalog.feeds.entry(kind).or_default();
+        let feed = self.watch.catalog.feeds.entry(kind).or_default();
         feed.requested = true;
         feed.loading = true;
         let generation = feed.generation;
@@ -503,7 +503,7 @@ impl CollectionView {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                let feed = this.watch_catalog.feeds.entry(kind).or_default();
+                let feed = this.watch.catalog.feeds.entry(kind).or_default();
                 if !feed.accepts(generation) {
                     // The person changed catalog, order, filter or search while
                     // this page was in flight: it belongs to a feed that is gone.

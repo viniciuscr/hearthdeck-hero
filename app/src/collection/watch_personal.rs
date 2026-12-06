@@ -69,11 +69,11 @@ impl Flag {
 impl CollectionView {
     /// The shelf, read the first time something needs it.
     pub(super) fn watch_personal(&mut self) -> &PersonalLibrary {
-        if !self.watch_personal_ready {
-            self.watch_personal = personal::read(&self.app_paths);
-            self.watch_personal_ready = true;
+        if !self.watch.personal_ready {
+            self.watch.personal = personal::read(&self.app_paths);
+            self.watch.personal_ready = true;
         }
-        &self.watch_personal
+        &self.watch.personal
     }
 
     /// Where one title stands on both flags, in the film page's row order.
@@ -99,8 +99,8 @@ impl CollectionView {
             Ok(_) => {
                 // The file is the truth, and it is small: one read per press, and
                 // the Shelf tab's rails are rebuilt from it.
-                self.watch_personal = personal::read(&self.app_paths);
-                self.watch_personal_ready = true;
+                self.watch.personal = personal::read(&self.app_paths);
+                self.watch.personal_ready = true;
                 self.forget_watch_shelves();
                 cx.notify();
                 self.watch_push_shelf(flag, cx);
