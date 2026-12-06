@@ -21,7 +21,7 @@ use heronite_watch_state::store::StoreCredentials;
 
 use crate::loopback;
 
-pub use heronite_watch_mal::PROVIDER;
+pub use heronite_watch_mal::{CLIENT_ID_FILE, PROVIDER};
 
 /// How long the browser has to come back.
 const WAIT: Duration = Duration::from_secs(300);

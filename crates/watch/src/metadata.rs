@@ -48,6 +48,25 @@ pub fn enabled(ids: &[String]) -> Vec<&'static dyn WatchMetadataSource> {
     heronite_watch_metadata::enabled(ids)
 }
 
+/// The sources asked for `title`: the ones the settings turn on, and for an
+/// anime (`kitsu:`, `anilist:`, `mal:`, `anidb:`) the Anime Kitsu source last
+/// when it is not on. It is the one source that lists an anime's episodes, and
+/// the episodes are what the page plays: a person who turned on an anime
+/// catalogue must not land on a page that cannot play what it listed. Last, so
+/// the person's own order still leads; the cache key stays the configured set
+/// ([`sources_key`]), which the library's art fold asks with too.
+fn sources_for(ids: &[String], title: &TitleRef) -> Vec<&'static dyn WatchMetadataSource> {
+    let mut sources = enabled(ids);
+    let anime = heronite_watch_core::tracker::AnimeIds::of_id(&title.id).is_some();
+    if anime && !sources.iter().any(|source| source.descriptor().id == ANIME_EPISODES) {
+        sources.extend(heronite_watch_metadata::sources().iter().copied().find(|source| source.descriptor().id == ANIME_EPISODES));
+    }
+    sources
+}
+
+/// The metadata source that lists an anime's episodes.
+const ANIME_EPISODES: &str = "kitsu";
+
 /// The details of `title`, from the cache or the sources.
 pub fn details(app: &AppPaths, title: &TitleRef) -> Result<Option<TitleDetails>> {
     let http = UreqTransport::new();
@@ -94,7 +113,7 @@ pub fn details_with(http: &dyn Transport, app: &AppPaths, title: &TitleRef) -> R
     }
     // A source that needs a key (TMDB) reads its own entry; Cinemeta ignores it.
     let credentials = heronite_watch_state::store::StoreCredentials::new(app);
-    let enabled = enabled(&heronite_watch_state::settings::read(app).metadata_sources);
+    let enabled = sources_for(&heronite_watch_state::settings::read(app).metadata_sources, title);
     match heronite_watch_metadata::details(&enabled, &MetaCtx::with(http, &credentials), title) {
         Ok(Some(answer)) => {
             if let Err(error) = cache::write(&root, title, &sources, &answer, Utc::now()) {
@@ -119,6 +138,17 @@ mod tests {
     use super::*;
     use heronite_watch_core::metadata::Related;
     use heronite_watch_core::title::{ProviderId, TitleKey};
+
+    #[test]
+    fn an_anime_is_always_described_by_the_source_that_lists_its_episodes() {
+        let ids = |sources: Vec<&'static dyn WatchMetadataSource>| sources.iter().map(|source| source.descriptor().id).collect::<Vec<_>>();
+        let anime = TitleRef::new("stremio", "anilist:21", "series");
+        let film = TitleRef::new("stremio", "tt0133093", "movie");
+        assert_eq!(ids(sources_for(&[], &anime)), ["kitsu"], "nothing on, still its episodes");
+        assert_eq!(ids(sources_for(&["tmdb".into(), "anilist".into()], &anime)), ["tmdb", "anilist", "kitsu"], "the person's order leads");
+        assert_eq!(ids(sources_for(&["kitsu".into(), "tmdb".into()], &anime)), ["kitsu", "tmdb"], "already on: not asked twice");
+        assert_eq!(ids(sources_for(&["tmdb".into()], &film)), ["tmdb"], "a film is the settings' alone");
+    }
 
     /// The key a rail's card is built with must be the key the projection reads
     /// back, or the title it keeps can never be found, merged or adopted.
