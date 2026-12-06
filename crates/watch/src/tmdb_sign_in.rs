@@ -72,6 +72,12 @@ pub fn configured(app: &AppPaths) -> bool {
     key(app).is_ok()
 }
 
+/// The text of `name` in the config folder, when it is there: the provider
+/// crates parse what a maintainer file holds, the facade reads it.
+pub(crate) fn config_file(app: &AppPaths, name: &str) -> Option<String> {
+    std::fs::read_to_string(app.config.join(name)).ok()
+}
+
 /// A self-built copy may keep the application key in `tmdb-api-key` in the config
 /// folder instead of compiling it in ([`heronite_watch_tmdb::KEY_FILE`]): it is
 /// adopted into the credential store once, and everything else reads it from
@@ -81,7 +87,7 @@ pub fn adopt_key_file(app: &AppPaths) -> bool {
     // The key file is an explicit act by whoever set the machine up, so it wins
     // over whatever the store already held (an older build could have kept a key
     // that TMDB refuses).
-    if let Some(key) = heronite_watch_tmdb::key_file(&app.config) {
+    if let Some(key) = config_file(app, heronite_watch_tmdb::KEY_FILE).as_deref().and_then(heronite_watch_tmdb::key_from) {
         if crate::store::read_tmdb_key(app).ok().flatten().as_deref() != Some(key.as_str()) {
             match crate::store::write_tmdb_key(app, &key) {
                 Ok(()) => changed = true,
@@ -91,7 +97,7 @@ pub fn adopt_key_file(app: &AppPaths) -> bool {
     }
     // The v4 read token rides in the same credential, beside the key: it is what
     // the account's recommendations need.
-    if let Some(token) = heronite_watch_tmdb::token_file(&app.config) {
+    if let Some(token) = config_file(app, heronite_watch_tmdb::TOKEN_FILE).as_deref().and_then(heronite_watch_tmdb::token_from) {
         if let Ok(Some(stored)) = StoreCredentials::new(app).get("tmdb") {
             if heronite_watch_tmdb::auth::access_token_of(&stored).as_deref() != Some(token.as_str()) {
                 let stamped = heronite_watch_tmdb::auth::secret_with_access_token(&stored, &token);

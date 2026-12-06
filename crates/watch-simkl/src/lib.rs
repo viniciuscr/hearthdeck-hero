@@ -50,10 +50,9 @@ pub(crate) fn stored_client_id(credentials: &dyn heronite_watch_core::provider::
     credentials.get(PROVIDER).ok().flatten().and_then(|secret| auth::client_id_of(&secret))
 }
 
-/// The client id in `dir/` ([`CLIENT_ID_FILE`]), when the file is there and
-/// holds something.
-pub fn client_id_file(dir: &std::path::Path) -> Option<String> {
-    let text = std::fs::read_to_string(dir.join(CLIENT_ID_FILE)).ok()?;
+/// The client id a [`CLIENT_ID_FILE`] holds (`text`, its contents), when it
+/// holds something. The caller reads the file: a provider crate opens none.
+pub fn client_id_from(text: &str) -> Option<String> {
     let line = text.lines().next().unwrap_or_default().trim();
     // What a person pastes carries whatever the source had around it.
     let client_id = line.trim_matches(|c: char| c == '"' || c == '\'' || c.is_whitespace()).to_owned();
@@ -69,11 +68,8 @@ mod tests {
 
     #[test]
     fn the_client_id_file_is_read_past_what_a_paste_carries() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(client_id_file(dir.path()), None, "no file, no client id");
-        std::fs::write(dir.path().join(CLIENT_ID_FILE), "\"abc123\"\nignored\n").unwrap();
-        assert_eq!(client_id_file(dir.path()).as_deref(), Some("abc123"));
-        std::fs::write(dir.path().join(CLIENT_ID_FILE), "   \n").unwrap();
-        assert_eq!(client_id_file(dir.path()), None, "a blank file is no client id");
+        assert_eq!(client_id_from("\"abc123\"\nignored\n").as_deref(), Some("abc123"));
+        assert_eq!(client_id_from("   \n"), None, "a blank file is no client id");
+        assert_eq!(client_id_from(""), None, "nor an empty one");
     }
 }

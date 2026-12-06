@@ -417,9 +417,9 @@ pub fn built_in_key() -> Option<&'static str> {
 /// page), which is what v4 endpoints take as a `Bearer` header.
 pub const TOKEN_FILE: &str = "tmdb-access-token";
 
-/// The v4 read token in `dir/` ([`TOKEN_FILE`]), when the file is there.
-pub fn token_file(dir: &std::path::Path) -> Option<String> {
-    let text = std::fs::read_to_string(dir.join(TOKEN_FILE)).ok()?;
+/// The v4 read token a [`TOKEN_FILE`] holds (`text`, its contents), when it
+/// holds one. The caller reads the file: a provider crate opens none.
+pub fn token_from(text: &str) -> Option<String> {
     let token = text.lines().next().unwrap_or_default().trim().trim_matches(|c: char| c == '"' || c == '\'').to_owned();
     (!token.is_empty()).then_some(token)
 }
@@ -429,9 +429,9 @@ pub fn token_file(dir: &std::path::Path) -> Option<String> {
 /// same application key, kept out of the source tree.
 pub const KEY_FILE: &str = "tmdb-api-key";
 
-/// The key in `dir/` ([`KEY_FILE`]), when the file is there and holds something.
-pub fn key_file(dir: &std::path::Path) -> Option<String> {
-    let text = std::fs::read_to_string(dir.join(KEY_FILE)).ok()?;
+/// The key a [`KEY_FILE`] holds (`text`, its contents), when it holds
+/// something. The caller reads the file: a provider crate opens none.
+pub fn key_from(text: &str) -> Option<String> {
     let line = text.lines().next().unwrap_or_default().trim();
     // What a person pastes carries whatever the source had around it.
     let key = line.trim_matches(|c: char| c == '"' || c == '\'' || c.is_whitespace()).to_owned();

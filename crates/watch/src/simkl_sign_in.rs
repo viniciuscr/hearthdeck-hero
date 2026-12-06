@@ -84,7 +84,8 @@ pub use heronite_watch_simkl::auth::key_rejected;
 /// [`CLIENT_ID_FILE`] in the config folder: it is adopted into the credential
 /// store once, and everything else reads it from there.
 pub fn adopt_client_id_file(app: &AppPaths) -> bool {
-    let Some(client_id) = heronite_watch_simkl::client_id_file(&app.config) else {
+    let file = crate::tmdb_sign_in::config_file(app, heronite_watch_simkl::CLIENT_ID_FILE);
+    let Some(client_id) = file.as_deref().and_then(heronite_watch_simkl::client_id_from) else {
         return false;
     };
     // The file is an explicit act by whoever set the machine up, so it wins over
