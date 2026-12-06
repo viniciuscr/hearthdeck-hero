@@ -249,5 +249,9 @@
   "{titles} · {time}": "{titles} · {time}",
   "**{n} title** watched": "**{n} titre** regardé",
   "**{n} titles** watched": "**{n} titres** regardés",
-  "days watched": "jours regardés"
+  "days watched": "jours regardés",
+  "Anime": "Animés",
+  "Trending": "Tendances",
+  "Airing": "En diffusion",
+  "This season": "Cette saison"
 }

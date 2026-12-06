@@ -114,6 +114,11 @@ pub fn present(theme: ConsoleTheme, space: Space) -> ConsoleTheme {
     if theme.tabs.len() < MAX_TABS && !theme.tabs.iter().any(|tab| tab.source == "shelf") {
         theme.tabs.push(TabSpec::new(tr!("Shelf"), Layout::Shelves, "shelf"));
     }
+    // Anime comes after the Shelf: a theme short of room keeps the person's own
+    // list before a third catalogue (docs/WATCH-ANIME.md).
+    if theme.tabs.len() < MAX_TABS && !theme.tabs.iter().any(|tab| tab.source == "type:anime") {
+        theme.tabs.push(TabSpec::new(tr!("Anime"), Layout::Grid, "type:anime"));
+    }
     // No shelves: Settings → Watch → Home owns the first page's rails, and a
     // theme brought here has none of them.
     theme
@@ -151,8 +156,9 @@ fn watch_tab(tab: &TabSpec) -> Option<TabSpec> {
     if source == "favourites" {
         return Some(TabSpec::new(tr!("Shelf"), Layout::Shelves, "shelf"));
     }
-    let keep =
-        matches!(source, "all" | "type:movie" | "type:series" | "shelf") || source.starts_with("genre:") || source.starts_with("store:");
+    let keep = matches!(source, "all" | "type:movie" | "type:series" | "type:anime" | "shelf")
+        || source.starts_with("genre:")
+        || source.starts_with("store:");
     keep.then(|| tab.clone())
 }
 
@@ -168,8 +174,20 @@ mod tests {
         assert_eq!(theme.tabs.iter().filter(|tab| tab.source == "type:movie").count(), 1);
         assert_eq!(theme.tabs.iter().filter(|tab| tab.source == "type:series").count(), 1);
         assert_eq!(theme.tabs.iter().filter(|tab| tab.source == "shelf").count(), 1);
+        assert_eq!(theme.tabs.iter().filter(|tab| tab.source == "type:anime").count(), 1, "room left: the Anime tab comes too");
         assert!(theme.tabs.len() <= MAX_TABS);
         assert!(theme.shelves.is_empty(), "the first page's rails are Settings', not a theme's");
+    }
+
+    #[test]
+    fn the_anime_tab_is_kept_and_yields_to_the_shelf() {
+        let tab = TabSpec::new("Anime", Layout::Grid, "type:anime");
+        assert_eq!(watch_tab(&tab), Some(tab.clone()), "validate keeps it");
+        let mut full = presets::cinema();
+        full.tabs = (0..MAX_TABS - 3).map(|n| TabSpec::new(&format!("Genre {n}"), Layout::Grid, &format!("genre:{n}"))).collect();
+        let theme = present(full, Space::Watch);
+        assert!(theme.tabs.iter().any(|tab| tab.source == "shelf"), "the Shelf before Anime: {:?}", theme.tabs);
+        assert!(!theme.tabs.iter().any(|tab| tab.source == "type:anime"), "no room left for Anime");
     }
 
     #[test]

@@ -315,7 +315,7 @@ fn structure(mut theme: ConsoleTheme) -> ConsoleTheme {
     // theme says, and upstream's presets carry a copy: not an edit either way.
     theme.menu.items.retain(|item| !matches!(item.item.as_str(), "collection" | "watch" | "games"));
     for tab in &mut theme.tabs {
-        if matches!(tab.source.as_str(), "all" | "type:movie" | "type:series" | "shelf") {
+        if matches!(tab.source.as_str(), "all" | "type:movie" | "type:series" | "type:anime" | "shelf") {
             tab.name.clear();
         }
     }
@@ -440,6 +440,7 @@ pub fn source_options(facts: &Facts, space: Space, current: &str) -> Vec<(String
             ("all".into(), tr!("Everything").into()),
             ("type:movie".into(), tr!("Movies").into()),
             ("type:series".into(), tr!("Series").into()),
+            ("type:anime".into(), tr!("Anime").into()),
             ("shelf".into(), tr!("Shelf").into()),
         ],
     };

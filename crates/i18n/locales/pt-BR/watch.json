@@ -252,5 +252,9 @@
   "{titles} · {time}": "{titles} · {time}",
   "**{n} title** watched": "**{n} título** assistido",
   "**{n} titles** watched": "**{n} títulos** assistidos",
-  "days watched": "dias assistidos"
+  "days watched": "dias assistidos",
+  "Anime": "Animes",
+  "Trending": "Em alta",
+  "Airing": "Em exibição",
+  "This season": "Nesta temporada"
 }

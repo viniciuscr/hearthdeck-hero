@@ -585,6 +585,12 @@ fn catalog_name(source: &str, id: &str, name: &str) -> SharedString {
         // Simkl's one catalog. Its label carries the source's name: the data is
         // Simkl's and its terms ask for the attribution.
         ("simkl", "airing") => tr!("Airing on Simkl").to_string().into(),
+        ("kitsu", "kitsu-anime-trending") | ("anilist", "trending") => tr!("Trending").to_string().into(),
+        ("kitsu", "kitsu-anime-popular") | ("anilist", "popular") => tr!("Popular").to_string().into(),
+        ("kitsu", "kitsu-anime-rating") | ("anilist", "top") => tr!("Top rated").to_string().into(),
+        ("kitsu", "kitsu-anime-airing") => tr!("Airing").to_string().into(),
+        ("kitsu", "kitsu-anime-list") => tr!("A–Z").to_string().into(),
+        ("anilist", "season") => tr!("This season").to_string().into(),
         _ => SharedString::from(name.to_owned()),
     }
 }

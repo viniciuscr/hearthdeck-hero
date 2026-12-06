@@ -55,6 +55,9 @@ pub(super) fn feed_kind(source: &str) -> Option<&'static str> {
     match source {
         "type:movie" => Some("movie"),
         "type:series" => Some("series"),
+        // Anime is a feed, not a kind of title: its series and films keep
+        // their own kind (docs/WATCH-ANIME.md, D1).
+        "type:anime" => Some("anime"),
         _ => None,
     }
 }
@@ -601,6 +604,7 @@ mod tests {
     fn only_the_movies_and_series_tabs_are_catalogs() {
         assert_eq!(feed_kind("type:movie"), Some("movie"));
         assert_eq!(feed_kind("type:series"), Some("series"));
+        assert_eq!(feed_kind("type:anime"), Some("anime"));
         assert_eq!(feed_kind("all"), None);
         assert_eq!(feed_kind("genre:Action"), None);
     }
