@@ -7,7 +7,7 @@
 //! the app calls it from a background task.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
@@ -29,6 +29,13 @@ pub use heronite_watch_core::catalog::{
 const CATALOG_BYTES: u64 = 8 << 20;
 /// A CDN file of that size deserves longer than a manifest does.
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How much of the anime list the transport keeps: the mapping file is ~6 MB
+/// and grows with every season, so it gets room of its own rather than raising
+/// every catalogue answer's cap.
+const ANIME_LIST_BYTES: u64 = 32 << 20;
+/// Its timeout: one download a day, on whatever line the box has.
+const ANIME_LIST_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// The transport a catalog is read with: the app's own, with room for a whole
 /// list file.
@@ -81,7 +88,8 @@ pub fn feed_key(source: &str, request: &CatalogRequest) -> String {
 /// One page of a catalog, from the provider that owns it.
 pub fn page(app: &AppPaths, source: &str, request: &CatalogRequest) -> Result<CatalogPage> {
     let http = catalog_transport();
-    page_with(&http, app, source, request)
+    let list = UreqTransport::with_limits(ANIME_LIST_TIMEOUT, ANIME_LIST_BYTES);
+    page_reading(&http, &list, app, source, request)
 }
 
 /// [`page`] with an injected transport, for tests.
@@ -90,10 +98,15 @@ pub fn page(app: &AppPaths, source: &str, request: &CatalogRequest) -> Result<Ca
 /// Hide anime), so the filter sits here, where every page of those kinds is
 /// made, and not in a screen.
 pub fn page_with(http: &dyn Transport, app: &AppPaths, source: &str, request: &CatalogRequest) -> Result<CatalogPage> {
+    page_reading(http, http, app, source, request)
+}
+
+/// [`page_with`], the anime list read through `list`.
+fn page_reading(http: &dyn Transport, list: &dyn Transport, app: &AppPaths, source: &str, request: &CatalogRequest) -> Result<CatalogPage> {
     let settings = heronite_watch_state::settings::read(app);
     let hide =
         matches!(request.kind.as_str(), "movie" | "series") && settings.hide_anime && anime_tab_has_a_source(&settings.catalog_sources);
-    page_hiding(http, app, source, request, &mut |http| if hide { anime_set(http, app) } else { None })
+    page_hiding(http, app, source, request, &mut || if hide { anime_set(list, app) } else { None })
 }
 
 /// How many more pages a page the filter emptied may cost: an empty page is the
@@ -120,10 +133,11 @@ fn page_hiding(
     app: &AppPaths,
     source: &str,
     request: &CatalogRequest,
-    anime: &mut dyn FnMut(&dyn Transport) -> Option<AnimeSet>,
+    anime: &mut dyn FnMut() -> Option<Arc<AnimeSet>>,
 ) -> Result<CatalogPage> {
     let mut page = source_page(http, app, source, request)?;
-    let Some(set) = anime(http) else { return Ok(page) };
+    let Some(set) = anime() else { return Ok(page) };
+    let start = request.skip;
     let mut request = request.clone();
     for refill in 0..=REFILLS {
         page.items.retain(|title| !(title.key.id.is_imdb() && set.contains_imdb(&title.key.id.id)));
@@ -131,7 +145,9 @@ fn page_hiding(
         if !page.items.is_empty() || !page.more || page.consumed == 0 || refill == REFILLS {
             break;
         }
-        request.skip += page.consumed;
+        // `page.consumed` is the running total since the caller's skip, so the
+        // next read starts that far past the caller's own, not past the last read.
+        request.skip = start + page.consumed;
         let next = source_page(http, app, source, &request)?;
         page = CatalogPage { items: next.items, more: next.more, consumed: page.consumed + next.consumed };
     }
@@ -158,7 +174,8 @@ const ANIME_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const ANIME_RETRY: Duration = Duration::from_secs(10 * 60);
 
 /// What the process last learned about the list, and where it was kept.
-type Memo = Option<(PathBuf, Option<AnimeSet>, Instant)>;
+/// Shared, not cloned: the set holds thousands of ids and every page asks.
+type Memo = Option<(PathBuf, Option<Arc<AnimeSet>>, Instant)>;
 static ANIME: Mutex<Memo> = Mutex::new(None);
 
 /// Where the list is kept: next to the catalogue's other cache, regenerable.
@@ -169,11 +186,11 @@ fn anime_dir(app: &AppPaths) -> PathBuf {
 /// The anime set, read at most once a day per process. `None` (and a warning)
 /// when no list can be had: the catalogue is shown whole rather than failing
 /// because a mapping file is down.
-fn anime_set(http: &dyn Transport, app: &AppPaths) -> Option<AnimeSet> {
+fn anime_set(http: &dyn Transport, app: &AppPaths) -> Option<Arc<AnimeSet>> {
     anime_set_in(&ANIME, http, &anime_dir(app))
 }
 
-fn anime_set_in(memo: &Mutex<Memo>, http: &dyn Transport, dir: &Path) -> Option<AnimeSet> {
+fn anime_set_in(memo: &Mutex<Memo>, http: &dyn Transport, dir: &Path) -> Option<Arc<AnimeSet>> {
     let mut memo = memo.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some((at, set, since)) = memo.as_ref() {
         let fresh = if set.is_some() { ANIME_MAX_AGE } else { ANIME_RETRY };
@@ -182,7 +199,7 @@ fn anime_set_in(memo: &Mutex<Memo>, http: &dyn Transport, dir: &Path) -> Option<
         }
     }
     let set = match list::refresh(http, dir, ANIME_MAX_AGE) {
-        Ok(set) => Some(set),
+        Ok(set) => Some(Arc::new(set)),
         Err(error) => {
             log::warn!("anime list unavailable, Movies and Series keep every title: {error:#}");
             None
@@ -466,9 +483,13 @@ mod tests {
     #[test]
     fn a_page_whose_titles_all_go_still_says_more_when_the_refills_run_out() {
         // Every page is anime: past the refills the empty page goes back.
-        struct Always;
+        #[derive(Default)]
+        struct Always(Mutex<Vec<String>>);
         impl Transport for Always {
             fn get(&self, url: &Url) -> Result<Vec<u8>> {
+                if url.as_str().contains("/catalog/") {
+                    self.0.lock().unwrap().push(url.path().to_owned());
+                }
                 Ok(if url.as_str().contains("anime-list") {
                     br#"{"1":{"imdb_id":"tt0000001"}}"#.to_vec()
                 } else {
@@ -480,9 +501,16 @@ mod tests {
             }
         }
         let dir = tempfile::tempdir().unwrap();
-        let page = page_with(&Always, &anime_on(dir.path()), "cinemeta", &CatalogRequest::first("movie")).unwrap();
+        let http = Always::default();
+        let page = page_with(&http, &anime_on(dir.path()), "cinemeta", &CatalogRequest::first("movie")).unwrap();
         assert!(page.items.is_empty() && page.more, "the source said more: the feed goes on");
         assert_eq!(page.consumed as usize, REFILLS + 1);
+        // Each read starts where the last ended: one title a page, so 0, 1, 2, 3.
+        let asked = http.0.lock().unwrap().clone();
+        assert_eq!(asked.len(), REFILLS + 1);
+        for (index, path) in asked.iter().enumerate().skip(1) {
+            assert!(path.contains(&format!("skip={index}")), "read {index} asked {path}");
+        }
     }
 
     #[test]

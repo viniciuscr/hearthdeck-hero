@@ -90,6 +90,13 @@ impl AnimeIds {
         same(self.anilist, other.anilist) || same(self.kitsu, other.kitsu) || same(self.mal, other.mal) || same(self.anidb, other.anidb)
     }
 
+    /// Whether both name one database with different ids: two different anime,
+    /// whatever their names say (a 1999 series and its 2011 remake share one).
+    pub fn conflicts(&self, other: &Self) -> bool {
+        let differ = |a: Option<u64>, b: Option<u64>| matches!((a, b), (Some(a), Some(b)) if a != b);
+        differ(self.anilist, other.anilist) || differ(self.kitsu, other.kitsu) || differ(self.mal, other.mal) || differ(self.anidb, other.anidb)
+    }
+
     /// Fills the ids this one lacks from `other`.
     pub fn fill(&mut self, other: &Self) {
         self.kitsu = self.kitsu.or(other.kitsu);
@@ -162,6 +169,7 @@ impl TrackEvent {
             (Some(one), Some(two)) => one == two,
             _ => match (&self.title.anime, &other.title.anime) {
                 (Some(one), Some(two)) if one.shares(two) => true,
+                (Some(one), Some(two)) if one.conflicts(two) => false,
                 _ => self.title.title == other.title.title,
             },
         }
@@ -238,6 +246,8 @@ mod tests {
         assert!(anilist.shares(&kitsu_view), "the MAL id is the bridge");
         assert!(!anilist.shares(&AnimeIds { kitsu: Some(12), ..AnimeIds::default() }), "nothing in common");
         assert!(!AnimeIds::default().shares(&AnimeIds::default()), "empty sets name nothing");
+        assert!(AnimeIds { anilist: Some(1), ..AnimeIds::default() }.conflicts(&AnimeIds { anilist: Some(2), ..AnimeIds::default() }));
+        assert!(!anilist.conflicts(&AnimeIds { kitsu: Some(12), ..AnimeIds::default() }), "different databases do not conflict");
     }
 
     #[test]

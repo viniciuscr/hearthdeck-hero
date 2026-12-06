@@ -271,6 +271,10 @@ fn same_title(one: &TrackedTitle, other: &TrackedTitle) -> bool {
             if one.shares(other) {
                 return true;
             }
+            // Same database, different ids: two anime, however alike their names.
+            if one.conflicts(other) {
+                return false;
+            }
         }
     }
     one.is(other.imdb.as_deref(), &other.title)
@@ -613,8 +617,10 @@ mod sync_tests {
         let echo = anime("COWBOY BEBOP (as AniList calls it)", AnimeIds { anilist: Some(1), mal: Some(1), ..AnimeIds::default() });
         let view = TrackedView::Episode { season: 1, number: 3 };
         assert!(pushed_within(&file, &echo, &view, window, Utc::now()), "one shared id is the same title, whatever the name");
-        let other = anime("Cowboy Bebop", AnimeIds { anilist: Some(2), ..AnimeIds::default() });
-        assert!(pushed_within(&file, &other, &view, window, Utc::now()), "no shared id falls back to the name");
+        let remake = anime("Cowboy Bebop", AnimeIds { anilist: Some(2), ..AnimeIds::default() });
+        assert!(!pushed_within(&file, &remake, &view, window, Utc::now()), "another id in the same database is another anime");
+        let other = anime("Cowboy Bebop", AnimeIds { anidb: Some(23), ..AnimeIds::default() });
+        assert!(pushed_within(&file, &other, &view, window, Utc::now()), "no id in common, none in conflict: the name decides");
         let stranger = anime("Another", AnimeIds { anilist: Some(2), ..AnimeIds::default() });
         assert!(!pushed_within(&file, &stranger, &view, window, Utc::now()));
     }

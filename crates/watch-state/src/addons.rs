@@ -82,8 +82,10 @@ fn save(store: &StoreCredentials<'_>, urls: Vec<String>) -> Result<()> {
     store.set(CREDENTIAL, &Secret::new(serde_json::to_value(Stored { urls })?))
 }
 
+/// Exact: both sides are [`normalize`]d, which already lowercases the scheme and
+/// host, and the path is the addon's configuration — case can be a key in it.
 fn same(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b)
+    a == b
 }
 
 /// The one spelling an addon is kept (and compared) under: `https`, no fragment,
@@ -151,7 +153,15 @@ mod tests {
         assert!(!add(&app, "https://streams.example.invalid/opts=a").unwrap(), "same addon, other spelling");
         assert!(!add(&app, "https://STREAMS.example.invalid/opts=a/manifest.json#x").unwrap());
         assert!(add(&app, "https://other.example.invalid/").unwrap());
-        assert_eq!(read(&app), ["https://streams.example.invalid/opts=a/manifest.json", "https://other.example.invalid/manifest.json"]);
+        assert!(add(&app, "https://streams.example.invalid/opts=A/manifest.json").unwrap(), "a path's case can be a key: another addon");
+        assert_eq!(
+            read(&app),
+            [
+                "https://streams.example.invalid/opts=a/manifest.json",
+                "https://other.example.invalid/manifest.json",
+                "https://streams.example.invalid/opts=A/manifest.json"
+            ]
+        );
     }
 
     #[test]

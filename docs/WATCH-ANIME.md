@@ -26,7 +26,7 @@ names no torrent index, release list or stream addon, and neither will the code.
 Sources and dates are in the research notes of 2026-12-06; the points that
 shape the design:
 
-**Shiru** (<https://github.com/RockinChaos/Shiru>, a fork of Miru; license
+**Shiru** (a fork of Miru; license
 **GPL-3.0-or-later**, compatible with this fork's GPL-3.0-only).
 
 - Trackers: **AniList and MyAnimeList only**.
