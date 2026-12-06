@@ -290,3 +290,17 @@ fn stremio_browses_nothing_but_its_own_continue_watching() {
     assert_eq!(ids, ["tt26657236"]);
     assert!(!rails[0].items[0].top, "a library record is not a top catalogue item");
 }
+
+#[test]
+fn an_addon_added_in_settings_gives_streams_without_an_account() {
+    let fake = Fake::new();
+    let dir = tempfile::tempdir().unwrap();
+    let app = heronite_data::paths::AppPaths { config: dir.path().join("config"), cache: dir.path().join("cache") };
+    heronite_watch::addons::add(&app, "stremio://streams.example.invalid/options=quality").unwrap();
+    // No account is linked: the list the facade saved is what the provider asks.
+    let choices = playback::streams_with(&fake, &app, "stremio", "movie", "tt26657236").unwrap();
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].addon, "Example Streams");
+    let paths: Vec<String> = fake.calls.lock().unwrap().iter().map(|(path, _)| path.clone()).collect();
+    assert!(paths.iter().any(|path| path == "/options=quality/stream/movie/tt26657236.json"), "{paths:?}");
+}
