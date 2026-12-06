@@ -26,6 +26,10 @@ const PREFETCH_ROWS: usize = 2;
 /// How long to wait after a failed page (a broken request must not spin the
 /// grid: a fetch per frame is what made the screen blink).
 const RETRY: Duration = Duration::from_secs(20);
+/// How long a landed page waits before the library reloads, so pages that land
+/// together (both tabs, a prefetch, a collection rail) cost one reload, not one
+/// each. Short enough that a page still reads as arriving at once.
+const RELOAD_SETTLE: Duration = Duration::from_millis(250);
 /// Pages that brought nothing new before the feed gives up (a provider that
 /// ignores `skip` would otherwise be asked for ever).
 const EMPTY_PAGES: u8 = 2;
@@ -120,6 +124,9 @@ pub(super) struct WatchCatalog {
     /// Whether the settings name any catalog source at all: the difference
     /// between "nothing is turned on" and "what is on has nothing for this tab".
     sources_on: bool,
+    /// A reload is already waiting out [`RELOAD_SETTLE`]: a page that lands now
+    /// rides on it.
+    reload_pending: bool,
 }
 
 impl WatchCatalog {
@@ -170,6 +177,27 @@ fn with_required(descriptor: &CatalogDescriptor, mut filters: Vec<(String, Strin
 }
 
 impl CollectionView {
+    /// Reloads the library once the pages landing now have all landed.
+    ///
+    /// Every page (and every card that adopts its art) rewrites the projection; reloading after each one rebuilt the
+    /// whole library many times a second while a tab filled. The first page
+    /// starts the wait and later ones ride on it; a load already running still
+    /// folds a reload asked during it into one (`reload_again`).
+    pub(super) fn watch_reload_soon(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.watch_catalog.reload_pending, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RELOAD_SETTLE).await;
+            this.update(cx, |this, cx| {
+                this.watch_catalog.reload_pending = false;
+                this.reload(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// What the enabled sources declare for a tab's kind, in their order; empty
     /// until the list has been fetched.
     pub(super) fn watch_catalogs_of(&self, kind: &str) -> Vec<(String, CatalogDescriptor)> {
@@ -507,7 +535,7 @@ impl CollectionView {
                         log::info!("watch catalog {kind}: {} items, {added} new", items.len());
                         if added > 0 {
                             // The library the screens read now holds the page.
-                            this.reload(cx);
+                            this.watch_reload_soon(cx);
                         }
                     }
                     Err(error) => {

@@ -498,9 +498,10 @@ impl CollectionView {
                     }
                 }
                 // The record gained a real picture: load the library again so the
-                // card draws it. Only on a write, which happens once per title.
+                // card draws it. Only on a write, which happens once per title;
+                // titles adopting art while the person browses share one reload.
                 if art {
-                    this.reload(cx);
+                    this.watch_reload_soon(cx);
                 }
                 cx.notify();
             })
