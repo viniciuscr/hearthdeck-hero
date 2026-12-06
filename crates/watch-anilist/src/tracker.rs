@@ -1,0 +1,415 @@
+//! AniList as a **tracker**: the person's progress, on their AniList list.
+//!
+//! Progress is a count of episodes within one AniList entry (`progress`), which
+//! is exactly how the app counts an anime episode, so a watched episode N is a
+//! `SaveMediaListEntry(progress: N)`. The entry is found by its AniList id, else
+//! by its MyAnimeList id (`Media(idMal:)`), else by what ARM maps the Kitsu or
+//! AniDB id to; a title with none of those is `Unmatched`, never guessed by name.
+//!
+//! What AniList cannot keep is said, not faked: it has no resume positions, so an
+//! in-progress event is `Unmatched`. A dead token is `Unmatched` too, with the
+//! words that tell the person what to do; a 429, a 5xx or a network fault is a
+//! `Retry`, carrying the wait AniList named.
+
+use anyhow::Result;
+use serde::Deserialize;
+use serde_json::json;
+
+use heronite_watch_animeids::resolve;
+use heronite_watch_core::http::Transport;
+use heronite_watch_core::tracker::{Delivery, ListChange, TrackEvent, TrackedTitle, TrackedView, TrackedWatch, WatchTracker};
+
+use crate::client::{graphql, refused, Refused};
+
+/// The one selection a lookup asks: the media, and this account's entry for it
+/// (which needs the token; without one it is `null`).
+const LOOKUP_FIELDS: &str = "id episodes format mediaListEntry{id status progress}";
+
+const SAVE: &str = "mutation($id:Int,$status:MediaListStatus,$progress:Int){\
+SaveMediaListEntry(mediaId:$id,status:$status,progress:$progress){id status progress}}";
+const DELETE: &str = "mutation($id:Int){DeleteMediaListEntry(id:$id){deleted}}";
+
+/// AniList as a tracker, over one signed-in account.
+pub struct AnilistTracker<'a> {
+    http: &'a dyn Transport,
+    token: String,
+}
+
+impl<'a> AnilistTracker<'a> {
+    pub fn new(http: &'a dyn Transport, token: &str) -> Self {
+        Self { http, token: token.to_owned() }
+    }
+}
+
+impl WatchTracker for AnilistTracker<'_> {
+    fn id(&self) -> &'static str {
+        crate::PROVIDER
+    }
+
+    fn name(&self) -> &'static str {
+        "AniList"
+    }
+
+    fn deliver(&self, event: &TrackEvent) -> Result<Delivery> {
+        Ok(settle(self.event(event)))
+    }
+
+    fn sync_list(&self, change: &ListChange) -> Result<Delivery> {
+        Ok(settle(self.list(change)))
+    }
+}
+
+/// The media AniList found, and this account's entry on it.
+#[derive(Debug, Deserialize)]
+struct Found {
+    id: u64,
+    #[serde(default)]
+    episodes: Option<u32>,
+    #[serde(default, rename = "mediaListEntry")]
+    entry: Option<Entry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Entry {
+    id: u64,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    progress: u32,
+}
+
+/// What a write does to the list.
+enum Write {
+    Save { status: &'static str, progress: u32 },
+    Nothing,
+}
+
+impl AnilistTracker<'_> {
+    fn event(&self, event: &TrackEvent) -> Result<Delivery> {
+        let (view, watch) = (&event.view, &event.watch);
+        if matches!(watch, TrackedWatch::InProgress { .. }) {
+            // Before any request: nothing to look up for a thing AniList cannot keep.
+            return Ok(Delivery::Unmatched("AniList keeps no positions".into()));
+        }
+        let Some(found) = self.find(&event.title)? else { return Ok(unknown(&event.title)) };
+        let number = match view {
+            TrackedView::Episode { number, .. } => *number,
+            TrackedView::Movie => 1,
+        };
+        let entry = found.entry.as_ref();
+        let write = match (watch, view) {
+            (TrackedWatch::Watched, TrackedView::Movie) => Write::Save { status: "COMPLETED", progress: 1 },
+            (TrackedWatch::Watched, TrackedView::Episode { .. }) => {
+                // A watch never moves progress backwards: replaying episode 3
+                // of a show at episode 10 leaves the list alone.
+                let ahead = entry.is_some_and(|entry| {
+                    entry.progress >= number && matches!(entry.status.as_str(), "CURRENT" | "COMPLETED" | "REPEATING")
+                });
+                if ahead {
+                    Write::Nothing
+                } else {
+                    let done = found.episodes.is_some_and(|total| total > 0 && number >= total);
+                    Write::Save { status: if done { "COMPLETED" } else { "CURRENT" }, progress: number }
+                }
+            }
+            (TrackedWatch::Unwatched, TrackedView::Movie) => {
+                return match entry {
+                    Some(entry) => self.delete(entry.id),
+                    None => Ok(Delivery::Delivered),
+                };
+            }
+            // Only an entry that counted this episode has anything to take back.
+            (TrackedWatch::Unwatched, TrackedView::Episode { .. }) => match entry {
+                Some(entry) if entry.progress >= number => Write::Save { status: "CURRENT", progress: number.saturating_sub(1) },
+                _ => Write::Nothing,
+            },
+            (TrackedWatch::InProgress { .. }, _) => unreachable!("answered above"),
+        };
+        self.apply(found.id, write)
+    }
+
+    fn list(&self, change: &ListChange) -> Result<Delivery> {
+        if change.list != "watchlist" {
+            return Ok(Delivery::Unmatched("AniList keeps only a watchlist (its Planning list)".into()));
+        }
+        let Some(found) = self.find(&change.title)? else { return Ok(unknown(&change.title)) };
+        match (&found.entry, change.member) {
+            // Whatever the person already has on it (watching, finished) is more
+            // than "planning": never downgrade it.
+            (Some(_), true) | (None, false) => Ok(Delivery::Delivered),
+            (None, true) => self.apply(found.id, Write::Save { status: "PLANNING", progress: 0 }),
+            (Some(entry), false) if entry.status == "PLANNING" => self.delete(entry.id),
+            // Started or finished: leaving the watchlist is not deleting progress.
+            (Some(_), false) => Ok(Delivery::Delivered),
+        }
+    }
+
+    fn apply(&self, media: u64, write: Write) -> Result<Delivery> {
+        let Write::Save { status, progress } = write else { return Ok(Delivery::Delivered) };
+        graphql(self.http, Some(&self.token), SAVE, &json!({ "id": media, "status": status, "progress": progress }))?;
+        Ok(Delivery::Delivered)
+    }
+
+    fn delete(&self, entry: u64) -> Result<Delivery> {
+        graphql(self.http, Some(&self.token), DELETE, &json!({ "id": entry }))?;
+        Ok(Delivery::Delivered)
+    }
+
+    /// The media for a title and this account's entry on it. `None` when the
+    /// title names no anime database, or none of them maps to an AniList media.
+    fn find(&self, title: &TrackedTitle) -> Result<Option<Found>> {
+        let Some(known) = title.anime.as_ref().filter(|ids| !ids.is_empty()) else { return Ok(None) };
+        if let Some(id) = known.anilist {
+            if let Some(found) = self.lookup("id", id)? {
+                return Ok(Some(found));
+            }
+        }
+        if let Some(mal) = known.mal {
+            if let Some(found) = self.lookup("idMal", mal)? {
+                return Ok(Some(found));
+            }
+        }
+        if known.anilist.is_none() {
+            // ARM maps the other databases' ids (and a MyAnimeList id AniList did
+            // not know) to AniList's.
+            let mapped = resolve(self.http, known)?;
+            if let Some(id) = mapped.and_then(|mapping| mapping.anime.anilist) {
+                return self.lookup("id", id);
+            }
+        }
+        Ok(None)
+    }
+
+    /// `Media(<by>: id)` with this account's entry; `None` when AniList has no such
+    /// media (a 404).
+    fn lookup(&self, by: &str, id: u64) -> Result<Option<Found>> {
+        let query = format!("query($id:Int){{Media({by}:$id,type:ANIME){{{LOOKUP_FIELDS}}}}}");
+        let data = match graphql(self.http, Some(&self.token), &query, &json!({ "id": id })) {
+            Ok(data) => data,
+            Err(error) if matches!(refused(&error), Some(Refused::Query { status: 404, .. })) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        match data.get("Media") {
+            Some(media) if !media.is_null() => Ok(Some(serde_json::from_value(media.clone())?)),
+            _ => Ok(None),
+        }
+    }
+}
+
+fn unknown(title: &TrackedTitle) -> Delivery {
+    match &title.anime {
+        Some(ids) if !ids.is_empty() => Delivery::Unmatched("AniList does not know this anime".into()),
+        _ => Delivery::Unmatched("AniList needs an anime id (AniList, MyAnimeList, Kitsu or AniDB) and this title has none".into()),
+    }
+}
+
+/// What a failed call means for the outbox: a refusal of the request will not fix
+/// itself, a dead token needs the person, and everything else is worth another go.
+fn settle(result: Result<Delivery>) -> Delivery {
+    let error = match result {
+        Ok(delivery) => return delivery,
+        Err(error) => error,
+    };
+    match refused(&error) {
+        Some(Refused::Unauthorized) => Delivery::Unmatched("AniList no longer accepts this sign-in: sign in to AniList again".into()),
+        Some(Refused::RateLimited { after }) => Delivery::Retry { reason: "AniList is rate limiting requests".into(), after: *after },
+        Some(Refused::Server(status)) => Delivery::Retry { reason: format!("AniList answered HTTP {status}"), after: None },
+        Some(Refused::Query { message, .. }) => Delivery::Unmatched(format!("AniList refused the write: {message}")),
+        // The network, or ARM: not the title's fault.
+        None => Delivery::Retry { reason: format!("{error:#}"), after: None },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::fake::{Fake, Reply};
+    use chrono::Utc;
+    use heronite_watch_core::tracker::AnimeIds;
+
+    const NO_MEDIA: &str = r#"{"errors":[{"message":"Not Found.","status":404}],"data":{"Media":null}}"#;
+    const SAVED: &str = r#"{"data":{"SaveMediaListEntry":{"id":7,"status":"CURRENT","progress":3}}}"#;
+
+    fn found(episodes: Option<u32>, entry: Option<(&str, u32)>) -> Reply {
+        let episodes = episodes.map_or("null".to_owned(), |count| count.to_string());
+        let entry =
+            entry.map_or("null".to_owned(), |(status, progress)| format!(r#"{{"id":99,"status":"{status}","progress":{progress}}}"#));
+        Reply::ok(&format!(r#"{{"data":{{"Media":{{"id":21,"episodes":{episodes},"format":"TV","mediaListEntry":{entry}}}}}}}"#))
+    }
+
+    fn title(anime: Option<AnimeIds>) -> TrackedTitle {
+        TrackedTitle { imdb: None, kind: "series".into(), title: "One Piece".into(), year: None, anime }
+    }
+
+    fn anilist(id: u64) -> Option<AnimeIds> {
+        Some(AnimeIds { anilist: Some(id), ..AnimeIds::default() })
+    }
+
+    fn event(anime: Option<AnimeIds>, view: TrackedView, watch: TrackedWatch) -> TrackEvent {
+        TrackEvent { seq: 1, at: Utc::now(), title: title(anime), view, watch }
+    }
+
+    fn episode(number: u32) -> TrackedView {
+        TrackedView::Episode { season: 1, number }
+    }
+
+    fn deliver(fake: &Fake, event: &TrackEvent) -> Delivery {
+        AnilistTracker::new(fake, "tok").deliver(event).unwrap()
+    }
+
+    #[test]
+    fn a_watched_episode_is_progress_and_current() {
+        let fake = Fake::new(vec![found(Some(24), None), Reply::ok(SAVED)]);
+        let delivered = deliver(&fake, &event(anilist(21), episode(3), TrackedWatch::Watched));
+        assert_eq!(delivered, Delivery::Delivered);
+        assert_eq!(fake.variables(0), json!({"id": 21}));
+        assert!(fake.query(0).contains("Media(id:$id,type:ANIME)"));
+        assert!(fake.query(1).contains("SaveMediaListEntry"));
+        assert_eq!(fake.variables(1), json!({"id": 21, "status": "CURRENT", "progress": 3}));
+        assert!(fake.tokens.lock().unwrap().iter().all(|token| token.as_deref() == Some("tok")));
+    }
+
+    #[test]
+    fn the_last_episode_completes_the_entry_and_an_unknown_count_never_does() {
+        let fake = Fake::new(vec![found(Some(12), None), Reply::ok(SAVED), found(None, None), Reply::ok(SAVED)]);
+        deliver(&fake, &event(anilist(21), episode(12), TrackedWatch::Watched));
+        assert_eq!(fake.variables(1)["status"], "COMPLETED");
+        deliver(&fake, &event(anilist(21), episode(1100), TrackedWatch::Watched));
+        assert_eq!(fake.variables(3)["status"], "CURRENT");
+    }
+
+    #[test]
+    fn a_watch_does_not_move_progress_backwards() {
+        let fake = Fake::new(vec![found(Some(24), Some(("CURRENT", 10)))]);
+        assert_eq!(deliver(&fake, &event(anilist(21), episode(3), TrackedWatch::Watched)), Delivery::Delivered);
+        assert_eq!(fake.requests(), 1, "only the lookup");
+    }
+
+    #[test]
+    fn a_watched_film_is_completed_with_progress_one() {
+        let fake = Fake::new(vec![found(Some(1), None), Reply::ok(SAVED)]);
+        deliver(&fake, &event(anilist(21), TrackedView::Movie, TrackedWatch::Watched));
+        assert_eq!(fake.variables(1), json!({"id": 21, "status": "COMPLETED", "progress": 1}));
+    }
+
+    #[test]
+    fn an_unwatched_episode_steps_progress_back_and_a_film_leaves_the_list() {
+        let fake = Fake::new(vec![found(Some(24), Some(("CURRENT", 5))), Reply::ok(SAVED)]);
+        deliver(&fake, &event(anilist(21), episode(5), TrackedWatch::Unwatched));
+        assert_eq!(fake.variables(1), json!({"id": 21, "status": "CURRENT", "progress": 4}));
+
+        let fake =
+            Fake::new(vec![found(Some(1), Some(("COMPLETED", 1))), Reply::ok(r#"{"data":{"DeleteMediaListEntry":{"deleted":true}}}"#)]);
+        deliver(&fake, &event(anilist(21), TrackedView::Movie, TrackedWatch::Unwatched));
+        assert!(fake.query(1).contains("DeleteMediaListEntry"));
+        assert_eq!(fake.variables(1), json!({"id": 99}), "the entry's id, not the media's");
+
+        let fake = Fake::new(vec![found(Some(24), None)]);
+        assert_eq!(deliver(&fake, &event(anilist(21), episode(5), TrackedWatch::Unwatched)), Delivery::Delivered);
+        assert_eq!(fake.requests(), 1, "nothing to take back from a title that is not on the list");
+    }
+
+    #[test]
+    fn a_position_is_unmatched_without_a_request() {
+        let fake = Fake::new(vec![]);
+        let half = TrackedWatch::InProgress { position_ms: 1, duration_ms: 2 };
+        let delivered = deliver(&fake, &event(anilist(21), episode(1), half));
+        assert_eq!(delivered, Delivery::Unmatched("AniList keeps no positions".into()));
+        assert_eq!(fake.requests(), 0);
+    }
+
+    #[test]
+    fn a_title_without_anime_ids_is_unmatched_without_a_request() {
+        let fake = Fake::new(vec![]);
+        for anime in [None, Some(AnimeIds::default())] {
+            let delivered = deliver(&fake, &event(anime, episode(1), TrackedWatch::Watched));
+            assert!(matches!(delivered, Delivery::Unmatched(text) if text.contains("anime id")));
+        }
+        assert_eq!(fake.requests(), 0);
+    }
+
+    #[test]
+    fn a_title_known_only_by_its_mal_id_is_looked_up_by_idmal() {
+        let fake = Fake::new(vec![found(Some(24), None), Reply::ok(SAVED)]);
+        let mal = Some(AnimeIds { mal: Some(21), ..AnimeIds::default() });
+        assert_eq!(deliver(&fake, &event(mal, episode(2), TrackedWatch::Watched)), Delivery::Delivered);
+        assert!(fake.query(0).contains("Media(idMal:$id,type:ANIME)"), "{}", fake.query(0));
+        assert_eq!(fake.variables(0), json!({"id": 21}));
+        assert_eq!(fake.variables(1)["id"], 21, "the write uses AniList's own media id");
+    }
+
+    #[test]
+    fn a_kitsu_id_goes_through_arm_to_an_anilist_id() {
+        let arm = r#"{"anidb":69,"anilist":21,"imdb":"tt0388629","kitsu":12,"myanimelist":21,"themoviedb":37854}"#;
+        let fake = Fake::new(vec![found(Some(24), None), Reply::ok(SAVED)]).arm(arm);
+        let kitsu = Some(AnimeIds { kitsu: Some(12), ..AnimeIds::default() });
+        assert_eq!(deliver(&fake, &event(kitsu, episode(1), TrackedWatch::Watched)), Delivery::Delivered);
+        assert!(fake.gets.lock().unwrap()[0].contains("source=kitsu&id=12"));
+        assert_eq!(fake.variables(0), json!({"id": 21}));
+    }
+
+    #[test]
+    fn a_media_anilist_does_not_have_is_unmatched() {
+        let fake = Fake::new(vec![Reply::status(404, NO_MEDIA)]);
+        let delivered = deliver(&fake, &event(anilist(1), episode(1), TrackedWatch::Watched));
+        assert_eq!(delivered, Delivery::Unmatched("AniList does not know this anime".into()));
+    }
+
+    #[test]
+    fn a_dead_token_says_to_sign_in_again_and_a_429_is_a_retry_with_its_wait() {
+        let fake = Fake::new(vec![Reply::status(401, r#"{"errors":[{"message":"Unauthorized.","status":401}]}"#)]);
+        let delivered = deliver(&fake, &event(anilist(21), episode(1), TrackedWatch::Watched));
+        assert!(matches!(&delivered, Delivery::Unmatched(text) if text.contains("sign in to AniList again")), "{delivered:?}");
+
+        let fake = Fake::new(vec![Reply::status(429, "{}").header("Retry-After", "45")]);
+        let delivered = deliver(&fake, &event(anilist(21), episode(1), TrackedWatch::Watched));
+        assert_eq!(
+            delivered,
+            Delivery::Retry { reason: "AniList is rate limiting requests".into(), after: Some(chrono::Duration::seconds(45)) }
+        );
+
+        let fake = Fake::new(vec![found(None, None), Reply::status(503, "")]);
+        let delivered = deliver(&fake, &event(anilist(21), episode(1), TrackedWatch::Watched));
+        assert!(matches!(delivered, Delivery::Retry { after: None, .. }));
+    }
+
+    fn change(anime: Option<AnimeIds>, list: &str, member: bool) -> ListChange {
+        ListChange { title: title(anime), list: list.into(), member }
+    }
+
+    fn sync(fake: &Fake, change: &ListChange) -> Delivery {
+        AnilistTracker::new(fake, "tok").sync_list(change).unwrap()
+    }
+
+    #[test]
+    fn the_watchlist_is_planning_and_never_downgrades_an_entry() {
+        let fake = Fake::new(vec![found(Some(12), None), Reply::ok(SAVED)]);
+        assert_eq!(sync(&fake, &change(anilist(21), "watchlist", true)), Delivery::Delivered);
+        assert_eq!(fake.variables(1), json!({"id": 21, "status": "PLANNING", "progress": 0}));
+
+        let fake = Fake::new(vec![found(Some(12), Some(("CURRENT", 4)))]);
+        assert_eq!(sync(&fake, &change(anilist(21), "watchlist", true)), Delivery::Delivered);
+        assert_eq!(fake.requests(), 1, "an entry already there is left alone");
+    }
+
+    #[test]
+    fn leaving_the_watchlist_deletes_only_a_planning_entry() {
+        let fake =
+            Fake::new(vec![found(Some(12), Some(("PLANNING", 0))), Reply::ok(r#"{"data":{"DeleteMediaListEntry":{"deleted":true}}}"#)]);
+        assert_eq!(sync(&fake, &change(anilist(21), "watchlist", false)), Delivery::Delivered);
+        assert_eq!(fake.variables(1), json!({"id": 99}));
+
+        let fake = Fake::new(vec![found(Some(12), Some(("COMPLETED", 12)))]);
+        assert_eq!(sync(&fake, &change(anilist(21), "watchlist", false)), Delivery::Delivered);
+        assert_eq!(fake.requests(), 1, "progress is not deleted by leaving the watchlist");
+    }
+
+    #[test]
+    fn other_lists_are_unmatched_and_the_tracker_names_itself() {
+        let fake = Fake::new(vec![]);
+        assert!(matches!(sync(&fake, &change(anilist(21), "favourites", true)), Delivery::Unmatched(_)));
+        assert_eq!(fake.requests(), 0);
+        let tracker = AnilistTracker::new(&fake, "tok");
+        assert_eq!((tracker.id(), tracker.name()), ("anilist", "AniList"));
+    }
+}
