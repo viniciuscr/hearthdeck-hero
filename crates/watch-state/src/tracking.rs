@@ -258,11 +258,29 @@ pub fn record_pushed(file: &mut TrackingFile, event: &TrackEvent, at: DateTime<U
     trim(file);
 }
 
+/// Whether two titles are the same one: the IMDb id when both have one
+/// ([`TrackedTitle::is`]'s rule), else an anime database id they share, else the
+/// name.
+///
+/// An anime has no IMDb id, and the name a tracker reports (English, romaji) is
+/// not the one the Anime tab sent, so the echo of what we delivered would look
+/// like news by name alone. One shared id (`anilist` 21 on both sides) is enough.
+fn same_title(one: &TrackedTitle, other: &TrackedTitle) -> bool {
+    if one.imdb.is_none() || other.imdb.is_none() {
+        if let (Some(one), Some(other)) = (&one.anime, &other.anime) {
+            if one.shares(other) {
+                return true;
+            }
+        }
+    }
+    one.is(other.imdb.as_deref(), &other.title)
+}
+
 /// Whether this target was delivered inside `window` — the echo test.
 pub fn pushed_within(file: &TrackingFile, title: &TrackedTitle, view: &TrackedView, window: chrono::Duration, now: DateTime<Utc>) -> bool {
     file.pushed.iter().any(|record| {
         record.view == *view
-            && record.title.is(title.imdb.as_deref(), &title.title)
+            && same_title(&record.title, title)
             && now.signed_duration_since(record.delivered_at) < window
     })
 }
@@ -271,7 +289,7 @@ pub fn pushed_within(file: &TrackingFile, title: &TrackedTitle, view: &TrackedVi
 /// pull skips it: importing first would race our own write.
 pub fn pending_for(file: &TrackingFile, title: &TrackedTitle, view: &TrackedView, now: DateTime<Utc>) -> bool {
     file.events.iter().any(|queued| {
-        queued.event.title.is(title.imdb.as_deref(), &title.title)
+        same_title(&queued.event.title, title)
             && queued.event.view == *view
             // An event nobody has attempted yet is pending too: an empty map is
             // not "everyone is done".
@@ -572,5 +590,32 @@ mod sync_tests {
         queue(&mut file, event());
         let other = TrackedTitle { imdb: Some("tt9".into()), ..title() };
         assert!(!pending_for(&file, &other, &episode(), Utc::now()));
+    }
+
+    #[test]
+    fn an_anime_delivered_under_one_name_is_recognised_by_a_shared_id() {
+        use heronite_watch_core::tracker::AnimeIds;
+        let anime = |name: &str, ids: AnimeIds| TrackedTitle {
+            imdb: None,
+            kind: "series".into(),
+            title: name.into(),
+            year: None,
+            anime: Some(ids),
+        };
+        let sent = anime("Cowboy Bebop", AnimeIds { kitsu: Some(1), anilist: Some(1), ..AnimeIds::default() });
+        let mut file = TrackingFile::default();
+        record_pushed(
+            &mut file,
+            &TrackEvent { seq: 1, at: Utc::now(), title: sent, view: TrackedView::Episode { season: 1, number: 3 }, watch: TrackedWatch::Watched },
+            Utc::now(),
+        );
+        let window = chrono::Duration::minutes(5);
+        let echo = anime("COWBOY BEBOP (as AniList calls it)", AnimeIds { anilist: Some(1), mal: Some(1), ..AnimeIds::default() });
+        let view = TrackedView::Episode { season: 1, number: 3 };
+        assert!(pushed_within(&file, &echo, &view, window, Utc::now()), "one shared id is the same title, whatever the name");
+        let other = anime("Cowboy Bebop", AnimeIds { anilist: Some(2), ..AnimeIds::default() });
+        assert!(pushed_within(&file, &other, &view, window, Utc::now()), "no shared id falls back to the name");
+        let stranger = anime("Another", AnimeIds { anilist: Some(2), ..AnimeIds::default() });
+        assert!(!pushed_within(&file, &stranger, &view, window, Utc::now()));
     }
 }

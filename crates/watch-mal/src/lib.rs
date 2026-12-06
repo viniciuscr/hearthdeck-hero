@@ -16,14 +16,19 @@
 //!   number is counted for an anime, so no season arithmetic is needed. The MAL
 //!   id is the title's own, or comes from ARM (`heronite-watch-animeids`).
 //!
+//! - [`pull`]: [`MalPull`] reads the whole list back (watching, completed and
+//!   on-hold as watched episodes, plan-to-watch as the watchlist).
+//!
 //! The client id belongs to the app, not to the person: the build carries it
 //! (`HEARTHDECK_MAL_CLIENT_ID`) or the bootstrap writes [`CLIENT_ID_FILE`].
 //! Neither it nor a token is ever logged.
 
 pub mod auth;
+pub mod pull;
 pub mod tracker;
 
 pub use auth::{Pkce, Tokens, PROVIDER};
+pub use pull::MalPull;
 pub use tracker::MalTracker;
 
 /// The file a machine keeps the app's client id in, under the config folder

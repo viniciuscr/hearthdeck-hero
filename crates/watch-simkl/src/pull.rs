@@ -14,7 +14,7 @@ use url::Url;
 use heronite_watch_core::http::HttpStatus;
 use heronite_watch_core::provider::Ctx;
 use heronite_watch_core::pull::{ListAnswer, Pulled, RemoteMembership, RemotePosition, RemoteWatch, WatchSync};
-use heronite_watch_core::tracker::{TrackedTitle, TrackedView};
+use heronite_watch_core::tracker::{AnimeIds, TrackedTitle, TrackedView};
 
 use crate::auth;
 
@@ -263,6 +263,12 @@ struct AllItems {
 struct ShowRow {
     #[serde(default)]
     status: String,
+    /// Anime only: `tv`, `movie`, `ova`… — what tells a film from a series when
+    /// the row has no IMDb id to say so.
+    #[serde(default)]
+    anime_type: Option<String>,
+    #[serde(default)]
+    last_watched_at: Option<String>,
     show: Media,
     #[serde(default)]
     seasons: Vec<SeasonRow>,
@@ -297,16 +303,27 @@ impl ShowRow {
     ///
     /// An episode nobody watched is **not** a skipped row: it is simply not a fact.
     fn into_parts(self) -> (Option<RemoteMembership>, Vec<RemoteWatch>, usize) {
-        let ShowRow { status, show, seasons } = self;
-        let Some(title) = series_title(show) else {
+        let ShowRow { status, anime_type, last_watched_at, show, seasons } = self;
+        let film = show.ids.imdb.as_deref().is_none_or(|imdb| imdb.trim().is_empty()) && anime_type.as_deref() == Some("movie");
+        let Some(mut title) = series_title(show) else {
             // Without a title anybody can be shown, its episodes are not facts we
             // can place: counted, not guessed.
             return (None, Vec::new(), seasons.iter().map(|season| season.episodes.len()).sum());
         };
+        // An anime film Simkl keeps under `anime` is one fact, not an episode.
+        if film {
+            title.kind = "movie".into();
+        }
         let membership =
             (status == "plantowatch").then(|| RemoteMembership { title: title.clone(), list: "watchlist".into(), member: true });
         let mut watches = Vec::new();
         let mut missing = 0;
+        if film {
+            if status == "completed" {
+                watches.push(RemoteWatch { title, view: TrackedView::Movie, at: at(last_watched_at.as_deref()) });
+            }
+            return (membership, watches, missing);
+        }
         for season in seasons {
             let Some(season_number) = season.number else {
                 missing += season.episodes.len();
@@ -332,9 +349,20 @@ impl ShowRow {
 }
 
 /// A show's title, with the kind a tracker needs.
+///
+/// The IMDb id is the identity when Simkl has one. An anime usually has none, and
+/// used to be counted as skipped; its `mal`/`anilist`/`kitsu`/`anidb` ids are an
+/// identity too (the one the Anime tab keys by), so a row that has any of them is
+/// a title with no IMDb id rather than a row we cannot place.
 fn series_title(media: Media) -> Option<TrackedTitle> {
-    let imdb = media.ids.imdb?.trim().to_owned();
-    (!imdb.is_empty()).then(|| TrackedTitle { imdb: Some(imdb), kind: "series".into(), title: media.title, year: None, anime: None })
+    let imdb = media.ids.imdb.as_deref().map(str::trim).unwrap_or_default().to_owned();
+    if !imdb.is_empty() {
+        return Some(TrackedTitle { imdb: Some(imdb), kind: "series".into(), title: media.title, year: None, anime: None });
+    }
+    let anime = media.ids.anime();
+    let name = media.title.trim();
+    (!anime.is_empty() && !name.is_empty())
+        .then(|| TrackedTitle { imdb: None, kind: "series".into(), title: name.to_owned(), year: None, anime: Some(anime) })
 }
 
 #[derive(Deserialize)]
@@ -376,6 +404,32 @@ struct Media {
 struct Ids {
     #[serde(default)]
     imdb: Option<String>,
+    #[serde(default, deserialize_with = "number")]
+    mal: Option<u64>,
+    #[serde(default, deserialize_with = "number")]
+    anilist: Option<u64>,
+    #[serde(default, deserialize_with = "number")]
+    kitsu: Option<u64>,
+    #[serde(default, deserialize_with = "number")]
+    anidb: Option<u64>,
+}
+
+impl Ids {
+    /// The anime databases' ids Simkl names.
+    fn anime(&self) -> AnimeIds {
+        AnimeIds { kitsu: self.kitsu, anilist: self.anilist, mal: self.mal, anidb: self.anidb }
+    }
+}
+
+/// An id Simkl prints as a number or as a string of digits, depending on the
+/// endpoint; anything else (an empty string, `null`) is no id.
+fn number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<u64>, D::Error> {
+    Ok(match Value::deserialize(deserializer)? {
+        Value::Number(number) => number.as_u64(),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+    .filter(|id| *id > 0))
 }
 
 impl Media {
@@ -799,6 +853,46 @@ mod tests {
         assert_eq!(pulled.memberships[0].title.imdb.as_deref(), Some("tt1160419"));
         assert_eq!(pulled.memberships[1].title.kind, "series", "a show can be on the list too");
         assert_eq!(pulled.memberships[1].title.imdb.as_deref(), Some("tt2468"));
+    }
+
+    #[test]
+    fn an_anime_without_an_imdb_id_keeps_its_anime_ids_instead_of_being_skipped() {
+        let mut fake = Fake::new();
+        fake.answers.insert(
+            "/sync/all-items",
+            r#"{"movies":[],"shows":[],"anime":[
+              {"status":"watching","anime_type":"tv","show":{"title":"One Piece","ids":{"simkl":1,"mal":"21","anilist":21,"kitsu":"12","anidb":"69","imdb":null}},
+               "seasons":[{"number":1,"episodes":[{"number":1,"watched_at":"2026-01-03T20:00:00Z"},{"number":2,"watched_at":"2026-01-03T20:00:00Z"}]}]},
+              {"status":"plantowatch","anime_type":"tv","show":{"title":"Planned","ids":{"mal":"5"}},"seasons":[]},
+              {"status":"completed","anime_type":"movie","last_watched_at":"2026-01-02T20:00:00Z","show":{"title":"A Film","ids":{"anilist":199}},"seasons":[]},
+              {"status":"watching","anime_type":"tv","show":{"title":"With Imdb","ids":{"imdb":"tt7","mal":"9"}},
+               "seasons":[{"number":1,"episodes":[{"number":1,"watched_at":"2026-01-03T20:00:00Z"}]}]},
+              {"status":"watching","anime_type":"tv","show":{"title":"No ids at all","ids":{}},
+               "seasons":[{"number":1,"episodes":[{"number":1,"watched_at":"2026-01-03T20:00:00Z"}]}]}
+            ]}"#,
+        );
+        let credentials = credentials();
+        let ctx = Ctx { http: &fake, credentials: &credentials };
+        let pulled = SimklPull.pull(&ctx, None, &Value::Null).unwrap();
+
+        let episodes: Vec<_> = pulled.watches.iter().filter(|watch| watch.title.title == "One Piece").collect();
+        assert_eq!(episodes.len(), 2, "{:?}", pulled.watches);
+        assert_eq!(episodes[1].view, TrackedView::Episode { season: 1, number: 2 });
+        assert_eq!(episodes[0].title.imdb, None);
+        assert_eq!(episodes[0].title.anime, Some(AnimeIds { kitsu: Some(12), anilist: Some(21), mal: Some(21), anidb: Some(69) }));
+
+        let film = pulled.watches.iter().find(|watch| watch.title.title == "A Film").expect("the film");
+        assert_eq!((film.view.clone(), film.title.kind.as_str()), (TrackedView::Movie, "movie"));
+        assert_eq!(film.title.anime.as_ref().and_then(|ids| ids.anilist), Some(199));
+
+        let planned = pulled.memberships.iter().find(|membership| membership.title.title == "Planned").expect("the plan");
+        assert_eq!(planned.title.anime.as_ref().and_then(|ids| ids.mal), Some(5));
+
+        // An IMDb id keeps being the identity, exactly as before.
+        let imdb = pulled.watches.iter().find(|watch| watch.title.title == "With Imdb").unwrap();
+        assert_eq!((imdb.title.imdb.as_deref(), imdb.title.anime.clone()), (Some("tt7"), None));
+        // Only the row with no identity at all is still a skip.
+        assert_eq!(pulled.skipped, 1, "{pulled:?}");
     }
 
     #[test]

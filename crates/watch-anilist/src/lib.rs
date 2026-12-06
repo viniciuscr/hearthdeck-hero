@@ -13,6 +13,8 @@
 //! - a **tracker** ([`tracker`]) — the person's progress, written to their AniList
 //!   list with the `SaveMediaListEntry` mutation.
 //!
+//! The **import** ([`pull`]) reads the person's whole list back in one request.
+//!
 //! The sign-in ([`auth`]) is AniList's implicit grant: the person opens the
 //! authorize page, approves, and pastes back the token (or the address it landed
 //! on). No client secret exists and the token is never logged.
@@ -31,12 +33,14 @@ pub mod catalog;
 pub mod client;
 pub(crate) mod media;
 pub mod meta;
+pub mod pull;
 pub mod tracker;
 
 pub use auth::{authorize_url, token_from, viewer, Viewer};
 pub use catalog::AnilistCatalog;
 pub use client::{graphql, Refused};
 pub use meta::AnilistMeta;
+pub use pull::AnilistPull;
 pub use tracker::AnilistTracker;
 
 /// The name the credentials of this provider are kept under.

@@ -82,6 +82,14 @@ impl AnimeIds {
         self.kitsu.is_none() && self.anilist.is_none() && self.mal.is_none() && self.anidb.is_none()
     }
 
+    /// Whether both name the same anime in one database at least. Two services
+    /// rarely report the same set (AniList knows the MAL id, Kitsu's tab only its
+    /// own), so equal sets would miss the same title seen from two sides.
+    pub fn shares(&self, other: &Self) -> bool {
+        let same = |a: Option<u64>, b: Option<u64>| a.is_some() && a == b;
+        same(self.anilist, other.anilist) || same(self.kitsu, other.kitsu) || same(self.mal, other.mal) || same(self.anidb, other.anidb)
+    }
+
     /// Fills the ids this one lacks from `other`.
     pub fn fill(&mut self, other: &Self) {
         self.kitsu = self.kitsu.or(other.kitsu);
@@ -153,7 +161,7 @@ impl TrackEvent {
         match (&self.title.imdb, &other.title.imdb) {
             (Some(one), Some(two)) => one == two,
             _ => match (&self.title.anime, &other.title.anime) {
-                (Some(one), Some(two)) if !one.is_empty() && one == two => true,
+                (Some(one), Some(two)) if one.shares(two) => true,
                 _ => self.title.title == other.title.title,
             },
         }
@@ -221,6 +229,15 @@ mod tests {
             view,
             watch,
         }
+    }
+
+    #[test]
+    fn anime_ids_match_on_one_shared_database() {
+        let anilist = AnimeIds { anilist: Some(21), mal: Some(21), ..AnimeIds::default() };
+        let kitsu_view = AnimeIds { kitsu: Some(12), mal: Some(21), ..AnimeIds::default() };
+        assert!(anilist.shares(&kitsu_view), "the MAL id is the bridge");
+        assert!(!anilist.shares(&AnimeIds { kitsu: Some(12), ..AnimeIds::default() }), "nothing in common");
+        assert!(!AnimeIds::default().shares(&AnimeIds::default()), "empty sets name nothing");
     }
 
     #[test]
