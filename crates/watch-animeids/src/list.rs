@@ -1,0 +1,305 @@
+//! Which IMDb and TMDB ids are anime: a list, never a guess.
+//!
+//! Movies and Series leave out the titles the Anime tab carries. Judging by
+//! genre would catch Pixar's films in Japanese and miss Western-licensed anime,
+//! so the question is answered by Fribb's anime-lists (`anime-list-mini.json`):
+//! an array of entries, one per anime, each with its ids in the databases
+//! (`anilist_id`, `mal_id`, `kitsu_id`, and when it has them `imdb_id`, a list
+//! for an anime split over several IMDb titles, and `themoviedb_id` as
+//! `{"tv": n}` or `{"movie": n}`). It maps about 6,100 IMDb ids, TV series
+//! included; the Kometa Anime-IDs file, the first choice, maps about 1,700 and
+//! misses most series (One Piece, Attack on Titan), so it would leave the series
+//! that matter in Series. Kometa's shape (an object of entries with `imdb_id`
+//! comma lists and `tmdb_*_id` fields) is still read, should the URL point at it.
+//!
+//! Fribb's repository carries no license, so its file is fetched at runtime and
+//! never bundled; only the derived id sets are cached. The file is ~6 MB and
+//! changes daily, so it is downloaded at most once a day, reduced to the three
+//! id sets and cached in a few hundred kilobytes: one lookup per catalogue item
+//! afterwards, no request per title.
+
+use std::collections::HashSet;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+use anyhow::{Context, Result};
+use heronite_watch_core::http::Transport;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use url::Url;
+
+/// The mapping file, as the project publishes it.
+pub const URL: &str = "https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-mini.json";
+
+/// The cache file's name inside the directory the caller picks.
+pub const FILE: &str = "anime-ids.json";
+
+/// The ids that name an anime on the sites a catalogue draws from.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnimeSet {
+    #[serde(default)]
+    imdb: HashSet<String>,
+    #[serde(default)]
+    tmdb_movie: HashSet<u64>,
+    #[serde(default)]
+    tmdb_show: HashSet<u64>,
+}
+
+impl AnimeSet {
+    /// Reduces the upstream file to its ids. An entry without any of them (most
+    /// carry only anime-database ids) adds nothing; a malformed one is skipped
+    /// rather than failing the whole list.
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        let value: Value = serde_json::from_slice(bytes).context("the anime id list")?;
+        let entries: Vec<&Value> = match &value {
+            Value::Array(entries) => entries.iter().collect(),
+            Value::Object(entries) => entries.values().collect(),
+            _ => anyhow::bail!("the anime id list is neither a list nor an object of entries"),
+        };
+        let mut set = Self::default();
+        for entry in entries {
+            let tmdb = entry.get("themoviedb_id");
+            set.tmdb_movie.extend(ids_of(tmdb.and_then(|tmdb| tmdb.get("movie"))).iter().filter_map(|id| id.parse::<u64>().ok()));
+            set.tmdb_show.extend(ids_of(tmdb.and_then(|tmdb| tmdb.get("tv"))).iter().filter_map(|id| id.parse::<u64>().ok()));
+            for id in ids_of(entry.get("imdb_id")) {
+                if id.starts_with("tt") {
+                    set.imdb.insert(id);
+                }
+            }
+            set.tmdb_movie.extend(ids_of(entry.get("tmdb_movie_id")).iter().filter_map(|id| id.parse::<u64>().ok()));
+            set.tmdb_show.extend(ids_of(entry.get("tmdb_show_id")).iter().filter_map(|id| id.parse::<u64>().ok()));
+        }
+        Ok(set)
+    }
+
+    pub fn contains_imdb(&self, id: &str) -> bool {
+        self.imdb.contains(id)
+    }
+
+    /// `kind` is the catalogue's: `movie`, or `series` (also `tv`/`show`) for a
+    /// show.
+    pub fn contains_tmdb(&self, kind: &str, id: u64) -> bool {
+        match kind {
+            "movie" => self.tmdb_movie.contains(&id),
+            "series" | "tv" | "show" => self.tmdb_show.contains(&id),
+            _ => false,
+        }
+    }
+
+    /// How many ids the set holds, all three kinds together.
+    pub fn len(&self) -> usize {
+        self.imdb.len() + self.tmdb_movie.len() + self.tmdb_show.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// An id field as the file writes it: a number, a string, a comma list, or a
+/// list of any of those.
+fn ids_of(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::Array(items)) => items.iter().flat_map(|item| ids_of(Some(item))).collect(),
+        Some(Value::Number(number)) => vec![number.to_string()],
+        Some(Value::String(text)) => text.split(',').map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Keeps the set in `dir`, atomically: a crash mid-write must not leave a cut
+/// file that the next start reads as the whole list.
+pub fn store(dir: &Path, set: &AnimeSet) -> Result<()> {
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let bytes = serde_json::to_vec(set).context("the anime id set")?;
+    let temp = dir.join(format!("{FILE}.tmp"));
+    let mut file = fs::File::create(&temp).with_context(|| format!("writing {}", temp.display()))?;
+    file.write_all(&bytes).and_then(|()| file.sync_all()).with_context(|| format!("writing {}", temp.display()))?;
+    drop(file);
+    fs::rename(&temp, dir.join(FILE)).with_context(|| format!("replacing {}", dir.join(FILE).display()))
+}
+
+/// The kept set and when it was written; `None` when nothing is kept yet.
+pub fn load(dir: &Path) -> Result<Option<(AnimeSet, SystemTime)>> {
+    let path = dir.join(FILE);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+    };
+    let set = serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))?;
+    let at = fs::metadata(&path).and_then(|meta| meta.modified()).with_context(|| format!("dating {}", path.display()))?;
+    Ok(Some((set, at)))
+}
+
+/// The set, from the cache while it is younger than `max_age`, else downloaded
+/// and kept. When the download fails a stale cache serves, and when there is
+/// none the error is the caller's: this never decides what to do without a
+/// list, but it does not fail while any list exists, since a catalogue must not
+/// break because a mapping file is down.
+pub fn refresh(http: &dyn Transport, dir: &Path, max_age: Duration) -> Result<AnimeSet> {
+    let cached = match load(dir) {
+        Ok(cached) => cached,
+        Err(error) => {
+            log::warn!("anime id cache: {error:#}");
+            None
+        }
+    };
+    if let Some((set, at)) = &cached {
+        if SystemTime::now().duration_since(*at).is_ok_and(|age| age < max_age) {
+            return Ok(set.clone());
+        }
+    }
+    match download(http) {
+        Ok(set) => {
+            if let Err(error) = store(dir, &set) {
+                log::warn!("anime id cache not kept: {error:#}");
+            }
+            Ok(set)
+        }
+        Err(error) => match cached {
+            Some((set, _)) => {
+                log::warn!("anime id list not refreshed, using the kept one: {error:#}");
+                Ok(set)
+            }
+            None => Err(error),
+        },
+    }
+}
+
+fn download(http: &dyn Transport) -> Result<AnimeSet> {
+    let url = Url::parse(URL).context("the anime id list address")?;
+    let body = http.get(&url).context("downloading the anime id list")?;
+    AnimeSet::parse(&body)
+}
+
+#[cfg(test)]
+mod fribb_tests {
+    use super::*;
+
+    #[test]
+    fn fribbs_list_of_entries_gives_imdb_and_tmdb_ids() {
+        let file = br#"[{"type":"TV","anilist_id":21,"imdb_id":["tt0388629"],"kitsu_id":12,"themoviedb_id":{"tv":37854}},
+            {"type":"MOVIE","anilist_id":199,"imdb_id":["tt0245429","tt1"],"themoviedb_id":{"movie":129}},
+            {"type":"OVA","anilist_id":300}]"#;
+        let set = AnimeSet::parse(file).unwrap();
+        assert!(set.contains_imdb("tt0388629") && set.contains_imdb("tt0245429") && set.contains_imdb("tt1"));
+        assert!(set.contains_tmdb("series", 37854) && set.contains_tmdb("movie", 129));
+        assert!(!set.contains_tmdb("movie", 37854), "a show's TMDB id is not a film's");
+        assert_eq!(set.len(), 5);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A trimmed sample of the real file: entries with anime-database ids only,
+    /// one IMDb id, one comma list, and the TMDB keys an older release carried.
+    const SAMPLE: &str = r#"{
+        "1": {"tvdb_id": 72025, "tvdb_season": 1, "tvdb_epoffset": 0, "mal_id": 290, "anilist_id": 290},
+        "7": {"tvdb_epoffset": 0, "imdb_id": "tt0119698", "mal_id": 164, "anilist_id": 164},
+        "99": {"imdb_id": "tt0936323,tt0936320", "mal_id": 5, "anilist_id": 5},
+        "100": {"imdb_id": "", "tmdb_movie_id": 128, "mal_id": 6},
+        "101": {"tmdb_show_id": "31911,31912", "mal_id": 7}
+    }"#;
+
+    struct Fake {
+        body: Option<&'static str>,
+        calls: AtomicUsize,
+    }
+
+    impl Fake {
+        fn serving(body: &'static str) -> Self {
+            Self { body: Some(body), calls: AtomicUsize::new(0) }
+        }
+        fn down() -> Self {
+            Self { body: None, calls: AtomicUsize::new(0) }
+        }
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Transport for Fake {
+        fn get(&self, url: &Url) -> Result<Vec<u8>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(url.as_str(), URL);
+            self.body.map(|body| body.as_bytes().to_vec()).ok_or_else(|| anyhow::anyhow!("offline"))
+        }
+        fn post_json(&self, _: &Url, _: &Value) -> Result<Vec<u8>> {
+            unreachable!("the list is a GET")
+        }
+    }
+
+    #[test]
+    fn the_list_is_reduced_to_its_imdb_and_tmdb_ids() {
+        let set = AnimeSet::parse(SAMPLE.as_bytes()).unwrap();
+        assert!(set.contains_imdb("tt0119698"));
+        assert!(set.contains_imdb("tt0936323") && set.contains_imdb("tt0936320"), "a comma list is every id in it");
+        assert!(!set.contains_imdb("tt0133093") && !set.contains_imdb(""));
+        assert!(set.contains_tmdb("movie", 128) && !set.contains_tmdb("series", 128), "a movie id is not a show's");
+        assert!(set.contains_tmdb("series", 31912) && !set.contains_tmdb("movie", 31912));
+        assert!(!set.contains_tmdb("anime", 128));
+        assert_eq!(set.len(), 6, "three IMDb, one movie, two shows");
+    }
+
+    #[test]
+    fn a_file_that_is_neither_a_list_nor_an_object_is_refused() {
+        assert!(AnimeSet::parse(b"42").is_err());
+        assert!(AnimeSet::parse(b"[1]").unwrap().is_empty(), "an entry that is no object names no id");
+        assert!(AnimeSet::parse(b"<html>").is_err());
+    }
+
+    #[test]
+    fn the_cache_round_trips_and_is_small() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load(dir.path()).unwrap().is_none(), "nothing kept yet");
+        let set = AnimeSet::parse(SAMPLE.as_bytes()).unwrap();
+        store(&dir.path().join("nested"), &set).unwrap();
+        let (back, at) = load(&dir.path().join("nested")).unwrap().unwrap();
+        assert_eq!(back, set);
+        assert!(at.elapsed().unwrap() < Duration::from_secs(60));
+        assert!(!dir.path().join("nested").join(format!("{FILE}.tmp")).exists(), "the temp file is renamed away");
+    }
+
+    #[test]
+    fn a_fresh_cache_is_used_without_a_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let http = Fake::serving(SAMPLE);
+        let first = refresh(&http, dir.path(), Duration::from_secs(86_400)).unwrap();
+        let second = refresh(&http, dir.path(), Duration::from_secs(86_400)).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(http.calls(), 1, "the second call is the cache's");
+    }
+
+    #[test]
+    fn an_old_cache_is_downloaded_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let http = Fake::serving(SAMPLE);
+        refresh(&http, dir.path(), Duration::ZERO).unwrap();
+        refresh(&http, dir.path(), Duration::ZERO).unwrap();
+        assert_eq!(http.calls(), 2);
+    }
+
+    #[test]
+    fn a_stale_cache_serves_when_the_download_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        refresh(&Fake::serving(SAMPLE), dir.path(), Duration::ZERO).unwrap();
+        let down = Fake::down();
+        let set = refresh(&down, dir.path(), Duration::ZERO).unwrap();
+        assert!(set.contains_imdb("tt0119698"));
+        assert_eq!(down.calls(), 1, "it was tried first");
+    }
+
+    #[test]
+    fn no_cache_and_no_download_is_an_error_for_the_caller() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(refresh(&Fake::down(), dir.path(), Duration::ZERO).is_err());
+        assert!(refresh(&Fake::serving("nope"), dir.path(), Duration::ZERO).is_err(), "a bad body is not kept");
+        assert!(load(dir.path()).unwrap().is_none());
+    }
+}

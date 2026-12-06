@@ -67,6 +67,13 @@ pub struct Settings {
     /// everything else.
     #[serde(default = "import_by_default")]
     pub import_providers: Vec<String>,
+    /// Movies and Series leave out the titles the anime list names, once the
+    /// Anime tab can show them: an anime belongs to one tab, not two. On by
+    /// default because the tab is where it is carried; off puts them back. Home
+    /// rails, Continue watching and the Shelf are the person's own and keep
+    /// everything either way.
+    #[serde(default = "hide_anime_by_default")]
+    pub hide_anime: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -80,6 +87,12 @@ fn stop_service_by_default() -> bool {
 /// where they are switched, in any combination — some, all or none.
 fn catalogs_by_default() -> Vec<String> {
     Vec::new()
+}
+
+/// The exception to "nothing is on": it only removes duplicates between tabs,
+/// and a person who never opens the Anime tab loses nothing by it.
+fn hide_anime_by_default() -> bool {
+    true
 }
 
 /// Same for what describes a title: no source is asked until one is chosen, and
@@ -111,6 +124,7 @@ impl Default for Settings {
         Self {
             stop_service_when_done: true,
             hide_placeholders: false,
+            hide_anime: hide_anime_by_default(),
             catalog_sources: catalogs_by_default(),
             metadata_sources: metadata_by_default(),
             home_rails: Vec::new(),
@@ -159,6 +173,23 @@ mod tests {
         settings.hide_placeholders = true;
         write(&app, &settings).unwrap();
         assert!(read(&app).hide_placeholders, "and keeps the choice");
+    }
+
+    #[test]
+    fn anime_is_hidden_from_movies_and_series_until_asked_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        assert!(read(&app).hide_anime && Settings::default().hide_anime, "no file: on");
+        std::fs::create_dir_all(&app.config).unwrap();
+        std::fs::write(path(&app), br#"{"stopServiceWhenDone":true}"#).unwrap();
+        assert!(read(&app).hide_anime, "a file from before the switch still hides");
+
+        let mut settings = read(&app);
+        settings.hide_anime = false;
+        write(&app, &settings).unwrap();
+        assert!(!read(&app).hide_anime, "and keeps the choice");
+        let stored: Value = json_store::read(&path(&app)).unwrap();
+        assert_eq!(stored["hideAnime"], Value::Bool(false), "{stored}");
     }
 
     #[test]

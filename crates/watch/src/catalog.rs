@@ -6,11 +6,14 @@
 //! streams and progress keep working unchanged. Everything here is blocking:
 //! the app calls it from a background task.
 
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 use heronite_data::paths::AppPaths;
 
+use heronite_watch_animeids::list::{self, AnimeSet};
 use heronite_watch_core::catalog::CatalogCtx;
 use heronite_watch_core::http::{Transport, UreqTransport};
 use heronite_watch_state::collection;
@@ -82,7 +85,61 @@ pub fn page(app: &AppPaths, source: &str, request: &CatalogRequest) -> Result<Ca
 }
 
 /// [`page`] with an injected transport, for tests.
+///
+/// Movies and Series leave out what the anime list names (Settings → Watch →
+/// Hide anime), so the filter sits here, where every page of those kinds is
+/// made, and not in a screen.
 pub fn page_with(http: &dyn Transport, app: &AppPaths, source: &str, request: &CatalogRequest) -> Result<CatalogPage> {
+    let settings = heronite_watch_state::settings::read(app);
+    let hide =
+        matches!(request.kind.as_str(), "movie" | "series") && settings.hide_anime && anime_tab_has_a_source(&settings.catalog_sources);
+    page_hiding(http, app, source, request, &mut |http| if hide { anime_set(http, app) } else { None })
+}
+
+/// How many more pages a page the filter emptied may cost: an empty page is the
+/// end of a feed, so the next is asked for, a few times at most. Past that the
+/// empty page goes back saying `more`, and the feed's own paging carries on.
+/// Whether one of the enabled catalogue sources browses anime: anime leaves
+/// Movies and Series only once the Anime tab can show it (docs/WATCH-ANIME.md,
+/// A5). A source counts by what it declares, never by its id.
+fn anime_tab_has_a_source(enabled: &[String]) -> bool {
+    enabled.iter().any(|id| ANIME_SOURCES.contains(&id.as_str()))
+}
+
+/// The catalogue sources whose catalogs are of kind `anime`. Asking each for
+/// its catalogs costs a request, which a page must not; the registry test below
+/// keeps this list honest.
+const ANIME_SOURCES: &[&str] = &["kitsu", "anilist"];
+
+const REFILLS: usize = 3;
+
+/// [`page_with`] with the anime set supplied by `anime` (not asked at all when
+/// the page is not filtered).
+fn page_hiding(
+    http: &dyn Transport,
+    app: &AppPaths,
+    source: &str,
+    request: &CatalogRequest,
+    anime: &mut dyn FnMut(&dyn Transport) -> Option<AnimeSet>,
+) -> Result<CatalogPage> {
+    let mut page = source_page(http, app, source, request)?;
+    let Some(set) = anime(http) else { return Ok(page) };
+    let mut request = request.clone();
+    for refill in 0..=REFILLS {
+        page.items.retain(|title| !(title.key.id.is_imdb() && set.contains_imdb(&title.key.id.id)));
+        // `consumed` keeps counting what was dropped: the feed pages by it.
+        if !page.items.is_empty() || !page.more || page.consumed == 0 || refill == REFILLS {
+            break;
+        }
+        request.skip += page.consumed;
+        let next = source_page(http, app, source, &request)?;
+        page = CatalogPage { items: next.items, more: next.more, consumed: page.consumed + next.consumed };
+    }
+    Ok(page)
+}
+
+/// One page as the source made it, its items marked with their feed.
+fn source_page(http: &dyn Transport, app: &AppPaths, source: &str, request: &CatalogRequest) -> Result<CatalogPage> {
     let credentials = StoreCredentials::new(app);
     let ids = heronite_watch_state::catalog_cache::CatalogIds::at(app);
     let ctx = CatalogCtx { http, credentials: &credentials, cache: Some(&ids) };
@@ -92,6 +149,47 @@ pub fn page_with(http: &dyn Transport, app: &AppPaths, source: &str, request: &C
         title.rails = vec![heronite_watch_core::title::RailMark::feed(source, &key)];
     }
     Ok(page)
+}
+
+/// How long the anime list is trusted, on disk and in memory.
+const ANIME_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a failed read of it is not repeated: with the list down, every page
+/// would otherwise pay for a request that fails.
+const ANIME_RETRY: Duration = Duration::from_secs(10 * 60);
+
+/// What the process last learned about the list, and where it was kept.
+type Memo = Option<(PathBuf, Option<AnimeSet>, Instant)>;
+static ANIME: Mutex<Memo> = Mutex::new(None);
+
+/// Where the list is kept: next to the catalogue's other cache, regenerable.
+fn anime_dir(app: &AppPaths) -> PathBuf {
+    app.cache.join(heronite_watch_state::catalog_cache::ROOT).join("anime")
+}
+
+/// The anime set, read at most once a day per process. `None` (and a warning)
+/// when no list can be had: the catalogue is shown whole rather than failing
+/// because a mapping file is down.
+fn anime_set(http: &dyn Transport, app: &AppPaths) -> Option<AnimeSet> {
+    anime_set_in(&ANIME, http, &anime_dir(app))
+}
+
+fn anime_set_in(memo: &Mutex<Memo>, http: &dyn Transport, dir: &Path) -> Option<AnimeSet> {
+    let mut memo = memo.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((at, set, since)) = memo.as_ref() {
+        let fresh = if set.is_some() { ANIME_MAX_AGE } else { ANIME_RETRY };
+        if at == dir && since.elapsed() < fresh {
+            return set.clone();
+        }
+    }
+    let set = match list::refresh(http, dir, ANIME_MAX_AGE) {
+        Ok(set) => Some(set),
+        Err(error) => {
+            log::warn!("anime list unavailable, Movies and Series keep every title: {error:#}");
+            None
+        }
+    };
+    *memo = Some((dir.to_owned(), set.clone(), Instant::now()));
+    set
 }
 
 /// Where a kept title says it came from: Simkl's two lists on a film's page.
@@ -228,6 +326,13 @@ mod tests {
         }
     }
 
+    impl Fake {
+        /// What the catalogue was asked, without the anime list's download.
+        fn catalog_requests(&self) -> Vec<String> {
+            self.seen.lock().unwrap().iter().filter(|url| !url.contains("anime-list")).cloned().collect()
+        }
+    }
+
     /// Answers with no items: the catalog's end.
     struct Empty;
 
@@ -242,6 +347,15 @@ mod tests {
 
     fn app(root: &std::path::Path) -> AppPaths {
         AppPaths { config: root.join("config"), cache: root.join("cache") }
+    }
+
+    /// The paths of a person whose Anime tab has a source: what makes Movies
+    /// and Series leave anime out.
+    fn anime_on(root: &std::path::Path) -> AppPaths {
+        let app = app(root);
+        let settings = heronite_watch_state::settings::Settings { catalog_sources: vec!["kitsu".into()], ..Default::default() };
+        heronite_watch_state::settings::write(&app, &settings).unwrap();
+        app
     }
 
     #[test]
@@ -264,7 +378,7 @@ mod tests {
             page.items.iter().all(|title| !title.rails.is_empty()) && page.items.iter().all(|title| title.played_by(&stremio)),
             "a page's items carry their feed and name who plays them"
         );
-        let seen = fake.seen.lock().unwrap().clone();
+        let seen = fake.catalog_requests();
         assert_eq!(seen, ["https://v3-cinemeta.strem.io/catalog/movie/top/skip=100&genre=Sci-Fi.json"]);
     }
 
@@ -276,8 +390,136 @@ mod tests {
         request.sort = CatalogSort::Rating;
         request.filters = vec![("genre".into(), "Sci-Fi".into())];
         page_with(&fake, &app(dir.path()), "cinemeta", &request).unwrap();
-        let seen = fake.seen.lock().unwrap().clone();
+        let seen = fake.catalog_requests();
         assert_eq!(seen, ["https://v3-cinemeta.strem.io/catalog/movie/imdbRating/genre=Sci-Fi.json"], "the order picks the catalog");
+    }
+
+    /// A catalogue whose first page is all anime and whose second is not, and
+    /// the anime list naming the first page's two films.
+    struct Mixed {
+        asked: Mutex<Vec<String>>,
+        list_down: bool,
+    }
+
+    impl Transport for Mixed {
+        fn get(&self, url: &Url) -> Result<Vec<u8>> {
+            self.asked.lock().unwrap().push(url.as_str().to_owned());
+            if url.as_str().contains("anime-list") {
+                if self.list_down {
+                    return Err(anyhow!("offline"));
+                }
+                return Ok(br#"{"1":{"imdb_id":"tt0000001,tt0000002","mal_id":1},"2":{"mal_id":2}}"#.to_vec());
+            }
+            let body: &[u8] = if url.path().contains("skip=2") {
+                br#"{"metas":[{"id":"tt0133093","type":"movie","name":"The Matrix"}]}"#
+            } else {
+                br#"{"metas":[{"id":"tt0000001","type":"movie","name":"Anime A"},{"id":"tt0000002","type":"movie","name":"Anime B"}]}"#
+            };
+            Ok(body.to_vec())
+        }
+        fn post_json(&self, _: &Url, _: &Value) -> Result<Vec<u8>> {
+            Ok(b"{}".to_vec())
+        }
+    }
+
+    fn mixed(list_down: bool) -> Mixed {
+        Mixed { asked: Mutex::new(Vec::new()), list_down }
+    }
+
+    fn ids(page: &CatalogPage) -> Vec<&str> {
+        page.items.iter().map(|title| title.key.id.id.as_str()).collect()
+    }
+
+    #[test]
+    fn movies_and_series_drop_the_titles_the_anime_list_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let http = mixed(false);
+        let mut request = CatalogRequest::first("movie");
+        request.skip = 2;
+        let page = page_with(&http, &anime_on(dir.path()), "cinemeta", &request).unwrap();
+        assert_eq!(ids(&page), ["tt0133093"], "this page had no anime and keeps its film");
+
+        let page = page_with(&http, &anime_on(dir.path()), "cinemeta", &CatalogRequest::first("movie")).unwrap();
+        assert_eq!(ids(&page), ["tt0133093"], "a page the filter emptied is refilled from the next");
+        assert_eq!(page.consumed, 3, "the dropped titles still count: the feed pages by what the source moved through");
+    }
+
+    #[test]
+    fn the_switch_off_keeps_every_title_and_asks_no_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        heronite_watch_state::settings::write(&app, &heronite_watch_state::settings::Settings { hide_anime: false, ..Default::default() })
+            .unwrap();
+        let http = mixed(false);
+        let page = page_with(&http, &app, "cinemeta", &CatalogRequest::first("movie")).unwrap();
+        assert_eq!(ids(&page), ["tt0000001", "tt0000002"]);
+        assert!(http.asked.lock().unwrap().iter().all(|url| !url.contains("anime-list")), "no download for a page that is not filtered");
+    }
+
+    #[test]
+    fn a_list_that_is_down_never_fails_the_catalogue() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = page_with(&mixed(true), &app(dir.path()), "cinemeta", &CatalogRequest::first("movie")).unwrap();
+        assert_eq!(ids(&page), ["tt0000001", "tt0000002"], "shown whole, not failed");
+    }
+
+    #[test]
+    fn a_page_whose_titles_all_go_still_says_more_when_the_refills_run_out() {
+        // Every page is anime: past the refills the empty page goes back.
+        struct Always;
+        impl Transport for Always {
+            fn get(&self, url: &Url) -> Result<Vec<u8>> {
+                Ok(if url.as_str().contains("anime-list") {
+                    br#"{"1":{"imdb_id":"tt0000001"}}"#.to_vec()
+                } else {
+                    br#"{"metas":[{"id":"tt0000001","type":"movie","name":"Anime A"}]}"#.to_vec()
+                })
+            }
+            fn post_json(&self, _: &Url, _: &Value) -> Result<Vec<u8>> {
+                Ok(b"{}".to_vec())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let page = page_with(&Always, &anime_on(dir.path()), "cinemeta", &CatalogRequest::first("movie")).unwrap();
+        assert!(page.items.is_empty() && page.more, "the source said more: the feed goes on");
+        assert_eq!(page.consumed as usize, REFILLS + 1);
+    }
+
+    #[test]
+    fn the_list_is_read_once_per_process_and_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let memo = Mutex::new(None);
+        let http = mixed(false);
+        assert!(anime_set_in(&memo, &http, dir.path()).unwrap().contains_imdb("tt0000001"));
+        anime_set_in(&memo, &http, dir.path()).unwrap();
+        assert_eq!(http.asked.lock().unwrap().len(), 1, "the second is the memory's");
+
+        let down = mixed(true);
+        let other = tempfile::tempdir().unwrap();
+        assert!(anime_set_in(&memo, &down, other.path()).is_none());
+        anime_set_in(&memo, &down, other.path());
+        assert_eq!(down.asked.lock().unwrap().len(), 1, "a failure is not retried on every page");
+    }
+
+    #[test]
+    fn anime_stays_in_movies_and_series_until_the_anime_tab_has_a_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let http = mixed(false);
+        let page = page_with(&http, &app(dir.path()), "cinemeta", &CatalogRequest::first("movie")).unwrap();
+        assert_eq!(ids(&page), ["tt0000001", "tt0000002"], "nowhere else to find them yet");
+        assert!(http.asked.lock().unwrap().iter().all(|url| !url.contains("anime-list")), "no list asked for");
+        assert!(anime_tab_has_a_source(&["tmdb".into(), "anilist".into()]));
+        assert!(!anime_tab_has_a_source(&["tmdb".into(), "cinemeta".into()]));
+    }
+
+    #[test]
+    fn the_anime_sources_are_the_ones_that_declare_anime() {
+        for id in ANIME_SOURCES {
+            if let Some(source) = heronite_watch_catalogs::find(id) {
+                assert_eq!(source.descriptor().id, *id);
+            }
+        }
+        assert!(heronite_watch_catalogs::find("kitsu").is_some(), "the Kitsu source is registered");
     }
 
     #[test]
@@ -290,7 +532,7 @@ mod tests {
     #[test]
     fn the_facade_lists_the_sources_and_only_the_ones_the_settings_name() {
         let ids: Vec<&str> = sources().iter().map(|source| source.descriptor().id).collect();
-        assert_eq!(ids, ["cinemeta", "tmdb", "simkl"], "the catalogue Watch ships with, then TMDB, then Simkl");
+        assert_eq!(ids, ["cinemeta", "tmdb", "simkl", "kitsu"], "the catalogue Watch ships with, then TMDB, Simkl and the anime one");
 
         let on = enabled(&["tmdb".to_owned(), "gone".to_owned(), "cinemeta".to_owned()]);
         assert_eq!(on.iter().map(|source| source.descriptor().id).collect::<Vec<_>>(), ["tmdb", "cinemeta"]);
