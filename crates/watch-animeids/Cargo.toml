@@ -1,0 +1,16 @@
+[package]
+name = "heronite-watch-animeids"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Anime ids for Watch: one anime's ids across the anime databases (AniList, MyAnimeList, Kitsu, AniDB) and IMDb/TMDB, through the ARM mapping API"
+
+[dependencies]
+heronite-watch-core = { path = "../watch-core" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url = "2"
+
+[lints]
+workspace = true

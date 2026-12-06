@@ -4258,6 +4258,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "heronite-watch-animeids"
+version = "2.1.0"
+dependencies = [
+ "anyhow",
+ "heronite-watch-core",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "heronite-watch-catalogs"
 version = "2.1.0"
 dependencies = [
