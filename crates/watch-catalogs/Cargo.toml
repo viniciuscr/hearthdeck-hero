@@ -3,7 +3,7 @@ name = "heronite-watch-catalogs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "What Watch lets you browse: the catalog sources (Cinemeta, TMDB, Simkl airing) and their registry"
+description = "What Watch lets you browse: the catalog sources (Cinemeta, TMDB, Simkl airing, Anime Kitsu) and their registry"
 
 [dependencies]
 heronite-watch-core = { path = "../watch-core" }

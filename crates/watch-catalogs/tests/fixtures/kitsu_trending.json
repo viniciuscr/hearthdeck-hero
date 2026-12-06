@@ -1,0 +1,62 @@
+{
+ "metas": [
+  {
+   "id": "kitsu:7442",
+   "kitsu_id": "7442",
+   "imdb_id": "tt2560140",
+   "type": "series",
+   "animeType": "TV",
+   "name": "Attack on Titan",
+   "description": "Centuries ago, mankind was slaughtered to near extinction by monstrous humanoid creatures called titans, forcing humans ",
+   "releaseInfo": "2013",
+   "runtime": "24 min",
+   "imdbRating": "8.4",
+   "genres": [],
+   "logo": "https://assets.fanart.tv/fanart/attack-on-titan-5355731a3ebe5.png",
+   "poster": "https://media.kitsu.app/anime/poster_images/7442/medium.jpg",
+   "background": "https://assets.fanart.tv/fanart/attack-on-titan-551eb271053e8.jpg",
+   "trailers": [
+    {
+     "source": "LHtdKWJdif4",
+     "type": "Trailer"
+    }
+   ],
+   "links": [
+    {
+     "name": "8.4",
+     "category": "imdb",
+     "url": "https://kitsu.io/anime/attack-on-titan"
+    }
+   ]
+  },
+  {
+   "id": "kitsu:11469",
+   "kitsu_id": "11469",
+   "imdb_id": "tt5626028",
+   "type": "series",
+   "animeType": "TV",
+   "name": "Boku no Hero Academia",
+   "description": "What would the world be like if 80 percent of the population manifested extraordinary superpowers called “Quirks” at age",
+   "releaseInfo": "2016",
+   "runtime": "23 min",
+   "imdbRating": "8.3",
+   "genres": [],
+   "logo": "https://assets.fanart.tv/fanart/my-hero-academia-58ab2e4282d2a.png",
+   "poster": "https://media.kitsu.app/anime/poster_images/11469/medium.jpg",
+   "background": "https://assets.fanart.tv/fanart/my-hero-academia-5ca8d43cd466f.jpg",
+   "trailers": [
+    {
+     "source": "D5fYOnwYkj4",
+     "type": "Trailer"
+    }
+   ],
+   "links": [
+    {
+     "name": "8.3",
+     "category": "imdb",
+     "url": "https://kitsu.io/anime/boku-no-hero-academia"
+    }
+   ]
+  }
+ ]
+}

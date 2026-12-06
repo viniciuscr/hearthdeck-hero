@@ -38,6 +38,11 @@ impl WatchMetadataSource for Cinemeta {
     }
 
     fn details(&self, ctx: &MetaCtx<'_>, title: &TitleRef) -> Result<Option<TitleDetails>> {
+        // Cinemeta is keyed by IMDb id. An anime id (`kitsu:12`) is Anime
+        // Kitsu's to answer, and asking here would only cost a request.
+        if !title.id.starts_with("tt") {
+            return Ok(None);
+        }
         AddonClient::new(ctx.http, self.manifest)?.details(&title.kind, &title.id)
     }
 }

@@ -130,6 +130,11 @@ pub struct MetaVideo {
     pub episode: Option<u32>,
     #[serde(default)]
     pub name: Option<String>,
+    /// The episode's name where the addon says `title` instead of `name`
+    /// (Anime Kitsu). A field of its own, not an alias: an addon that sends
+    /// both would make an alias a duplicate-field error.
+    #[serde(default)]
+    pub title: Option<String>,
     #[serde(default)]
     pub overview: Option<String>,
     #[serde(default)]
@@ -252,7 +257,13 @@ fn episodes_of(videos: &[MetaVideo], series_id: &str) -> Vec<Episode> {
                 id,
                 season,
                 number,
-                name: video.name.clone().map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()).unwrap_or_default(),
+                name: video
+                    .name
+                    .clone()
+                    .or_else(|| video.title.clone())
+                    .map(|name| name.trim().to_owned())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_default(),
                 overview: video.overview.clone().or_else(|| video.description.clone()).filter(|overview| !overview.trim().is_empty()),
                 thumbnail: video.thumbnail.clone().filter(|thumbnail| !thumbnail.trim().is_empty()),
                 released: text(video.released.clone()).or_else(|| text(video.first_aired.clone())).and_then(|date| day_of(&date)),

@@ -40,6 +40,11 @@ impl WatchMetadataSource for TmdbMeta {
     }
 
     fn details(&self, ctx: &MetaCtx<'_>, title: &TitleRef) -> Result<Option<TitleDetails>> {
+        // `/find` takes an IMDb id: an anime id (`kitsu:12`) has nothing to ask
+        // it, and a missing key is no fault of a title this source cannot name.
+        if !title.id.starts_with("tt") {
+            return Ok(None);
+        }
         let Some(credentials) = ctx.credentials else {
             // Without a key it cannot answer; saying where the key goes is more
             // useful than a bare "not found".
@@ -499,6 +504,16 @@ mod tests {
 
     fn ctx<'a>(http: &'a Fake, credentials: &'a Keyed) -> MetaCtx<'a> {
         MetaCtx::with(http, credentials)
+    }
+
+    #[test]
+    fn an_anime_id_is_no_answer_and_no_request() {
+        let http = Fake::new();
+        let title = TitleRef::new("stremio", "kitsu:12", "series");
+        // Not even a missing key is a fault for a title this source cannot name.
+        assert_eq!(TmdbMeta.details(&MetaCtx::new(&http), &title).unwrap(), None);
+        assert_eq!(TmdbMeta.details(&ctx(&http, &Keyed(Some("test-key"))), &title).unwrap(), None);
+        assert!(http.seen.lock().unwrap().is_empty());
     }
 
     #[test]

@@ -6,9 +6,11 @@
 //! or a player. The two have their own registries, and later their own
 //! settings, so a new description source never touches the provider story.
 //!
-//! Three sources so far: TMDB (its own key), Cinemeta (Stremio's `meta` addon)
-//! and Simkl (its client id; off until the person turns it on in Settings → Watch
-//! → Providers, because a tracker is asked for its catalog only deliberately).
+//! Four sources so far: TMDB (its own key), Cinemeta (Stremio's `meta` addon),
+//! Simkl (its client id; off until the person turns it on in Settings → Watch
+//! → Providers, because a tracker is asked for its catalog only deliberately) and
+//! Anime Kitsu (the `meta` addon for `kitsu:`, `anilist:`, `mal:` and `anidb:`
+//! ids, which it alone answers).
 //!
 //! [`WatchProvider`]: heronite_watch_core::provider::WatchProvider
 
@@ -16,15 +18,18 @@ use anyhow::Result;
 use heronite_watch_core::metadata::{MetaCtx, TitleDetails, TitleRef, WatchMetadataSource};
 
 pub mod cinemeta;
+pub mod kitsu;
 
 static CINEMETA: cinemeta::Cinemeta = cinemeta::Cinemeta::builtin();
 static TMDB: heronite_watch_tmdb::TmdbMeta = heronite_watch_tmdb::TmdbMeta;
 static SIMKL: heronite_watch_simkl::SimklMeta = heronite_watch_simkl::SimklMeta;
+static KITSU: kitsu::Kitsu = kitsu::Kitsu::builtin();
 /// Registry order. It is not the priority — `metadataSources` is — but TMDB
 /// leads here too, so a reader sees the intended default. Simkl is listed last
 /// and off by default: a tracker that can also describe a title, turned on in
-/// Settings → Watch → Sources (Metadata) when the person wants its answer.
-static SOURCES: [&dyn WatchMetadataSource; 3] = [&TMDB, &CINEMETA, &SIMKL];
+/// Settings → Watch → Sources (Metadata) when the person wants its answer. Kitsu
+/// closes the list and only ever answers an anime id.
+static SOURCES: [&dyn WatchMetadataSource; 4] = [&TMDB, &CINEMETA, &SIMKL, &KITSU];
 
 /// Every metadata source, in the order their answers are asked.
 pub fn sources() -> &'static [&'static dyn WatchMetadataSource] {
@@ -182,9 +187,9 @@ mod tests {
     #[test]
     fn the_registry_names_its_sources_and_what_they_cover() {
         let ids: Vec<&str> = sources().iter().map(|source| source.descriptor().id).collect();
-        assert_eq!(ids, ["tmdb", "cinemeta", "simkl"], "TMDB leads, Cinemeta is the fallback, Simkl is last (and off until chosen)");
-        assert_eq!(sources_for(sources(), "stremio").len(), 3, "TMDB, Cinemeta and Simkl all cover a media provider");
-        assert_eq!(sources_for(sources(), "youtube").len(), 3, "an empty applies_to covers every media provider");
+        assert_eq!(ids, ["tmdb", "cinemeta", "simkl", "kitsu"], "TMDB leads, Cinemeta is the fallback, Simkl and Kitsu follow");
+        assert_eq!(sources_for(sources(), "stremio").len(), 4, "every source covers a media provider");
+        assert_eq!(sources_for(sources(), "youtube").len(), 4, "an empty applies_to covers every media provider");
         let descriptor = MetaDescriptor { id: "x", name: "X", applies_to: &["stremio"] };
         assert!(descriptor.covers("stremio"));
         assert!(!descriptor.covers("youtube"));

@@ -38,13 +38,14 @@ impl WatchMetadataSource for SimklMeta {
     }
 
     fn details(&self, ctx: &MetaCtx<'_>, title: &TitleRef) -> Result<Option<TitleDetails>> {
-        let client_id = client_id(ctx)?;
         let imdb = title.id.trim();
         if !imdb.starts_with("tt") {
             // Watch resolves titles by IMDb id; Simkl's search takes one of
-            // those (or a TMDB/Simkl id this caller does not have).
+            // those (or a TMDB/Simkl id this caller does not have). Checked
+            // before the client id: an anime id is no reason to ask for one.
             return Ok(None);
         }
+        let client_id = client_id(ctx)?;
         let Some(found) = resolve(ctx, &client_id, imdb)? else {
             // Simkl does not know the title: no answer, not a fault.
             return Ok(None);
@@ -697,6 +698,15 @@ mod tests {
         assert_eq!(details.episodes[0].released.as_deref(), Some("2011-04-17"));
         assert_eq!(details.extras.iter().find(|fact| fact.id == "network").map(|fact| fact.value.as_str()), Some("HBO"));
         assert!(fake.asked().iter().any(|url| url.contains("/tv/episodes/17465?")), "{:?}", fake.asked());
+    }
+
+    #[test]
+    fn an_anime_id_is_no_answer_and_no_request_even_without_a_client_id() {
+        let fake = Fake::new();
+        let mut kitsu = title("series");
+        kitsu.id = "kitsu:12".into();
+        assert_eq!(SimklMeta.details(&MetaCtx::new(&fake), &kitsu).unwrap(), None);
+        assert!(fake.asked().is_empty());
     }
 
     #[test]
