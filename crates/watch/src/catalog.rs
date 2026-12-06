@@ -106,7 +106,32 @@ fn page_reading(http: &dyn Transport, list: &dyn Transport, app: &AppPaths, sour
     let settings = heronite_watch_state::settings::read(app);
     let hide =
         matches!(request.kind.as_str(), "movie" | "series") && settings.hide_anime && anime_tab_has_a_source(&settings.catalog_sources);
-    page_hiding(http, app, source, request, &mut || if hide { anime_set(list, app) } else { None })
+    let mut page = page_hiding(http, app, source, request, &mut || if hide { anime_set(list, app) } else { None })?;
+    if request.kind == ANIME_KIND {
+        if let Some(set) = anime_set(list, app) {
+            one_key_per_anime(&mut page, &set);
+        }
+    }
+    Ok(page)
+}
+
+/// The feed kind the Anime tab reads.
+const ANIME_KIND: &str = "anime";
+
+/// Keys every anime the list maps by its AniList id (`kitsu:12` → `anilist:21`),
+/// whichever catalogue listed it. Progress, the shelf and the Continue rail are
+/// keyed by a title's id, so the same show opened from the Kitsu catalogue and
+/// from AniList's must be one id, or it is two records. AniList's id is the one
+/// kept because AniList's catalogue, the Simkl anime calendar and the import
+/// already key by it, and the Anime Kitsu metadata answers it with the same
+/// `kitsu:ID:EP` episodes the streams are asked by. A title the list does not
+/// map keeps its own id.
+fn one_key_per_anime(page: &mut CatalogPage, set: &AnimeSet) {
+    for title in &mut page.items {
+        if let Some(anilist) = set.anilist_of(&title.key.id.id) {
+            title.key.id.id = format!("anilist:{anilist}");
+        }
+    }
 }
 
 /// How many more pages a page the filter emptied may cost: an empty page is the
@@ -445,6 +470,22 @@ mod tests {
 
     fn ids(page: &CatalogPage) -> Vec<&str> {
         page.items.iter().map(|title| title.key.id.id.as_str()).collect()
+    }
+
+    #[test]
+    fn an_anime_is_keyed_by_its_anilist_id_whichever_catalogue_listed_it() {
+        use heronite_watch_core::title::{ProviderId, Title, TitleKey};
+        let set = AnimeSet::parse(br#"[{"anilist_id":21,"kitsu_id":12,"mal_id":21}]"#).unwrap();
+        let stremio = ProviderId::declared("stremio");
+        let title = |id: &str| Title::new(TitleKey::of_source("series", id, &stremio), id);
+        let mut page = CatalogPage {
+            items: vec![title("kitsu:12"), title("mal:21"), title("anilist:21"), title("kitsu:999")],
+            more: false,
+            consumed: 4,
+        };
+        one_key_per_anime(&mut page, &set);
+        assert_eq!(ids(&page), ["anilist:21", "anilist:21", "anilist:21", "kitsu:999"], "one show, one id; an unmapped one keeps its own");
+        assert_eq!(page.items[0].key.kind, TitleKey::of_source("series", "x", &stremio).kind, "the kind is untouched");
     }
 
     #[test]

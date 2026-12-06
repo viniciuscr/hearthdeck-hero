@@ -18,7 +18,7 @@
 //! id sets and cached in a few hundred kilobytes: one lookup per catalogue item
 //! afterwards, no request per title.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -45,6 +45,11 @@ pub struct AnimeSet {
     tmdb_movie: HashSet<u64>,
     #[serde(default)]
     tmdb_show: HashSet<u64>,
+    /// An anime's AniList id by its other databases' (`kitsu:12`, `mal:1`,
+    /// `anidb:23`): the Anime tab keys a title by its AniList id whichever
+    /// catalogue listed it, so the same show is one record, not one per tab.
+    #[serde(default)]
+    anilist: HashMap<String, u64>,
 }
 
 impl AnimeSet {
@@ -70,8 +75,29 @@ impl AnimeSet {
             }
             set.tmdb_movie.extend(ids_of(entry.get("tmdb_movie_id")).iter().filter_map(|id| id.parse::<u64>().ok()));
             set.tmdb_show.extend(ids_of(entry.get("tmdb_show_id")).iter().filter_map(|id| id.parse::<u64>().ok()));
+            if let Some(anilist) = ids_of(entry.get("anilist_id")).first().and_then(|id| id.parse::<u64>().ok()) {
+                for (field, prefix) in [("kitsu_id", "kitsu"), ("mal_id", "mal"), ("anidb_id", "anidb")] {
+                    for id in ids_of(entry.get(field)) {
+                        if id.parse::<u64>().is_ok() {
+                            set.anilist.insert(format!("{prefix}:{id}"), anilist);
+                        }
+                    }
+                }
+            }
         }
         Ok(set)
+    }
+
+    /// The AniList id of an anime named in another database (`kitsu:12`); `None`
+    /// for an AniList id itself or one the list does not map.
+    pub fn anilist_of(&self, id: &str) -> Option<u64> {
+        self.anilist.get(id).copied()
+    }
+
+    /// Whether this set was kept before it carried the AniList map: such a
+    /// cache is refreshed now rather than in a day.
+    fn lacks_the_map(&self) -> bool {
+        self.anilist.is_empty() && !self.imdb.is_empty()
     }
 
     pub fn contains_imdb(&self, id: &str) -> bool {
@@ -148,7 +174,7 @@ pub fn refresh(http: &dyn Transport, dir: &Path, max_age: Duration) -> Result<An
         }
     };
     if let Some((set, at)) = &cached {
-        if SystemTime::now().duration_since(*at).is_ok_and(|age| age < max_age) {
+        if !set.lacks_the_map() && SystemTime::now().duration_since(*at).is_ok_and(|age| age < max_age) {
             return Ok(set.clone());
         }
     }
@@ -189,6 +215,27 @@ mod fribb_tests {
         assert!(set.contains_tmdb("series", 37854) && set.contains_tmdb("movie", 129));
         assert!(!set.contains_tmdb("movie", 37854), "a show's TMDB id is not a film's");
         assert_eq!(set.len(), 5);
+        assert_eq!(set.anilist_of("kitsu:12"), Some(21));
+        assert_eq!(set.anilist_of("anilist:21"), None, "an AniList id needs no mapping");
+        assert_eq!(set.anilist_of("kitsu:999"), None);
+    }
+
+    #[test]
+    fn a_cache_kept_before_the_map_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = AnimeSet { imdb: ["tt1".to_owned()].into(), ..AnimeSet::default() };
+        store(dir.path(), &old).unwrap();
+        struct List;
+        impl Transport for List {
+            fn get(&self, _: &Url) -> Result<Vec<u8>> {
+                Ok(br#"[{"anilist_id":21,"kitsu_id":12,"mal_id":21,"imdb_id":["tt1"]}]"#.to_vec())
+            }
+            fn post_json(&self, _: &Url, _: &serde_json::Value) -> Result<Vec<u8>> {
+                Ok(Vec::new())
+            }
+        }
+        let set = refresh(&List, dir.path(), Duration::from_secs(3600)).unwrap();
+        assert_eq!(set.anilist_of("mal:21"), Some(21), "the fresh copy carries the map");
     }
 }
 
