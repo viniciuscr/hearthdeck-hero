@@ -1,6 +1,7 @@
 # Watch → Anime: a tab, its sources and its trackers
 
-Status: **plan** (2026-12-06). Nothing here is built yet. `docs/WATCH.md` owns
+Status: **built through A5 and A4's first step** (2026-12-07); §8 says what
+landed and what is left. `docs/WATCH.md` owns
 the feature, `docs/WATCH-CRATES.md` the crate rules, `docs/WATCH-IMPORT.md` §15
 reserved this as slice **S6** ("anime trackers"). This document is that slice,
 widened to a tab of its own.
@@ -244,7 +245,7 @@ appears.
 | **A1 — the tab on Stremio's rails** | `type:anime` feed and tab; Anime Kitsu catalogue + metadata; `IdSpace::Anilist`, `Title.ids`, ARM mapping and cache; absolute episodes on the page; streams from the account's addons (`kitsu:ID:EP`); local progress; **Simkl's anime path** as the first anime tracker. *Browse, play and track anime end to end, no new sign-in.* | medium |
 | **A2 — AniList** | `watch-anilist`: sign-in, tracker, catalogue (trending, this season, airing calendar, search), metadata enrichment, a throttled client. Becomes the tab's default catalogue; Kitsu's stays as a second source. | medium |
 | **A3 — MAL and the lists** | `watch-mal` tracker and sign-in; import of AniList/MAL lists (Watching → Continue, Planning → Watchlist) under WATCH-IMPORT's rules (provenance, no echo, delivery log). | medium |
-| **A5 — anime leaves Movies and Series** (last) | Once the Anime tab carries anime, the `type:movie` and `type:series` feeds drop the titles that are anime. Detection is a **list, not a guess**: the set of IMDb/TMDB ids that map to an anime entry, from a daily-refreshed mapping file (Kometa Anime-IDs is MIT; ARM's data as an alternative), cached in `watch-state`. One download a day, then a set lookup per catalogue item, so no request per title. Not a genre heuristic ("Animation" + Japanese would catch Pixar's films in Japanese and miss Western-licensed anime). Home rails, Continue watching and the Shelf keep everything: they are the person's own, not a kind's. A page that loses titles to the filter is refilled by the feed's existing paging (`empty_pages`). Its own switch in Settings → Watch, on by default. | small |
+| **A5 — anime leaves Movies and Series** (last) | Once the Anime tab carries anime, the `type:movie` and `type:series` feeds drop the titles that are anime. Detection is a **list, not a guess**: the set of IMDb/TMDB ids that map to an anime entry, from a daily-refreshed mapping file, cached under the catalogue cache (built: Fribb's anime-lists, ~6,100 IMDb ids, fetched at runtime and never bundled; Kometa's MIT list held ~1,700 and missed most series). One download a day, then a set lookup per catalogue item, so no request per title. Not a genre heuristic ("Animation" + Japanese would catch Pixar's films in Japanese and miss Western-licensed anime). Home rails, Continue watching and the Shelf keep everything: they are the person's own, not a kind's. A page that loses titles to the filter is refilled by the feed's existing paging (`empty_pages`). Its own switch in Settings → Watch, on by default. | small |
 | **A4 — the person's own sources** | D8: addon URLs added in the app (no Stremio account needed), then, if needed, the anime source contract on upstream's add-on system with its `best` mark (D9) and the AniDB episode id in the query. Optional if the account's addons are enough. | medium |
 
 Each phase is shippable alone. A5 comes last: it hides anime from Movies and
@@ -262,9 +263,15 @@ registration.
    - Candidates: QR → phone → the PIN page → the clipboard on the box (as the TMDB
      key does), or a browser on the box with the scheme.
    - A0 decides.
+   - **Answered:** a loopback listener (`http://localhost:47615/anilist`, `/mal`)
+     catches the browser on the box; a browser elsewhere pastes the address or
+     token from the clipboard. No custom scheme.
 2. **Does the Kitsu addon map AniList ids?** It declares `anilist:` as an id
    prefix. If its meta for `anilist:N` names episodes as `kitsu:…:EP`, ARM is only
    needed for the catalogue's dedupe, not for streams.
+   **Answered: yes.** Its meta for `anilist:N` lists `kitsu:ID:EP` videos, so
+   the AniList tab plays through it; ARM maps ids only for AniList's metadata on
+   `kitsu:`/`anidb:` titles.
 3. **Which tracker is the source of truth for anime progress** when two disagree?
    WATCH-IMPORT's rules (newest wins, provenance) apply. Confirm they hold for
    absolute episodes.
@@ -277,3 +284,37 @@ registration.
    to it (AniDB's own data or ani.zip)? Only needed for the add-on contract.
 7. **Stream coverage**: check how well the account's addons answer `kitsu:` ids
    for an airing show before deciding how much of A4 is needed.
+
+## 8. What landed, and what is left
+
+Built (fork/main, 2026-12-06/07):
+
+- **A1:** the `type:anime` feed and Anime tab; the Anime Kitsu catalogue and
+  metadata; `AnimeIds` on `TrackedTitle`; Simkl's anime path (the `anime`
+  bucket, by anime ids when there is no IMDb id). An anime page always asks the
+  Kitsu metadata source for its episodes, even when it is off.
+- **A2:** `watch-anilist`: sign-in (loopback or paste), tracker, catalogue
+  (Browse with every sort and genre/year/season/format/status filters, then
+  trending, popular, top, this season), metadata for `anilist:`, `mal:`,
+  `kitsu:` and `anidb:` ids. Simkl's free anime calendar is a third catalogue,
+  filtered and sorted locally.
+- **A3:** `watch-mal` (PKCE sign-in, tracker); AniList, MyAnimeList and Simkl
+  anime lists imported (episodes up to the progress, Planning to the
+  watchlist), keyed `anilist:`, else `kitsu:`, else `mal:`.
+- **A5:** Movies and Series drop titles on the anime list once an anime
+  catalogue is on (a Settings switch, on by default).
+- **A4, first step:** the person's own stream addon URLs in Settings.
+
+Left:
+
+- **One anime, two ids.** The AniList tab keys a show `anilist:21`, the Kitsu tab
+  `kitsu:12`; progress follows the id it was played under. Import reuses a
+  record held under any of the title's ids, but two records made from the two
+  tabs stay two. Folding them needs the ids stored on the local record (or an
+  alias map filled from ARM).
+- **A MAL-only import** keys `mal:N`; with AniList's import on too, the same
+  show can come in twice until the above lands.
+- **D8 step 2 and D9** (the add-on source contract and its `best` mark): not
+  started; question 7 decides whether they are needed.
+- Not yet checked on the TV box: the loopback sign-ins, and controller focus on
+  the new Settings rows.
