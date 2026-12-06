@@ -64,12 +64,19 @@ impl<'a> Sync<'a> {
             episode["watched_at"] = json!(event.at.to_rfc3339());
         }
         let mut item = self.item(event);
+        let anime = anime_path(&event.title);
         let body = match event.view {
             TrackedView::Movie => {
                 if watched {
                     item["watched_at"] = json!(event.at.to_rfc3339());
                 }
-                json!({ "movies": [item] })
+                json!({ (if anime { "anime" } else { "movies" }): [item] })
+            }
+            // Anime by its own ids: a flat `episodes` list, no season, the number
+            // absolute within the entry. https://api.simkl.org/guides/anime
+            TrackedView::Episode { .. } if anime => {
+                item["episodes"] = json!([episode]);
+                json!({ "anime": [item] })
             }
             TrackedView::Episode { season, .. } => {
                 item["seasons"] = json!([{ "number": season, "episodes": [episode] }]);
@@ -92,7 +99,16 @@ impl<'a> Sync<'a> {
     /// Custom lists are not wired: their read side needs the account's user id.
     fn list(&self, change: &ListChange) -> Result<Delivery> {
         let ids = self.ids(&change.title);
-        let bucket = if change.title.kind == "series" { "shows" } else { "movies" };
+        // An anime known only by its anime ids goes in the `anime` array, the same
+        // `ids` shape as history (https://api.simkl.org/guides/anime: add-to-list
+        // has "same shape and flags" as /sync/history).
+        let bucket = if anime_path(&change.title) {
+            "anime"
+        } else if change.title.kind == "series" {
+            "shows"
+        } else {
+            "movies"
+        };
         // Watchlist is the one every account has; the favourites are the heart on
         // simkl.com, and their endpoints are the beta Pro surface.
         let (path, item) = match change.list.as_str() {
@@ -118,7 +134,18 @@ impl<'a> Sync<'a> {
         }
         let ids = self.ids(&event.title);
         let body = match event.view {
+            TrackedView::Movie if anime_path(&event.title) => {
+                json!({ "progress": percent(position_ms, duration_ms), "anime": { "ids": ids } })
+            }
             TrackedView::Movie => json!({ "progress": percent(position_ms, duration_ms), "movie": { "ids": ids } }),
+            // The scrobble guide gives anime-native ids an `anime` envelope with
+            // `episode: { number }` (documented for /scrobble/start; /stop is
+            // assumed to match): https://api.simkl.org/guides/anime
+            TrackedView::Episode { number, .. } if anime_path(&event.title) => json!({
+                "progress": percent(position_ms, duration_ms),
+                "anime": { "ids": ids },
+                "episode": { "number": number },
+            }),
             TrackedView::Episode { season, number } => json!({
                 "progress": percent(position_ms, duration_ms),
                 "show": { "ids": ids },
@@ -141,10 +168,13 @@ impl<'a> Sync<'a> {
         item
     }
 
+    /// The IMDb id when there is one (the path every non-anime title takes, and
+    /// kept for an anime that has one: Simkl then numbers it by TV seasons as
+    /// before). Otherwise the anime ids, numbers as Simkl documents them.
     fn ids(&self, title: &TrackedTitle) -> Value {
         match title.imdb.as_deref().map(str::trim).filter(|imdb| !imdb.is_empty()) {
             Some(imdb) => json!({ "imdb": imdb }),
-            None => json!({}),
+            None => anime_ids(title).unwrap_or_else(|| json!({})),
         }
     }
 
@@ -239,6 +269,26 @@ fn percent(position_ms: u64, duration_ms: u64) -> u8 {
     percent.clamp(1, u128::from(PAUSED_LIMIT)) as u8
 }
 
+/// The anime ids Simkl's anime path takes (`mal`, `anilist`, `anidb`, `kitsu`),
+/// those the title has; `None` when it has none.
+/// https://api.simkl.org/guides/anime
+fn anime_ids(title: &TrackedTitle) -> Option<Value> {
+    let anime = title.anime.as_ref()?;
+    let mut ids = serde_json::Map::new();
+    for (name, id) in [("mal", anime.mal), ("anilist", anime.anilist), ("anidb", anime.anidb), ("kitsu", anime.kitsu)] {
+        if let Some(id) = id {
+            ids.insert(name.into(), json!(id));
+        }
+    }
+    (!ids.is_empty()).then_some(Value::Object(ids))
+}
+
+/// Whether the title goes by the anime path: no IMDb id to use, anime ids to use
+/// instead. With an IMDb id the existing path is unchanged.
+fn anime_path(title: &TrackedTitle) -> bool {
+    title.imdb.as_deref().map(str::trim).is_none_or(str::is_empty) && anime_ids(title).is_some()
+}
+
 /// The year Simkl takes: an integer, from the first four digits the library
 /// knows (a series' "2011–2019" is 2011).
 fn year_of(title: &TrackedTitle) -> Option<u16> {
@@ -285,11 +335,14 @@ struct NotFound {
     shows: Vec<Value>,
     #[serde(default)]
     episodes: Vec<Value>,
+    /// Assumed to mirror the request's `anime` key; the guide does not print it.
+    #[serde(default)]
+    anime: Vec<Value>,
 }
 
 impl NotFound {
     fn any(&self) -> bool {
-        !self.movies.is_empty() || !self.shows.is_empty() || !self.episodes.is_empty()
+        !self.movies.is_empty() || !self.shows.is_empty() || !self.episodes.is_empty() || !self.anime.is_empty()
     }
 }
 
@@ -466,6 +519,70 @@ mod tests {
             view: TrackedView::Episode { season: 1, number: 2 },
             watch,
         }
+    }
+
+    fn anime_episode(ids: heronite_watch_core::tracker::AnimeIds, watch: TrackedWatch) -> TrackEvent {
+        let mut event = episode(watch);
+        event.title.imdb = None;
+        event.title.anime = Some(ids);
+        event.view = TrackedView::Episode { season: 1, number: 7 };
+        event
+    }
+
+    #[test]
+    fn an_anime_with_only_a_kitsu_id_goes_by_the_anime_path() {
+        use heronite_watch_core::tracker::AnimeIds;
+        let fake = Fake::delivered();
+        let ids = AnimeIds { kitsu: Some(12), ..Default::default() };
+        assert_eq!(sync(&fake).deliver(&anime_episode(ids, TrackedWatch::Watched)).unwrap(), Delivery::Delivered);
+        let post = fake.posts().remove(0);
+        assert!(post.contains("/sync/history?"), "{post}");
+        assert!(post.contains(r#""anime":[{"ids":{"kitsu":12}"#), "{post}");
+        assert!(post.contains(r#""episodes":[{"number":7,"watched_at":"#), "{post}");
+        assert!(!post.contains("seasons") && !post.contains("shows"), "no season on the anime path: {post}");
+    }
+
+    #[test]
+    fn an_anime_with_anilist_and_mal_sends_both() {
+        use heronite_watch_core::tracker::AnimeIds;
+        let fake = Fake::delivered();
+        let ids = AnimeIds { anilist: Some(21), mal: Some(21), ..Default::default() };
+        sync(&fake).deliver(&anime_episode(ids.clone(), TrackedWatch::Unwatched)).unwrap();
+        let post = fake.posts().remove(0);
+        assert!(post.contains("/sync/history/remove?"), "{post}");
+        assert!(post.contains(r#""ids":{"mal":21,"anilist":21}"#), "{post}");
+        assert!(!post.contains("watched_at"), "{post}");
+
+        let fake = Fake::delivered();
+        let event = anime_episode(ids, TrackedWatch::InProgress { position_ms: 1_000, duration_ms: 4_000 });
+        sync(&fake).deliver(&event).unwrap();
+        let post = fake.posts().remove(0);
+        assert!(post.contains("/scrobble/stop?") && post.contains(r#""anime":{"ids":{"mal":21,"anilist":21}}"#), "{post}");
+        assert!(post.contains(r#""episode":{"number":7}"#), "{post}");
+    }
+
+    #[test]
+    fn an_anime_with_an_imdb_id_keeps_the_imdb_path() {
+        use heronite_watch_core::tracker::AnimeIds;
+        let fake = Fake::delivered();
+        let mut event = episode(TrackedWatch::Watched);
+        event.title.anime = Some(AnimeIds { mal: Some(21), ..Default::default() });
+        sync(&fake).deliver(&event).unwrap();
+        let post = fake.posts().remove(0);
+        assert!(post.contains(r#""shows":[{"ids":{"imdb":"tt1"}"#) && post.contains(r#""seasons""#) && !post.contains("mal"), "{post}");
+    }
+
+    #[test]
+    fn an_anime_list_add_uses_its_anime_ids() {
+        use heronite_watch_core::tracker::AnimeIds;
+        let fake = Fake::delivered();
+        let mut change = list_change("series", "watchlist", true);
+        change.title.imdb = None;
+        change.title.anime = Some(AnimeIds { anilist: Some(21), ..Default::default() });
+        SimklTracker::new(&fake, "client-1", "tok").sync_list(&change).unwrap();
+        let post = fake.posts().remove(0);
+        assert!(post.contains("/sync/add-to-list?"), "{post}");
+        assert!(post.contains(r#"{"anime":[{"ids":{"anilist":21},"to":"plantowatch"}]}"#), "{post}");
     }
 
     fn sync(fake: &Fake) -> Sync<'_> {
