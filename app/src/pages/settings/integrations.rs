@@ -72,12 +72,7 @@ fn status_parts(status: &Status, enabled: bool, host: &str) -> (SharedString, Rg
             tr!("Connected").into(),
             theme::status_color("playing"),
             Some((
-                trn!(
-                    *entries,
-                    "Up to date: {n} entry of Hearthdeck Hero's in {host}.",
-                    "Up to date: {n} entries of Hearthdeck Hero's in {host}.",
-                    host
-                ),
+                trn!(*entries, "Up to date: {n} entry of Heronite's in {host}.", "Up to date: {n} entries of Heronite's in {host}.", host),
                 false,
             )),
         ),
@@ -184,7 +179,7 @@ fn options_card(host: &str, cx: &mut Context<SettingsPage>) -> Div {
         },
     );
     let games_note = tr!("Games leave {host} again when they are uninstalled.", host);
-    let console_note = tr!("One more application in {host} that opens Hearthdeck Hero in console mode, for the couch.", host);
+    let console_note = tr!("One more application in {host} that opens Heronite in console mode, for the couch.", host);
     let rows = [
         row(tr!("Games to stream"), Some(&games_note), games).into_any_element(),
         toggle_row(
@@ -195,7 +190,7 @@ fn options_card(host: &str, cx: &mut Context<SettingsPage>) -> Div {
         )
         .on_click(cx.listener(|_, _, _, cx| set(cx, |p| p.stop_on_quit = !p.stop_on_quit)))
         .into_any_element(),
-        toggle_row("sunshine-console", tr!("Add Hearthdeck Hero console mode"), Some(&console_note), prefs.console_entry)
+        toggle_row("sunshine-console", tr!("Add Heronite console mode"), Some(&console_note), prefs.console_entry)
             .on_click(cx.listener(|_, _, _, cx| set(cx, |p| p.console_entry = !p.console_entry)))
             .into_any_element(),
     ];
@@ -212,7 +207,7 @@ pub fn render(d: &mut SettingsPage, _window: &mut Window, cx: &mut Context<Setti
         .child(account_card(d, cx))
         .child(options_card(&host, cx))
         .child(help_text(tr!(
-            "Hearthdeck Hero only changes the applications it added to {host}; your own stay as they are. Turning this off removes Hearthdeck Hero's applications.",
+            "Heronite only changes the applications it added to {host}; your own stay as they are. Turning this off removes Heronite's applications.",
             host
         )))
         .into_any_element()

@@ -236,7 +236,7 @@ fn descriptors() -> Vec<SourceDescriptor> {
             also_for: Some(AlsoFor { option: PC_GAMES.into(), applies_to: AppliesTo::Pc }),
             leads_for: Some(AppliesTo::Emulated),
             about: Some(n_!(
-                "The LaunchBox Games Database (gamesdb.launchbox-app.com), made for emulated games: it knows each platform's games by their dump names, with box art by region. Box art keeps its own shape: landscape boxes fill the wide cover and CD cases the square one. Downloaded once to this PC and refreshed every week while it is on. Hearthdeck Hero is not affiliated with LaunchBox."
+                "The LaunchBox Games Database (gamesdb.launchbox-app.com), made for emulated games: it knows each platform's games by their dump names, with box art by region. Box art keeps its own shape: landscape boxes fill the wide cover and CD cases the square one. Downloaded once to this PC and refreshed every week while it is on. Heronite is not affiliated with LaunchBox."
             )
             .into()),
             options: vec![
@@ -294,7 +294,7 @@ fn descriptors() -> Vec<SourceDescriptor> {
             finds_by: vec![ExactTitle, FuzzyTitle],
             leads_for: Some(AppliesTo::Emulated),
             about: Some(n_!(
-                "The box art RetroArch uses (thumbnails.libretro.com), found by each game's dump file name on its platform, and the logo beside it when the platform has logos. No key or account. Box art keeps its own shape: landscape boxes fill the wide cover and CD cases the square one. Hearthdeck Hero is not affiliated with libretro."
+                "The box art RetroArch uses (thumbnails.libretro.com), found by each game's dump file name on its platform, and the logo beside it when the platform has logos. No key or account. Box art keeps its own shape: landscape boxes fill the wide cover and CD cases the square one. Heronite is not affiliated with libretro."
             )
             .into()),
             ..source(LIBRETRO, "Libretro", Pictures, &["cover", "coverSquare", "coverWide", "logo"])

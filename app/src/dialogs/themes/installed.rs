@@ -990,11 +990,11 @@ mod tests {
     fn the_crash_notice_keeps_the_theme_name() {
         assert_eq!(
             crash_text("The theme \u{201c}Neon\u{201d} made Heronite close last time, so it was turned off."),
-            "The theme \u{201c}Neon\u{201d} made Heronite close last time, so it was turned off."
+            "The theme \u{201c}Neon\u{201d} made Hearthdeck Hero close last time, so it was turned off."
         );
         assert_eq!(
             crash_text("The theme in use made Heronite close last time, so it was turned off."),
-            "The theme in use made Heronite close last time, so it was turned off."
+            "The theme in use made Hearthdeck Hero close last time, so it was turned off."
         );
     }
 

@@ -39,9 +39,9 @@ impl PaletteView {
             (Act::SelectGame(_), Some(b)) if b.playing && launcher::can_focus_games() => tr!("back to game"),
             (Act::SelectGame(_), Some(b)) if b.playing => tr!("actions"),
             (Act::SelectGame(_), Some(b)) if b.installed => tr!("play"),
-            (Act::SelectGame(_), _) => tr!("show in Hearthdeck Hero"),
+            (Act::SelectGame(_), _) => tr!("show in Heronite"),
             (Act::GameActions(_), _) => tr!("open"),
-            _ if !launcher::runs_alone(e) => tr!("open in Hearthdeck Hero"),
+            _ if !launcher::runs_alone(e) => tr!("open in Heronite"),
             _ => tr!("run"),
         }
     }
@@ -291,7 +291,7 @@ impl Render for PaletteView {
             .child(hint(vec!["\u{21b5}"], self.enter_label()))
             .when(
                 self.mode == Mode::Launcher && self.selected_entry().is_some_and(|e| e.game_key().is_some() && launcher::runs_alone(e)),
-                |f| f.child(hint(vec!["\u{21e7}", "\u{21b5}"], tr!("show in Hearthdeck Hero"))),
+                |f| f.child(hint(vec!["\u{21e7}", "\u{21b5}"], tr!("show in Heronite"))),
             );
         footer = if self.game.is_some() {
             footer.child(hint(vec!["Esc"], tr!("back"))).child(div().flex_1())

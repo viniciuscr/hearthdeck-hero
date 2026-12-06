@@ -822,20 +822,8 @@ impl SettingsPanel {
             v.extend([
                 Self::c_header(tr!("System tray")),
                 self.c_toggle("exitToTray", false, tr!("Keep in the tray when closed"), None, no_tray),
-                self.c_toggle(
-                    "darkTrayIcon",
-                    false,
-                    tr!("Dark tray icon"),
-                    Some(tr!("Takes effect after Hearthdeck Hero restarts.")),
-                    no_tray,
-                ),
-                self.c_toggle(
-                    "noTrayIcon",
-                    false,
-                    tr!("Hide the tray icon"),
-                    Some(tr!("Takes effect after Hearthdeck Hero restarts.")),
-                    false,
-                ),
+                self.c_toggle("darkTrayIcon", false, tr!("Dark tray icon"), Some(tr!("Takes effect after Heronite restarts.")), no_tray),
+                self.c_toggle("noTrayIcon", false, tr!("Hide the tray icon"), Some(tr!("Takes effect after Heronite restarts.")), false),
             ]);
         }
         use crate::system::screens::{Menu, KEY_OPEN_ON_SCREEN};
@@ -860,7 +848,7 @@ impl SettingsPanel {
         ]);
         // Bringing the window back belongs to minimizing it.
         v.push(
-            self.c_toggle(KEY_RESTORE_AFTER_GAME, false, tr!("Show Hearthdeck Hero again when the game ends"), None, false)
+            self.c_toggle(KEY_RESTORE_AFTER_GAME, false, tr!("Show Heronite again when the game ends"), None, false)
                 .under("t:minimizeOnLaunch"),
         );
         v.extend([
@@ -869,14 +857,14 @@ impl SettingsPanel {
                 KEY_START_SILENT,
                 true,
                 tr!("Start Steam in the background"),
-                Some(tr!("Keep Steam's window out of the way when Hearthdeck Hero opens it for a game")),
+                Some(tr!("Keep Steam's window out of the way when Heronite opens it for a game")),
                 false,
             ),
             self.c_toggle(
                 KEY_CLOSE_AFTER_GAME,
                 false,
                 tr!("Close Steam when the game ends"),
-                Some(tr!("Only when Steam was not running before Hearthdeck Hero started the game")),
+                Some(tr!("Only when Steam was not running before Heronite started the game")),
                 false,
             ),
         ]);

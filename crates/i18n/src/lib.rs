@@ -202,11 +202,44 @@ fn translations(lang: Lang) -> Option<&'static HashMap<String, String>> {
         for (_, text) in embedded_files(lang) {
             // `tests/coverage.rs` makes sure every file parses.
             if let Ok(file) = serde_json::from_str::<HashMap<String, String>>(text) {
-                map.extend(file.into_iter().filter(|(_, v)| !v.is_empty()));
+                // Fork seam (docs/FORK.md F-005): the locale files are upstream's,
+                // and the app's name is put in as they load.
+                map.extend(file.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (brand(&k), brand(&v))));
             }
         }
         map
     }))
+}
+
+/// The name upstream's copy gives the app, which the fork's copy replaces.
+const UPSTREAM_NAME: &str = "Heronite";
+
+/// `text` with the fork's name for the app (`fork_brand::NAME`) where upstream's
+/// copy says "Heronite" (docs/FORK.md F-005).
+///
+/// The fork's locale files stay upstream's own, so an upstream update merges
+/// without a rename to redo: the keys and the translations are branded as they
+/// load, and English as [`tr`] hands it out. The coverage test applies the same
+/// rule on both sides.
+pub fn brand(text: &str) -> String {
+    text.replace(UPSTREAM_NAME, fork_brand::NAME)
+}
+
+/// [`brand`] for text handed out by reference: `text` itself when it does not
+/// name the app, else its branded copy, made once and kept for the run (the
+/// copy's texts are a bounded set).
+fn branded(text: &str) -> &str {
+    if !text.contains(UPSTREAM_NAME) {
+        return text;
+    }
+    static BRANDED: OnceLock<std::sync::Mutex<HashMap<String, &'static str>>> = OnceLock::new();
+    let mut seen = BRANDED.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(done) = seen.get(text) {
+        return done;
+    }
+    let done: &'static str = Box::leak(brand(text).into_boxed_str());
+    seen.insert(text.to_owned(), done);
+    done
 }
 
 /// The files embedded for `lang` (name, JSON text), for the tests.
@@ -224,6 +257,7 @@ pub fn embedded_files(lang: Lang) -> &'static [(&'static str, &'static str)] {
 /// `english` in the current language. Prefer the `tr!` macro, which the
 /// coverage test can see; this is for text that went through `n_!`.
 pub fn tr(english: &str) -> &str {
+    let english = branded(english);
     match translations(current()) {
         None => english,
         Some(map) => map.get(english).map(String::as_str).unwrap_or(english),
@@ -232,6 +266,7 @@ pub fn tr(english: &str) -> &str {
 
 /// [`tr`] for a `context|text` key; English is `english`.
 pub fn tr_ctx<'a>(key: &str, english: &'a str) -> &'a str {
+    let (key, english) = (branded(key), branded(english));
     match translations(current()) {
         None => english,
         Some(map) => map.get(key).map(String::as_str).unwrap_or(english),

@@ -15,7 +15,6 @@
   "In the sandbox, Proton runs directly, without umu's Steam runtime container": "Dans le sandbox, Proton s’exécute directement, sans le conteneur d’environnement Steam d’umu",
   "In the sandbox, Winetricks can only install what it already downloaded: allow the Internet to get the rest": "Dans le sandbox, Winetricks ne peut installer que ce qu’il a déjà téléchargé : autorisez Internet pour obtenir le reste",
   "In the sandbox, the game runs without the Steam runtime": "Dans le sandbox, le jeu s’exécute sans l’environnement Steam",
-  "In the sandbox: what follows heronite-sandbox starts inside it. Programs alongside the game join it.": "Dans le sandbox : ce qui suit heronite-sandbox y démarre. Les programmes qui accompagnent le jeu le rejoignent.",
   "Install and play in a sandbox": "Installer et jouer dans un sandbox",
   "Install bubblewrap from your distribution: sudo pacman -S bubblewrap · sudo apt install bubblewrap · sudo dnf install bubblewrap": "Installez bubblewrap depuis votre distribution : sudo pacman -S bubblewrap · sudo apt install bubblewrap · sudo dnf install bubblewrap",
   "Internet and local network": "Internet et réseau local",
@@ -35,7 +34,7 @@
   "The prefix's system folders lead outside it, so nothing was copied into them": "Les dossiers système du préfixe pointent vers l’extérieur : rien n’y a donc été copié",
   "The sandbox cannot share {path}: it would show your whole home folder. Move the game or the prefix into a folder of its own.": "Le sandbox ne peut pas partager {path} : cela exposerait tout votre dossier personnel. Déplacez le jeu ou le préfixe dans un dossier dédié.",
   "The sandbox does not run emulators. Turn it off for this game.": "Le sandbox ne prend pas en charge les émulateurs. Désactivez-le pour ce jeu.",
-  "The sandbox does not run inside the Flatpak of Hearthdeck Hero, which keeps its games in its own sandbox. Turn it off for this game, or use the AppImage.": "Le sandbox ne fonctionne pas dans la version Flatpak de Hearthdeck Hero, qui garde ses jeux dans son propre sandbox. Désactivez-le pour ce jeu ou utilisez l’AppImage.",
+  "The sandbox does not run inside the Flatpak of Heronite, which keeps its games in its own sandbox. Turn it off for this game, or use the AppImage.": "Le sandbox ne fonctionne pas dans la version Flatpak de Heronite, qui garde ses jeux dans son propre sandbox. Désactivez-le pour ce jeu ou utilisez l’AppImage.",
   "The sandbox needs bubblewrap (bwrap), which is not installed. Install the bubblewrap package, or turn the sandbox off for this game.": "Le sandbox nécessite bubblewrap (bwrap), qui n’est pas installé. Installez le paquet bubblewrap ou désactivez le sandbox pour ce jeu.",
   "The script's programs, and later the game, run without network and without your home folder. The game's folder is writable while it installs.": "Les programmes du script, puis le jeu, s’exécutent sans réseau ni accès à votre dossier personnel. Le dossier du jeu est accessible en écriture pendant l’installation.",
   "This game cannot run in the sandbox. Turn it off for this game.": "Ce jeu ne peut pas s’exécuter dans le sandbox. Désactivez-le pour ce jeu.",
@@ -43,7 +42,8 @@
   "Write to the game's folder": "Écrire dans le dossier du jeu",
   "bubblewrap cannot create a sandbox on this system ({error}). Turn the sandbox off for this game, or allow unprivileged user namespaces.": "bubblewrap ne peut pas créer de sandbox sur ce système ({error}). Désactivez le sandbox pour ce jeu ou autorisez les espaces de noms utilisateur non privilégiés.",
   "bubblewrap {version} is too old for the sandbox (0.5 or newer is needed). Update it, or turn the sandbox off for this game.": "bubblewrap {version} est trop ancien pour le sandbox (version 0.5 ou ultérieure requise). Mettez-le à jour ou désactivez le sandbox pour ce jeu.",
-  "the sandbox's home folders": "les dossiers personnels du sandbox",
   "{n} other games use this prefix. What this game installs in it reaches them, and they run outside the sandbox unless it is on for them too. A prefix of its own keeps it apart.": "{n} autres jeux utilisent ce préfixe. Ce que ce jeu y installe les affecte aussi, et ils s’exécutent hors du sandbox sauf s’il est également activé pour eux. Un préfixe dédié les sépare.",
-  "{path} did not start: the game's sandbox was not found": "{path} n’a pas démarré : le sandbox du jeu est introuvable"
+  "{path} did not start: the game's sandbox was not found": "{path} n’a pas démarré : le sandbox du jeu est introuvable",
+  "the sandbox's home folders": "les dossiers personnels du sandbox",
+  "In the sandbox: what follows heronite-sandbox starts inside it. Programs alongside the game join it.": "Dans le sandbox : ce qui suit heronite-sandbox y démarre. Les programmes qui accompagnent le jeu le rejoignent."
 }

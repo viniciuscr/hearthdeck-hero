@@ -3837,6 +3837,7 @@ dependencies = [
 name = "heronite-i18n"
 version = "2.1.0"
 dependencies = [
+ "fork-brand",
  "serde_json",
 ]
 

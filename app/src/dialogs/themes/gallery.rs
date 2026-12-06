@@ -658,7 +658,7 @@ mod tests {
         let now = SystemTime::now();
         let index = Some(index::parse(br#"{"index": 1, "type": "themes", "themes": []}"#).unwrap());
         let own = ThemeListCopy { url: HERONITE_THEMES_LIST.into(), builtin: true, index: index.clone(), read_at: Some(now), error: None };
-        assert_eq!(source_line(std::slice::from_ref(&own), now, None).as_deref(), Some("From the Heronite list \u{b7} read today"));
+        assert_eq!(source_line(std::slice::from_ref(&own), now, None).as_deref(), Some("From the Hearthdeck Hero list \u{b7} read today"));
         let old = ThemeListCopy {
             read_at: Some(now - Duration::from_secs(3 * 86_400)),
             error: Some(ListError::Unreachable("x".into())),
@@ -666,7 +666,7 @@ mod tests {
         };
         assert_eq!(
             source_line(std::slice::from_ref(&old), now, None).as_deref(),
-            Some("From the Heronite list \u{b7} read 3 days ago \u{b7} could not be read now")
+            Some("From the Hearthdeck Hero list \u{b7} read 3 days ago \u{b7} could not be read now")
         );
         let path = "/src/heronite/extensions/themes/index.json";
         let checkout = ThemeListCopy { url: path.into(), ..own.clone() };

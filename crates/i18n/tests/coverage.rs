@@ -225,6 +225,11 @@ fn every_key_is_translated_and_every_translation_used() {
         scan(&f, &std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n"), &mut uses);
     }
     assert!(uses.len() > 10, "the scan found almost nothing ({} keys)", uses.len());
+    // The app's name goes in as the copy loads (`heronite_i18n::brand`, docs/FORK.md
+    // F-005), so a key matches whichever name the code or the file spells.
+    for u in &mut uses {
+        u.key = heronite_i18n::brand(&u.key);
+    }
     let mut problems = Vec::new();
     for lang in Lang::COMPLETE {
         check_language(lang, &uses, &mut problems);
@@ -244,6 +249,7 @@ fn check_language(lang: Lang, uses: &[Use], problems: &mut Vec<String>) {
             }
         };
         for (k, v) in map {
+            let k = heronite_i18n::brand(&k);
             let Some(v) = v.as_str() else {
                 problems.push(format!("locales/{code}/{file}: {k:?} is not a string"));
                 continue;

@@ -126,7 +126,7 @@ impl Link {
             Link::Problem => tr!("Report a problem"),
             Link::Idea => tr!("Suggest an idea"),
             Link::Question => tr!("Ask a question"),
-            Link::Star => tr!("Like Hearthdeck Hero?"),
+            Link::Star => tr!("Like Heronite?"),
         }
     }
 

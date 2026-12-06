@@ -58,7 +58,7 @@ impl<K: ClientKind> ClientPage<K> {
                     Row::action("folder", tr!("Open the Wine prefix folder")).desc(logic::tilde(prefix, &home())).icon(Icon::FolderOpen),
                 );
             }
-            rows.push(Row::action("forget", tr!("Remove from Hearthdeck Hero")).icon(Icon::Logout).danger().enabled(!ea_busy));
+            rows.push(Row::action("forget", tr!("Remove from Heronite")).icon(Icon::Logout).danger().enabled(!ea_busy));
         } else if !st.installed() && !st.busy() && st.status.is_some() {
             rows.push(Row::action("adopt", tr!("Use an existing install")).icon(Icon::FolderOpen));
         }
@@ -123,7 +123,7 @@ impl<K: ClientKind> ClientPage<K> {
         let rows = vec![Row::action("no", tr!("Cancel")), Row::action("yes", tr!("Remove")).danger()];
         open_sheet(
             &mut self.layer,
-            tr!("Remove {client} from Hearthdeck Hero?", client = client.name()),
+            tr!("Remove {client} from Heronite?", client = client.name()),
             Some(message),
             rows,
             window,

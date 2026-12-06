@@ -14,7 +14,6 @@
   "Change…": "Modifier…",
   "Choose at least one file to restore.": "Choisissez au moins un fichier à restaurer.",
   "Close the game before restoring a save.": "Fermez le jeu avant de restaurer une sauvegarde.",
-  "Copies from another prefix or Steam library; they restore to where they came from.": "Copies provenant d’un autre préfixe ou d’une autre bibliothèque Steam ; elles sont restaurées à leur emplacement d’origine.",
   "Delete": "Supprimer",
   "Delete “{name}”? This cannot be undone.": "Supprimer « {name} » ? Cette action est irréversible.",
   "Differential backups": "Copies de sauvegarde différentielles",
@@ -24,7 +23,7 @@
   "Full backups kept per game": "Copies de sauvegarde complètes conservées par jeu",
   "Game folder: {file}": "Dossier du jeu : {file}",
   "Game saves": "Sauvegardes de jeux",
-  "Hearthdeck Hero backs up and restores game saves with Ludusavi, a free program that knows where thousands of games keep their saves. Install it once and saves are backed up every time you close a game.": "Hearthdeck Hero sauvegarde et restaure les sauvegardes de jeux avec Ludusavi, un programme gratuit qui sait où des milliers de jeux conservent leurs sauvegardes. Installez-le une fois pour que vos sauvegardes soient copiées à chaque fermeture d’un jeu.",
+  "Heronite backs up and restores game saves with Ludusavi, a free program that knows where thousands of games keep their saves. Install it once and saves are backed up every time you close a game.": "Heronite sauvegarde et restaure les sauvegardes de jeux avec Ludusavi, un programme gratuit qui sait où des milliers de jeux conservent leurs sauvegardes. Installez-le une fois pour que vos sauvegardes soient copiées à chaque fermeture d’un jeu.",
   "Install Ludusavi first: see how below.": "Installez d’abord Ludusavi : voir ci-dessous.",
   "On, as in Settings → Saves.": "Activée, comme dans Paramètres → Sauvegardes.",
   "Off, as in Settings → Saves.": "Désactivée, comme dans Paramètres → Sauvegardes.",
@@ -78,7 +77,7 @@
   "Restoring the save…": "Restauration de la sauvegarde…",
   "Saves": "Sauvegardes",
   "Steam userdata: {file}": "Données utilisateur Steam : {file}",
-  "The Flatpak version is not found: Hearthdeck Hero runs the ludusavi program itself. Installed somewhere else? Set the program in Backup location & format.": "La version Flatpak n’est pas détectée : Hearthdeck Hero exécute directement le programme ludusavi. Installé ailleurs ? Définissez le programme dans Emplacement et format des copies de sauvegarde.",
+  "The Flatpak version is not found: Heronite runs the ludusavi program itself. Installed somewhere else? Set the program in Backup location & format.": "La version Flatpak n’est pas détectée : Heronite exécute directement le programme ludusavi. Installé ailleurs ? Définissez le programme dans Emplacement et format des copies de sauvegarde.",
   "The Saves tab of each game lists the backups in these folders: the one new backups go to, and only the folders you add. It puts a backup back into the game's prefix as it is now, even one made in another Steam library or on Windows.": "L’onglet Sauvegardes de chaque jeu répertorie les copies de sauvegarde de ces dossiers : celui des nouvelles copies et uniquement les dossiers que vous ajoutez. Il restaure une copie dans le préfixe actuel du jeu, même si elle a été créée dans une autre bibliothèque Steam ou sous Windows.",
   "The game is not installed. You can see, lock and take its backups here; to restore one, install the game and start it once.": "Le jeu n’est pas installé. Vous pouvez consulter, verrouiller et récupérer ses copies de sauvegarde ici ; pour en restaurer une, installez le jeu et lancez-le une fois.",
   "The game's prefix does not exist yet. Start the game once, then restore.": "Le préfixe du jeu n’existe pas encore. Lancez le jeu une fois, puis restaurez la sauvegarde.",
@@ -112,5 +111,6 @@
   "{n} replace files on this PC": "{n} remplacent des fichiers de ce PC",
   "{n} replaces a file on this PC": "{n} remplace un fichier de ce PC",
   "{n} was already the same.": "{n} était déjà identique.",
-  "{n} were already the same.": "{n} étaient déjà identiques."
+  "{n} were already the same.": "{n} étaient déjà identiques.",
+  "Copies from another prefix or Steam library; they restore to where they came from.": "Copies provenant d’un autre préfixe ou d’une autre bibliothèque Steam ; elles sont restaurées à leur emplacement d’origine."
 }

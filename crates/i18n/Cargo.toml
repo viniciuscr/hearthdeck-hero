@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 serde_json.workspace = true
+# The app's name in upstream's copy (`brand`, docs/FORK.md F-005).
+fork-brand = { path = "../fork-brand" }
 
 [lints]
 workspace = true
