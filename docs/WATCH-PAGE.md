@@ -1,6 +1,6 @@
 # The Watch page (console mode)
 
-Status: decided; Phase 0 landed, Phases 1–5 follow.
+Status: decided. Which phases have landed, and what is open: `docs/WATCH-PAGE-STATUS.md`.
 Owner: the fork. Register rows: `F-012`, `F-022`. Seam table:
 `app/src/fork/seams.rs` (machine-checked).
 

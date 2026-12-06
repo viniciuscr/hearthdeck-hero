@@ -4,8 +4,10 @@ Working record for the Watch page refactor. `docs/WATCH-PAGE.md` is the decision
 (why the shape is what it is); this file is **where the work stands and how to
 continue it**. Read both before touching code.
 
-Branch: `feat/watch-page-adr` (cut from `fork/main`). Latest commit at the time
-of writing: `97c93b76`. Working tree clean, gate green.
+`feat/watch-page-adr` has merged into `fork/main`. The sections down to
+*Recorded nits* are the handover as it stood at `97c93b76`; **the current state
+is the [2026-11-29 revision](#revision-2026-11-29--the-hold-is-over)** and its
+open list.
 
 ```bash
 cargo fmt --all -- --check

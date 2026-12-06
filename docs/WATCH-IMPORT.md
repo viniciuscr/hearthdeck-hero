@@ -1,6 +1,6 @@
 # Watch → import: pulling a provider's watch state into the local library
 
-Status: **draft for review** (2026-11-18). The rules are code now:
+Status: **implemented** (drafted 2026-11-18; `heronite_watch::import`). The rules are code:
 [`WATCH-SYNC-RULES.md`](WATCH-SYNC-RULES.md) is the pseudo-code spec, and
 `crates/watch-core/src/sync_rules.rs` implements its tables with the tests.
 This document is the reasoning behind them.

@@ -69,6 +69,21 @@ jobs:
   # on main, which the fork changes only when it reconciles upstream. These
   # two jobs warm the entries ci.yml's own windows-clippy and windows-tests
   # jobs read on a pull request.
+  # Every upstream file the fork edits has a row in docs/FORK.md or differs
+  # only by the F-005 rename (scripts/fork/check-register.py). It needs the
+  # history and upstream's main to find the merge base; no Rust.
+  register:
+    name: Deviation register
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Upstream's main
+        run: git fetch --no-tags https://github.com/RafaelGoulartB/Heronite.git main:refs/remotes/upstream/main
+      - name: Every upstream edit is registered
+        run: python3 scripts/fork/check-register.py upstream/main
+
   windows-clippy:
     name: Clippy (Windows)
     runs-on: windows-latest

@@ -28,6 +28,7 @@ die() {
 }
 
 run_gate() {
+  scripts/fork/check-register.py upstream/main
   cargo fmt --all -- --check
   cargo clippy --workspace --all-targets -- -D warnings
   cargo test --workspace

@@ -56,7 +56,7 @@ The page's own seams (`F-012`) are listed in that table and in
 |---|---|---|---|
 | the placeholder flag (`F-019`) | `app/src/collection/{vm,data,card,list_row}.rs`, `console/tile.rs`, `console/layouts/carousel.rs`, `console/layouts/spotlight/row.rs` | one `CardVm` field (+4 lines with its test fixture), one assignment, **five** one-line grey conditions — seven files | the card model and the grey rule are upstream's renderer; "a placeholder is always dimmed, whatever the theme says" has no other expression |
 | a provider's display name (`F-007`) | `crates/data/src/library.rs` (`source_label`) | **one line per stream provider** ("Stremio" is there) — an English literal the i18n coverage gate cannot see | `source_label` is upstream's table; an unknown source falls back to "Local" |
-| "Play with \<provider\>" (`F-020`) | `app/src/collection/copies.rs` → `GameAction::PlayCopy` | one branch, when a second provider ships | `PlayCopy` ends in the store client's launch (`app/src/collection/game_actions.rs:424`), which cannot start a Watch stream |
+| "Play with \<provider\>" (`F-026`) | `app/src/collection/copies.rs` → `GameAction::PlayCopy` | one branch, when a second provider ships | `PlayCopy` ends in the store client's launch (`app/src/collection/game_actions.rs:424`), which cannot start a Watch stream |
 | the module rename (`F-006`, `F-008`) | `app/src/collection/{load,mod}.rs`, `console/sources.rs` | one line each for the rename, plus two lines in the watchlist rail (`game.runner == item.provider` dropped, so a shelf entry matches its title on any card) | the app dispatches through that module, and the rail is upstream's; both files are already registered seams |
 
 P5 **reduced** the first seam: the duplicated helper is gone, and `data.rs` is
@@ -419,7 +419,7 @@ providers give two records, one link, one title back, one timestamp; an ungroupe
 pair is not relinked.
 
 **P6b — the player (gated on a real second provider).** The `copies_actions` →
-`PlayCopy` branch (`F-020`), so "Play with \<provider\>" opens that provider's
+`PlayCopy` branch (`F-026`), so "Play with \<provider\>" opens that provider's
 streams instead of the store client's launch. It is reserved, not built: with one
 provider there is no copy menu to exercise, and an untested upstream edit is a
 merge cost without a benefit. When a second provider ships, its acceptance is:
