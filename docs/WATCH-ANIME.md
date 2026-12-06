@@ -307,13 +307,11 @@ Built (fork/main, 2026-12-06/07):
 
 Left:
 
-- **One anime, two ids, from the two tabs.** The AniList tab keys a show
-  `anilist:21`, the Kitsu tab `kitsu:12`; playing it from both makes two local
-  records. Import already folds rows into whichever record shares an id (it
-  learns id pairs from the rows and asks ARM, cached in
-  `<cache>/watch-anime-ids.json`), but a played record knows only its own id.
-  Next step: key Kitsu catalogue items by their AniList id when that cache
-  knows it, or keep the other ids on the progress record.
+- **Records played before the Anime tab keyed by AniList.** Anime-tab pages
+  now key every title the anime list maps by its AniList id (Kitsu's
+  `kitsu:12` becomes `anilist:21`), and import folds rows into any record that
+  shares an id. A record already played as `kitsu:12` stays apart from the
+  same show's `anilist:21`; titles the list does not map keep their own id.
 - **AniList's sign-in has no `state`.** A token the listener catches is held
   until the person confirms the account it names; a page on the same machine
   can still offer one during the wait (it is then discarded by the person).
