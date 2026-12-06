@@ -22,6 +22,11 @@
 //! the airing page filters by: network, country, genres, premiere date and
 //! ratings. Those filters are applied here, locally, over one download.
 //!
+//! Simkl writes the same file for anime (`calendar/v2/anime.json`, ~280 KB), and
+//! the same machinery serves it as a second catalog on the Anime tab,
+//! `airing-anime`. Its shows carry AniList, Kitsu and MyAnimeList ids rather than
+//! an IMDb one, and those are what the Anime tab keys its titles by.
+//!
 //! Two things the file cannot do: it holds a ~month window, so this is "what is
 //! on now" rather than every show a network ever made; and a show with no IMDb id
 //! cannot be played here, so it is dropped.
@@ -70,6 +75,9 @@ const DESCRIPTOR: CatalogSourceDescriptor = CatalogSourceDescriptor { id: "simkl
 /// The one catalog this source declares. It is also the id the screens know the
 /// chip by.
 const AIRING: &str = "airing";
+/// The anime calendar's catalog, on the Anime tab. The screens label its chip by
+/// this id.
+pub const AIRING_ANIME: &str = "airing-anime";
 
 /// The genres a general-audience app leaves out: the adult ones, and recorded
 /// gameplay, which Simkl's own SDK hides by default. A record names them as words
@@ -81,12 +89,16 @@ const HIDDEN_GENRES: [&str; 3] = ["erotica", "hentai", "video game play"];
 /// Stateless but for the calendar, kept per run: every page of the catalog asks
 /// the same file, and this is what keeps that to one download (~2.5 MB).
 pub struct SimklCatalog {
-    airing: Mutex<Option<(String, Arc<Vec<AirShow>>)>>,
+    airing: Mutex<Cached>,
+    anime: Mutex<Cached>,
 }
+
+/// One calendar file's rows, with the URL they were read from.
+type Cached = Option<(String, Arc<Vec<AirShow>>)>;
 
 impl SimklCatalog {
     pub const fn new() -> Self {
-        Self { airing: Mutex::new(None) }
+        Self { airing: Mutex::new(None), anime: Mutex::new(None) }
     }
 }
 
@@ -101,18 +113,22 @@ impl WatchCatalogSource for SimklCatalog {
         &DESCRIPTOR
     }
 
-    /// One catalog, on the Series tab: what airs over the next month, filterable
-    /// by the choices the airing page offers. A calendar that cannot be read
-    /// costs its chip and nothing else.
+    /// What airs over the next month: one catalog on the Series tab, filterable
+    /// by the choices the airing page offers, and one on the Anime tab. A
+    /// calendar that cannot be read costs its own chip and nothing else.
     fn catalogs(&self, ctx: &CatalogCtx<'_>) -> Result<Vec<CatalogDescriptor>> {
+        let mut catalogs = Vec::new();
         match self.airing_shows(ctx) {
-            Ok(shows) if !shows.is_empty() => Ok(vec![airing(&shows)]),
-            Ok(_) => Ok(Vec::new()),
-            Err(error) => {
-                log::warn!("Simkl airing calendar: {error:#}");
-                Ok(Vec::new())
-            }
+            Ok(shows) if !shows.is_empty() => catalogs.push(airing(&shows)),
+            Ok(_) => {}
+            Err(error) => log::warn!("Simkl airing calendar: {error:#}"),
         }
+        match self.anime_shows(ctx) {
+            Ok(shows) if !shows.is_empty() => catalogs.push(anime_airing(&shows)),
+            Ok(_) => {}
+            Err(error) => log::warn!("Simkl anime calendar: {error:#}"),
+        }
+        Ok(catalogs)
     }
 
     /// One page of the schedule: narrowed by network, country, genre and premiere
@@ -120,24 +136,33 @@ impl WatchCatalogSource for SimklCatalog {
     /// next airs, by rating or by name, and searched by name, network, country or
     /// genre.
     fn catalog(&self, ctx: &CatalogCtx<'_>, request: &CatalogRequest) -> Result<CatalogPage> {
-        if request.catalog != AIRING || request.kind != "series" {
+        let anime = match (request.catalog.as_str(), request.kind.as_str()) {
+            (AIRING, "series") => false,
+            (AIRING_ANIME, "anime") => true,
             // A catalog id from another build's settings, or the wrong tab: no
             // titles rather than someone else's list.
-            return Ok(CatalogPage::default());
-        }
-        let shows = self.airing_shows(ctx)?;
+            _ => return Ok(CatalogPage::default()),
+        };
+        let shows = if anime { self.anime_shows(ctx)? } else { self.airing_shows(ctx)? };
         let query = request.search.as_deref().map(str::trim).filter(|query| !query.is_empty()).map(str::to_lowercase);
         let mut rows: Vec<&AirShow> = shows
             .iter()
             .filter(|show| airing_matches(show, &request.filters))
-            .filter(|show| query.as_deref().is_none_or(|query| airing_found(show, query)))
+            .filter(|show| query.as_deref().is_none_or(|query| airing_found(show, query) || (anime && anime_found(show, query))))
             .collect();
-        airing_order(&mut rows, request.sort);
+        if anime {
+            anime_order(&mut rows, request.sort);
+        } else {
+            airing_order(&mut rows, request.sort);
+        }
         let start = (request.skip as usize).min(rows.len());
         let end = (start + PAGE).min(rows.len());
         let page = &rows[start..end];
         Ok(CatalogPage {
-            items: page.iter().filter_map(|show| show.listed.as_title("series")).collect(),
+            items: page
+                .iter()
+                .filter_map(|show| if anime { show.listed.as_anime_title() } else { show.listed.as_title("series") })
+                .collect(),
             // A search is one page, like every other search here: the grid stops
             // at what it was given.
             more: query.is_none() && end < rows.len(),
@@ -153,20 +178,40 @@ impl SimklCatalog {
     /// across the request: two tabs asking at once fetch twice, which is fine,
     /// and neither waits on the other's download.
     fn airing_shows(&self, ctx: &CatalogCtx<'_>) -> Result<Arc<Vec<AirShow>>> {
-        let url = params(Url::parse(&format!("{CALENDAR}/tv.json"))?, ctx);
-        let key = url.as_str();
-        if let Some((cached, shows)) = lock(&self.airing).as_ref() {
-            if cached == key {
-                return Ok(Arc::clone(shows));
-            }
-        }
-        let body = ctx.http.get(&url).context("Simkl airing calendar")?;
-        // A calendar Simkl has nothing for answers `null`.
-        let calendar: Option<Calendar> = serde_json::from_slice(&body).context("Simkl airing calendar")?;
-        let shows = Arc::new(airing_rows(calendar.unwrap_or_default()));
-        *lock(&self.airing) = Some((key.to_owned(), Arc::clone(&shows)));
-        Ok(shows)
+        calendar_rows(&self.airing, ctx, "tv", |_| true)
     }
+
+    /// The rolling anime calendar, read at most once per run. Only the shows the
+    /// Anime tab can describe and play are kept: one with none of an AniList,
+    /// Kitsu or MyAnimeList id has no title key, and adult ones are left out as
+    /// they are everywhere else here. Filtering before paging keeps `consumed`
+    /// and the page offsets about what the person can see.
+    fn anime_shows(&self, ctx: &CatalogCtx<'_>) -> Result<Arc<Vec<AirShow>>> {
+        calendar_rows(&self.anime, ctx, "anime", |show| {
+            show.listed.anime_key().is_some()
+                && !show.listed.name().is_empty()
+                && !show.listed.genres().iter().any(|genre| hidden_genre(genre))
+        })
+    }
+}
+
+/// One calendar file as rows, downloaded once into `cache` and filtered by `keep`.
+fn calendar_rows(cache: &Mutex<Cached>, ctx: &CatalogCtx<'_>, file: &str, keep: fn(&AirShow) -> bool) -> Result<Arc<Vec<AirShow>>> {
+    let url = params(Url::parse(&format!("{CALENDAR}/{file}.json"))?, ctx);
+    let key = url.as_str();
+    if let Some((cached, shows)) = lock(cache).as_ref() {
+        if cached == key {
+            return Ok(Arc::clone(shows));
+        }
+    }
+    let body = ctx.http.get(&url).with_context(|| format!("Simkl {file} calendar"))?;
+    // A calendar Simkl has nothing for answers `null`.
+    let calendar: Option<Calendar> = serde_json::from_slice(&body).with_context(|| format!("Simkl {file} calendar"))?;
+    let mut rows = airing_rows(calendar.unwrap_or_default());
+    rows.retain(keep);
+    let shows = Arc::new(rows);
+    *lock(cache) = Some((key.to_owned(), Arc::clone(&shows)));
+    Ok(shows)
 }
 
 /// The shows of a calendar as an airing list: one row per show, in the order the
@@ -228,6 +273,51 @@ fn airing(shows: &[AirShow]) -> CatalogDescriptor {
         ],
         search: true,
         paging: true,
+    }
+}
+
+/// What the anime calendar offers: all four sorts, done here over the file, and
+/// the filters its records carry (a genre, the premiere year and the country).
+/// There is no network filter: anime records name none.
+fn anime_airing(shows: &[AirShow]) -> CatalogDescriptor {
+    CatalogDescriptor {
+        id: AIRING_ANIME.to_owned(),
+        name: "Airing on Simkl".to_owned(),
+        kind: "anime".to_owned(),
+        // Popular is how many are watching it now; Newest is the premiere day.
+        sorts: vec![CatalogSort::Popular, CatalogSort::Rating, CatalogSort::Newest, CatalogSort::Title],
+        filters: vec![
+            CatalogFilter { id: "genre".to_owned(), label: "genre".to_owned(), values: airing_genres(shows), required: false },
+            CatalogFilter { id: "year".to_owned(), label: "year".to_owned(), values: airing_years(shows), required: false },
+            CatalogFilter {
+                id: "country".to_owned(),
+                label: "country".to_owned(),
+                values: busiest(shows.iter().filter_map(|show| show.listed.country())),
+                required: false,
+            },
+        ],
+        search: true,
+        paging: true,
+    }
+}
+
+/// Whether an anime answers `query` by its romaji name, which the English title
+/// the list shows does not contain.
+fn anime_found(show: &AirShow, query: &str) -> bool {
+    show.listed.title_romaji.as_deref().is_some_and(|name| name.to_lowercase().contains(query))
+}
+
+/// The anime list in the order asked for. "Popular" is how many people are
+/// watching a show now (the airing page's own measure), then Simkl's rank; the
+/// schedule's order would say only what airs first, which is not popularity.
+fn anime_order(rows: &mut [&AirShow], sort: CatalogSort) {
+    let by_name = |a: &&AirShow, b: &&AirShow| a.listed.name().to_lowercase().cmp(&b.listed.name().to_lowercase());
+    match sort {
+        CatalogSort::Popular => rows.sort_by(|a, b| b.listed.watching.cmp(&a.listed.watching).then_with(|| by_name(a, b))),
+        CatalogSort::Rating => rows.sort_by(|a, b| b.listed.anime_rating().total_cmp(&a.listed.anime_rating()).then_with(|| by_name(a, b))),
+        // The day, not the year: a season's shows premiere within weeks of each other.
+        CatalogSort::Newest => rows.sort_by(|a, b| b.listed.release_date.cmp(&a.listed.release_date).then_with(|| by_name(a, b))),
+        CatalogSort::Title => rows.sort_by(by_name),
     }
 }
 
@@ -364,12 +454,45 @@ struct Listed {
     country: Option<String>,
     #[serde(default)]
     ratings: Option<Ratings>,
+    /// The anime file's romaji name; the TV one has none.
+    #[serde(default)]
+    title_romaji: Option<String>,
+    /// How many people are watching it now (anime file).
+    #[serde(default)]
+    watching: Option<u64>,
+    /// `tv`, `ona`, `movie`, `special`... (anime file).
+    #[serde(default)]
+    anime_type: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct Ids {
     #[serde(default)]
     imdb: Option<String>,
+    /// The anime file writes these as strings (`"185720"`); a number is read too.
+    #[serde(default)]
+    anilist: Option<Number>,
+    #[serde(default)]
+    kitsu: Option<Number>,
+    #[serde(default)]
+    mal: Option<Number>,
+}
+
+/// An id written as text or as a number.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Number {
+    Text(String),
+    Int(u64),
+}
+
+impl Number {
+    fn get(&self) -> Option<u64> {
+        match self {
+            Self::Text(text) => text.trim().parse().ok(),
+            Self::Int(number) => Some(*number),
+        }
+    }
 }
 
 /// The rating blocks a calendar record carries, one per catalogue.
@@ -379,6 +502,9 @@ struct Ratings {
     simkl: Option<Rating>,
     #[serde(default)]
     imdb: Option<Rating>,
+    /// MyAnimeList's, which the anime file carries instead of IMDb's.
+    #[serde(default)]
+    mal: Option<Rating>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -426,6 +552,54 @@ impl Listed {
         of(ratings.and_then(|ratings| ratings.imdb.as_ref()))
             .or_else(|| of(ratings.and_then(|ratings| ratings.simkl.as_ref())))
             .unwrap_or_default()
+    }
+
+    /// Its score for ordering an anime: MyAnimeList's, else Simkl's, with the
+    /// same vote floor as [`Self::rating`].
+    fn anime_rating(&self) -> f32 {
+        let of = |rating: Option<&Rating>| {
+            let rating = rating?;
+            (rating.votes.unwrap_or_default() >= RATING_VOTES).then_some(rating.rating).flatten()
+        };
+        let ratings = self.ratings.as_ref();
+        of(ratings.and_then(|ratings| ratings.mal.as_ref()))
+            .or_else(|| of(ratings.and_then(|ratings| ratings.simkl.as_ref())))
+            .unwrap_or_default()
+    }
+
+    /// The id the Anime tab keys it by: AniList's, else Kitsu's, else
+    /// MyAnimeList's; `None` for a show with none of them.
+    fn anime_key(&self) -> Option<String> {
+        let ids = self.ids.as_ref()?;
+        let known = |id: &Option<Number>| id.as_ref().and_then(Number::get).filter(|id| *id > 0);
+        known(&ids.anilist)
+            .map(|id| format!("anilist:{id}"))
+            .or_else(|| known(&ids.kitsu).map(|id| format!("kitsu:{id}")))
+            .or_else(|| known(&ids.mal).map(|id| format!("mal:{id}")))
+    }
+
+    /// The card an anime row is: a film when Simkl types it `movie`, a series
+    /// otherwise.
+    fn as_anime_title(&self) -> Option<Title> {
+        let name = self.name();
+        let key = self.anime_key()?;
+        if name.is_empty() {
+            return None;
+        }
+        let kind = if self.anime_type.as_deref().is_some_and(|kind| kind.eq_ignore_ascii_case("movie")) { "movie" } else { "series" };
+        let provider = ProviderId::declared(PLAYS_WITH);
+        let (released, year) = date_of(self.release_date.as_deref());
+        let mut title = Title::new(TitleKey::of_source(kind, &key, &provider), name).plays(provider);
+        title.release = year;
+        title.released = released;
+        title.runtime = text(self.runtime.as_deref());
+        title.art = Art {
+            poster: image(self.poster.as_deref(), "posters", POSTER),
+            background: image(self.fanart.as_deref(), "fanart", FANART),
+            logo: None,
+        };
+        title.genres = self.genres().iter().map(|genre| genre.trim().to_owned()).filter(|genre| !genre.is_empty()).collect();
+        Some(title)
     }
 
     /// The card this row is, keyed by the IMDb id Watch resolves everything by.
@@ -542,6 +716,7 @@ mod tests {
 
     use heronite_watch_core::http::Transport;
     use heronite_watch_core::provider::{Credentials, Secret};
+    use heronite_watch_core::title::TitleKind;
 
     /// The rolling calendar: four records, one without an IMDb id, one without a
     /// date, one airing twice, and one whose 9.9 rests on three votes.
@@ -634,7 +809,12 @@ mod tests {
             assert_eq!(airing.filters[1].values, ["us", "gb"]);
             assert_eq!(airing.filters[2].values, ["Comedy", "Drama"], "adult and gameplay genres left out");
             assert_eq!(airing.filters[3].values, ["2025", "2021", "2019"], "premiere years, newest first");
-            assert!(http.asked().iter().all(|url| url.starts_with("https://data.simkl.in/calendar/v2/tv.json?")), "{:?}", http.asked());
+            assert!(http.asked().iter().any(|url| url.starts_with("https://data.simkl.in/calendar/v2/tv.json?")), "{:?}", http.asked());
+            assert!(
+                http.asked().iter().all(|url| url.contains("/calendar/v2/tv.json?") || url.contains("/calendar/v2/anime.json?")),
+                "{:?}",
+                http.asked()
+            );
         });
     }
 
@@ -646,7 +826,8 @@ mod tests {
             source.catalogs(ctx).unwrap();
             source.catalog(ctx, &request(Vec::new())).unwrap();
             source.catalog(ctx, &CatalogRequest { skip: 100, ..request(Vec::new()) }).unwrap();
-            assert_eq!(http.asked().len(), 1, "declaring and paging are the same file");
+            let tv = http.asked().into_iter().filter(|url| url.contains("/tv.json?")).count();
+            assert_eq!(tv, 1, "declaring and paging are the same file");
         });
     }
 
@@ -757,5 +938,139 @@ mod tests {
         assert_eq!(date_of(None), (None, None));
         assert_eq!(date_of(Some("1999")), (None, Some("1999".into())), "a year alone is still the year");
         assert_eq!(date_of(Some("13/40/1999")), (None, Some("1999".into())), "a day or month out of range is no day");
+    }
+    /// The anime calendar: a film, a show with only a Kitsu id, one with only a
+    /// MAL id, one with no usable id, an adult one, and ids written both ways.
+    const ANIME: &str = r#"{
+        "calendar": [
+            {"simkl_id":1,"date":"2026-12-10T15:00:00Z"},
+            {"simkl_id":2,"date":"2026-12-08T15:00:00Z"}
+        ],
+        "metadata": {
+            "1": {"title":"Zeta Hero","title_romaji":"Zeta Hiro","poster":"16/abc","release_date":"2026-10-03T14:00:00Z","watching":500,
+                  "country":"jp","anime_type":"tv","genres":["Action","Fantasy"],"ratings":{"simkl":{"rating":8.8,"votes":224},"mal":{"rating":8.1,"votes":9000}},
+                  "ids":{"simkl_id":1,"mal":"60","anilist":"185720","kitsu":"49396"}},
+            "2": {"title":"Alpha Film","release_date":"1996-01-08T09:00:00Z","watching":90,"country":null,"anime_type":"movie","genres":["Drama"],
+                  "ratings":{"simkl":{"rating":9.9,"votes":3},"mal":{"rating":7.0,"votes":100}},"ids":{"kitsu":"77","mal":"5"}},
+            "3": {"title":"Mal Only","release_date":"2026-07-02T15:00:00Z","watching":900,"country":"jp","anime_type":"ona","genres":[],
+                  "ratings":{"simkl":{"rating":7.0,"votes":300}},"ids":{"mal":"42","anilist":null}},
+            "4": {"title":"Nowhere","watching":1,"ids":{"simkl_id":4,"mal":null,"anilist":null,"kitsu":null}},
+            "5": {"title":"Naughty","watching":9999,"genres":["Hentai"],"ids":{"anilist":"9"}}
+        }
+    }"#;
+
+    /// Routes by file: the TV one is the plain `CALENDAR`, the anime one `ANIME`.
+    struct TwoFiles(Mutex<Vec<String>>);
+
+    impl Transport for TwoFiles {
+        fn get(&self, url: &Url) -> Result<Vec<u8>> {
+            self.0.lock().unwrap().push(url.as_str().to_owned());
+            Ok(if url.path().ends_with("/anime.json") { ANIME } else { CALENDAR }.as_bytes().to_vec())
+        }
+        fn post_json(&self, _: &Url, _: &serde_json::Value) -> Result<Vec<u8>> {
+            Ok(b"{}".to_vec())
+        }
+    }
+
+    fn anime_page(
+        source: &SimklCatalog,
+        http: &TwoFiles,
+        sort: CatalogSort,
+        filters: &[(&str, &str)],
+        search: Option<&str>,
+    ) -> CatalogPage {
+        let credentials = NoCredentials;
+        let ctx = CatalogCtx { http, credentials: &credentials, cache: None };
+        let request = CatalogRequest {
+            kind: "anime".into(),
+            catalog: AIRING_ANIME.into(),
+            sort,
+            search: search.map(str::to_owned),
+            filters: filters.iter().map(|(id, value)| ((*id).to_owned(), (*value).to_owned())).collect(),
+            ..CatalogRequest::default()
+        };
+        source.catalog(&ctx, &request).unwrap()
+    }
+
+    fn names(page: &CatalogPage) -> Vec<&str> {
+        page.items.iter().map(|title| title.name.as_str()).collect()
+    }
+
+    #[test]
+    fn the_anime_calendar_is_a_second_catalog_with_all_four_sorts_and_its_own_filters() {
+        let http = TwoFiles(Mutex::new(Vec::new()));
+        let credentials = NoCredentials;
+        let ctx = CatalogCtx { http: &http, credentials: &credentials, cache: None };
+        let catalogs = SimklCatalog::new().catalogs(&ctx).unwrap();
+        let declared: Vec<(&str, &str)> = catalogs.iter().map(|catalog| (catalog.kind.as_str(), catalog.id.as_str())).collect();
+        assert_eq!(declared, [("series", "airing"), ("anime", "airing-anime")]);
+        let anime = &catalogs[1];
+        assert_eq!(anime.name, "Airing on Simkl");
+        assert_eq!(anime.sorts, [CatalogSort::Popular, CatalogSort::Rating, CatalogSort::Newest, CatalogSort::Title]);
+        assert!(anime.search && anime.paging);
+        let ids: Vec<&str> = anime.filters.iter().map(|filter| filter.id.as_str()).collect();
+        assert_eq!(ids, ["genre", "year", "country"]);
+        assert_eq!(anime.filters[0].values, ["Action", "Drama", "Fantasy"], "adult genres left out");
+        assert_eq!(anime.filters[1].values, ["2026", "1996"]);
+        assert_eq!(anime.filters[2].values, ["jp"], "a null country is no value");
+        assert!(http.0.lock().unwrap().iter().any(|url| url.contains("/calendar/v2/anime.json?")));
+    }
+
+    #[test]
+    fn anime_are_keyed_by_anilist_then_kitsu_then_mal_and_the_rest_is_skipped() {
+        let http = TwoFiles(Mutex::new(Vec::new()));
+        let page = anime_page(&SimklCatalog::new(), &http, CatalogSort::Title, &[], None);
+        assert_eq!(names(&page), ["Alpha Film", "Mal Only", "Zeta Hero"], "no id and adult entries are not listed");
+        assert_eq!(page.consumed, 3, "skipped rows never reach the page, so offsets stay honest");
+        let key = |name: &str| page.items.iter().find(|title| title.name == name).unwrap().key.clone();
+        assert_eq!(key("Zeta Hero").id.as_str(), "anilist:185720");
+        assert_eq!(key("Alpha Film").id.as_str(), "kitsu:77");
+        assert_eq!(key("Mal Only").id.as_str(), "mal:42");
+        assert_eq!(key("Alpha Film").kind, TitleKind::Movie);
+        assert_eq!(key("Mal Only").kind, TitleKind::Series, "an ONA is a series");
+        let zeta = &page.items[2];
+        assert!(zeta.played_by(&ProviderId::declared(PLAYS_WITH)));
+        assert_eq!(zeta.released.as_deref(), Some("2026-10-03"));
+        assert!(zeta.art.poster.as_deref().unwrap().contains("simkl.in%2Fposters%2F16%2Fabc_m.webp"));
+    }
+
+    #[test]
+    fn the_anime_sorts_are_local() {
+        let http = TwoFiles(Mutex::new(Vec::new()));
+        let source = SimklCatalog::new();
+        let sorted = |sort| names(&anime_page(&source, &http, sort, &[], None)).into_iter().map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(sorted(CatalogSort::Popular), ["Mal Only", "Zeta Hero", "Alpha Film"], "most watched first");
+        assert_eq!(
+            sorted(CatalogSort::Rating),
+            ["Zeta Hero", "Alpha Film", "Mal Only"],
+            "MAL's score, else Simkl's; a three-vote 9.9 does not count"
+        );
+        assert_eq!(sorted(CatalogSort::Newest), ["Zeta Hero", "Mal Only", "Alpha Film"], "by premiere day");
+        assert_eq!(sorted(CatalogSort::Title), ["Alpha Film", "Mal Only", "Zeta Hero"]);
+        assert_eq!(http.0.lock().unwrap().len(), 1, "one download for every page");
+    }
+
+    #[test]
+    fn the_anime_filters_and_search_are_local() {
+        let http = TwoFiles(Mutex::new(Vec::new()));
+        let source = SimklCatalog::new();
+        let page = |filters: &[(&str, &str)], search| anime_page(&source, &http, CatalogSort::Title, filters, search);
+        assert_eq!(names(&page(&[("genre", "fantasy")], None)), ["Zeta Hero"]);
+        assert_eq!(names(&page(&[("year", "1996")], None)), ["Alpha Film"]);
+        assert_eq!(names(&page(&[("country", "jp")], None)), ["Mal Only", "Zeta Hero"]);
+        assert_eq!(names(&page(&[], Some("hiro"))), ["Zeta Hero"], "the romaji name is searched too");
+    }
+
+    #[test]
+    fn the_anime_catalog_answers_only_the_anime_tab_and_the_tv_one_only_series() {
+        let http = TwoFiles(Mutex::new(Vec::new()));
+        let source = SimklCatalog::new();
+        let credentials = NoCredentials;
+        let ctx = CatalogCtx { http: &http, credentials: &credentials, cache: None };
+        let wrong = CatalogRequest { kind: "series".into(), catalog: AIRING_ANIME.into(), ..CatalogRequest::default() };
+        assert!(source.catalog(&ctx, &wrong).unwrap().items.is_empty());
+        let wrong = CatalogRequest { kind: "anime".into(), catalog: AIRING.into(), ..CatalogRequest::default() };
+        assert!(source.catalog(&ctx, &wrong).unwrap().items.is_empty());
+        assert!(http.0.lock().unwrap().is_empty(), "nothing was downloaded for them");
     }
 }

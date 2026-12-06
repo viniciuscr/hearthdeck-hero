@@ -6,7 +6,7 @@
 //! is why a source's id is all the settings file stores.
 //!
 //! Five live here: Cinemeta's manifest, TMDB's discover, Simkl's airing
-//! calendar — the last needs no key and no account, which is why only its CDN
+//! calendar (series, and anime too as `airing-anime`) — the last needs no key and no account, which is why only its CDN
 //! file is browsed (`heronite-watch-simkl`'s `catalog` module says what the
 //! counted endpoints would have cost) — and the Anime tab's two: the Anime Kitsu
 //! addon and AniList.

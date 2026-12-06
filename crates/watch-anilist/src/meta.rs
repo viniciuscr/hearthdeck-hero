@@ -1,6 +1,11 @@
-//! AniList as a **metadata** source: what an `anilist:N` title is.
+//! AniList as a **metadata** source: what an anime title is.
 //!
-//! It answers only for those ids (the Anime tab's own), and costs one request.
+//! It answers for the anime ids: `anilist:N` directly, `mal:N` through AniList's
+//! own `idMal` (one request), and `kitsu:N` or `anidb:N` through the ARM mapping
+//! API, which names the AniList id (two requests). That way a title found on the
+//! Kitsu tab gets AniList's fields too, merged with Kitsu's; the facade caches the
+//! merged details for days, so the ARM lookup is rare. Any other id (an IMDb one)
+//! is no answer and costs nothing.
 //! It lists no episodes: the Kitsu source provides them, with the ids the stream
 //! addons are asked for. What this adds is what AniList knows best: the synopsis,
 //! the score, the studio and when the next episode airs.
@@ -9,7 +14,9 @@ use anyhow::Result;
 use chrono::DateTime;
 use serde_json::json;
 
+use heronite_watch_animeids::arm;
 use heronite_watch_core::metadata::{Fact, MetaCtx, MetaDescriptor, TitleDetails, TitleRef, WatchMetadataSource};
+use heronite_watch_core::tracker::AnimeIds;
 
 use crate::client::{graphql, refused, Refused};
 use crate::media::{Media, FIELDS};
@@ -26,9 +33,17 @@ impl WatchMetadataSource for AnilistMeta {
     }
 
     fn details(&self, ctx: &MetaCtx<'_>, title: &TitleRef) -> Result<Option<TitleDetails>> {
-        let Some(id) = anilist_id(&title.id) else { return Ok(None) };
-        let query = format!("query($id:Int){{Media(id:$id,type:ANIME){{{FIELDS}}}}}");
-        let data = match graphql(ctx.http, None, &query, &json!({ "id": id })) {
+        let Some(wanted) = wanted(&title.id) else { return Ok(None) };
+        let (query, variables) = match wanted {
+            Wanted::AnilistId(id) => (by("id:$id"), json!({ "id": id })),
+            Wanted::MalId(id) => (by("idMal:$id"), json!({ "id": id })),
+            Wanted::Other(known) => {
+                // ARM knows the AniList id of an anime another database numbers.
+                let Some(id) = arm::resolve(ctx.http, &known)?.and_then(|mapping| mapping.anime.anilist) else { return Ok(None) };
+                (by("id:$id"), json!({ "id": id }))
+            }
+        };
+        let data = match graphql(ctx.http, None, &query, &variables) {
             Ok(data) => data,
             // No such media is "no answer": another source fills the card.
             Err(error) if matches!(refused(&error), Some(Refused::Query { status: 404, .. })) => return Ok(None),
@@ -40,14 +55,31 @@ impl WatchMetadataSource for AnilistMeta {
     }
 }
 
-/// The id of an `anilist:N` title id, and nothing else (not `anilist:N:5`, not a
-/// `kitsu:` or IMDb id).
-fn anilist_id(id: &str) -> Option<u64> {
+/// How an anime id is looked up.
+enum Wanted {
+    AnilistId(u64),
+    MalId(u64),
+    /// An id of a database AniList does not search by: ARM translates it.
+    Other(AnimeIds),
+}
+
+/// The `Media` query looking one anime up by `argument` (`id:$id` or `idMal:$id`).
+fn by(argument: &str) -> String {
+    format!("query($id:Int){{Media({argument},type:ANIME){{{FIELDS}}}}}")
+}
+
+/// What an `anilist:N`, `mal:N`, `kitsu:N` or `anidb:N` title id asks for, and
+/// nothing else (not `anilist:N:5`, an episode id, nor an IMDb id).
+fn wanted(id: &str) -> Option<Wanted> {
     let (space, number) = id.trim().split_once(':')?;
-    if space != "anilist" {
-        return None;
+    let number: u64 = number.parse().ok().filter(|id| *id > 0)?;
+    match space {
+        "anilist" => Some(Wanted::AnilistId(number)),
+        "mal" => Some(Wanted::MalId(number)),
+        "kitsu" => Some(Wanted::Other(AnimeIds { kitsu: Some(number), ..AnimeIds::default() })),
+        "anidb" => Some(Wanted::Other(AnimeIds { anidb: Some(number), ..AnimeIds::default() })),
+        _ => None,
     }
-    number.parse().ok().filter(|id| *id > 0)
 }
 
 fn details_of(media: &Media, title: &TitleRef) -> Option<TitleDetails> {
@@ -117,10 +149,47 @@ mod tests {
     #[test]
     fn only_anilist_ids_are_answered_and_without_a_request() {
         let fake = Fake::new(vec![]);
-        for id in ["tt0388629", "kitsu:12", "anilist:21:5", "anilist:abc", "anilist:0", "mal:21", ""] {
+        for id in ["tt0388629", "kitsu:12:3", "anilist:21:5", "anilist:abc", "anilist:0", "mal:0", "tmdb:21", "mal:x", ""] {
             assert!(ask(&fake, id).is_none(), "{id}");
         }
         assert_eq!(fake.requests(), 0);
+    }
+
+    #[test]
+    fn a_kitsu_id_goes_through_arm_to_one_media_request() {
+        let arm = r#"{"anidb":69,"anilist":21,"imdb":"tt0388629","kitsu":12,"myanimelist":21,"themoviedb":37854}"#;
+        let fake = Fake::new(vec![Reply::ok(MEDIA)]).arm(arm);
+        let details = ask(&fake, "kitsu:12").expect("an answer");
+        let gets = fake.gets.lock().unwrap().clone();
+        assert_eq!(gets.len(), 1);
+        assert!(gets[0].contains("source=kitsu") && gets[0].contains("id=12"), "{gets:?}");
+        assert_eq!(fake.requests(), 1);
+        assert_eq!(fake.variables(0), json!({"id": 21}));
+        assert!(fake.query(0).contains("Media(id:$id"));
+        assert_eq!(details.id, "kitsu:12", "the card keeps the id it was asked by");
+        assert_eq!(details.name, "ONE PIECE");
+    }
+
+    #[test]
+    fn an_anidb_id_is_asked_of_arm_by_anidb_and_an_unknown_one_is_no_answer() {
+        let fake = Fake::new(vec![]).arm("null");
+        assert!(ask(&fake, "anidb:69").is_none());
+        assert!(fake.gets.lock().unwrap()[0].contains("source=anidb"));
+        assert_eq!(fake.requests(), 0, "no AniList id, no media request");
+        let fake = Fake::new(vec![]).arm(r#"{"anidb":70,"anilist":null,"kitsu":3}"#);
+        assert!(ask(&fake, "kitsu:3").is_none());
+        assert_eq!(fake.requests(), 0);
+    }
+
+    #[test]
+    fn a_mal_id_is_one_id_mal_query_and_no_arm_call() {
+        let fake = Fake::new(vec![Reply::ok(MEDIA)]);
+        let details = ask(&fake, "mal:21").expect("an answer");
+        assert_eq!(fake.requests(), 1);
+        assert!(fake.gets.lock().unwrap().is_empty(), "AniList searches by idMal itself");
+        assert_eq!(fake.variables(0), json!({"id": 21}));
+        assert!(fake.query(0).contains("Media(idMal:$id,type:ANIME)"), "{}", fake.query(0));
+        assert_eq!(details.id, "mal:21");
     }
 
     #[test]
