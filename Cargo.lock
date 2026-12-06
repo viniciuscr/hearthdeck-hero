@@ -4243,6 +4243,7 @@ dependencies = [
  "heronite-watch-stremio",
  "heronite-watch-tmdb",
  "log",
+ "serde",
  "serde_json",
  "tempfile",
  "url",

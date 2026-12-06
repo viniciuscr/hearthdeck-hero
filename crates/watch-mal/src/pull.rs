@@ -38,8 +38,10 @@ const MAX_PAGES: usize = 20;
 /// flood of records.
 const MAX_EPISODES: u32 = 3000;
 
-/// The list's first page.
-const FIRST: &str = "/users/@me/animelist?fields=list_status,num_episodes,media_type,start_season&limit=1000&nsfw=false";
+/// The list's first page. `nsfw=true` because without it MAL leaves adult
+/// titles out of the answer, and this pull claims to be the **whole** list: a
+/// title missing from it would read as removed (and filter nothing locally).
+const FIRST: &str = "/users/@me/animelist?fields=list_status,num_episodes,media_type,start_season&limit=1000&nsfw=true";
 
 /// The pull side of one signed-in MyAnimeList account.
 pub struct MalPull;
@@ -295,7 +297,7 @@ mod tests {
         let urls = fake.urls();
         assert_eq!(urls.len(), 1);
         assert!(urls[0].starts_with("https://api.myanimelist.net/v2/users/@me/animelist?"), "{}", urls[0]);
-        for field in ["fields=list_status%2Cnum_episodes%2Cmedia_type%2Cstart_season", "limit=1000", "nsfw=false"] {
+        for field in ["fields=list_status%2Cnum_episodes%2Cmedia_type%2Cstart_season", "limit=1000", "nsfw=true"] {
             assert!(urls[0].contains(field) || urls[0].contains(&field.replace("%2C", ",")), "{field} in {}", urls[0]);
         }
         assert_eq!(fake.seen.lock().unwrap()[0].1, "mal-secret");

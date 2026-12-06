@@ -116,10 +116,7 @@ impl<'a> MalTracker<'a> {
                 self.write(anime, &[("status", "completed"), ("num_watched_episodes", "1")])?;
                 Ok(Delivery::Delivered)
             }
-            (TrackedWatch::Unwatched, TrackedView::Movie) => {
-                self.remove(anime)?;
-                Ok(Delivery::Delivered)
-            }
+            (TrackedWatch::Unwatched, TrackedView::Movie) => self.unwatched_movie(anime),
             (TrackedWatch::Watched, TrackedView::Episode { number, .. }) => self.watched_episode(anime, *number),
             (TrackedWatch::Unwatched, TrackedView::Episode { number, .. }) => self.unwatched_episode(anime, *number),
         }
@@ -138,16 +135,40 @@ impl<'a> MalTracker<'a> {
         Ok(Delivery::Delivered)
     }
 
-    /// Episode `number` was un-marked: the count drops to the one before it, but
-    /// only when it had reached it. A count of zero is a planned entry again.
+    /// Episode `number` was un-marked. The count is a number, not a set: only
+    /// the **latest** counted episode can be taken back (the count drops to the
+    /// one before it, and a count of zero is a planned entry again). An earlier
+    /// one would have to lower the count past episodes still watched, so it is
+    /// said and left alone; asking again could not change that.
     fn unwatched_episode(&self, anime: u64, number: u32) -> std::result::Result<Delivery, Delivery> {
         let found = self.read(anime)?;
-        if found.my_list_status.is_none() || found.watched() < number {
+        let watched = found.watched();
+        if found.my_list_status.is_none() || watched < number {
             return Ok(Delivery::Delivered);
         }
-        let count = number.saturating_sub(1);
-        let status = if count == 0 { "plan_to_watch" } else { "watching" };
+        if watched > number {
+            return Ok(Delivery::Unmatched(format!(
+                "MyAnimeList counts progress, not episodes: episode {number} stays counted while you have watched up to {watched}"
+            )));
+        }
+        let count = number - 1;
+        let status = match found.my_list_status.as_ref().map(|entry| entry.status.as_str()) {
+            _ if count == 0 => "plan_to_watch",
+            Some(kept @ ("on_hold" | "dropped")) => kept,
+            _ => "watching",
+        };
         self.write(anime, &[("status", status), ("num_watched_episodes", &count.to_string())])?;
+        Ok(Delivery::Delivered)
+    }
+
+    /// A film was un-marked: a completed entry goes back to plan-to-watch rather
+    /// than being deleted (the entry is also the person's score and dates). Any
+    /// other status was not set by watching it, so it stays.
+    fn unwatched_movie(&self, anime: u64) -> std::result::Result<Delivery, Delivery> {
+        let found = self.read(anime)?;
+        if found.my_list_status.as_ref().is_some_and(|entry| entry.status == "completed") {
+            self.write(anime, &[("status", "plan_to_watch"), ("num_watched_episodes", "0")])?;
+        }
         Ok(Delivery::Delivered)
     }
 
@@ -345,20 +366,21 @@ mod tests {
     }
 
     #[test]
-    fn a_movie_is_completed_with_one_episode_and_removed_when_unwatched() {
+    fn a_movie_is_completed_with_one_episode_and_goes_back_to_planned_when_unwatched() {
         let fake = Fake::with(NO_ENTRY);
         tracker(&fake).deliver(&event(TrackedView::Movie, TrackedWatch::Watched)).unwrap();
         assert_eq!(fake.seen(), vec!["PUT /v2/anime/52991/my_list_status status=completed&num_watched_episodes=1"]);
-        let fake = Fake::with(NO_ENTRY);
+        let fake = Fake::with(r#"{"id":1,"num_episodes":1,"my_list_status":{"status":"completed","num_episodes_watched":1}}"#);
         tracker(&fake).deliver(&event(TrackedView::Movie, TrackedWatch::Unwatched)).unwrap();
-        assert_eq!(fake.seen(), vec!["DELETE /v2/anime/52991/my_list_status"]);
-    }
-
-    #[test]
-    fn deleting_an_entry_that_is_absent_is_fine() {
-        let fake = Fake { write_status: 404, ..Fake::with(NO_ENTRY) };
-        let delivery = tracker(&fake).deliver(&event(TrackedView::Movie, TrackedWatch::Unwatched)).unwrap();
-        assert_eq!(delivery, Delivery::Delivered);
+        assert_eq!(fake.seen()[1], "PUT /v2/anime/52991/my_list_status status=plan_to_watch&num_watched_episodes=0", "not deleted");
+        assert_eq!(fake.seen().len(), 2);
+        // Nothing listed, or a status watching did not set: nothing to take back.
+        for entry in [NO_ENTRY, WATCHING_3_OF_12] {
+            let fake = Fake::with(entry);
+            let delivery = tracker(&fake).deliver(&event(TrackedView::Movie, TrackedWatch::Unwatched)).unwrap();
+            assert_eq!(delivery, Delivery::Delivered);
+            assert_eq!(fake.seen().len(), 1, "only the read: {:?}", fake.seen());
+        }
     }
 
     #[test]
@@ -377,9 +399,20 @@ mod tests {
         let fake = Fake::with(WATCHING_3_OF_12);
         tracker(&fake).deliver(&event(episode(5), TrackedWatch::Unwatched)).unwrap();
         assert_eq!(fake.seen().len(), 1, "a later episode's un-mark changes nothing");
-        let fake = Fake::with(WATCHING_3_OF_12);
+        let fake = Fake::with(r#"{"id":1,"num_episodes":1,"my_list_status":{"status":"plan_to_watch","num_episodes_watched":1}}"#);
         tracker(&fake).deliver(&event(episode(1), TrackedWatch::Unwatched)).unwrap();
         assert_eq!(fake.seen()[1], "PUT /v2/anime/52991/my_list_status status=plan_to_watch&num_watched_episodes=0");
+    }
+
+    #[test]
+    fn unmarking_an_early_episode_leaves_the_count_and_says_so() {
+        let fake = Fake::with(WATCHING_3_OF_12);
+        let delivery = tracker(&fake).deliver(&event(episode(1), TrackedWatch::Unwatched)).unwrap();
+        assert!(matches!(&delivery, Delivery::Unmatched(text) if text.contains("up to 3")), "{delivery:?}");
+        assert_eq!(fake.seen().len(), 1, "no write: the count is not reset to 0");
+        let fake = Fake::with(r#"{"id":1,"num_episodes":12,"my_list_status":{"status":"completed","num_episodes_watched":12}}"#);
+        tracker(&fake).deliver(&event(episode(12), TrackedWatch::Unwatched)).unwrap();
+        assert_eq!(fake.seen()[1], "PUT /v2/anime/52991/my_list_status status=watching&num_watched_episodes=11");
     }
 
     #[test]

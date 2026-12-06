@@ -79,8 +79,8 @@ struct Entry {
 }
 
 /// What a write does to the list.
-enum Write {
-    Save { status: &'static str, progress: u32 },
+enum Write<'a> {
+    Save { status: &'a str, progress: u32 },
     Nothing,
 }
 
@@ -101,10 +101,9 @@ impl AnilistTracker<'_> {
             (TrackedWatch::Watched, TrackedView::Movie) => Write::Save { status: "COMPLETED", progress: 1 },
             (TrackedWatch::Watched, TrackedView::Episode { .. }) => {
                 // A watch never moves progress backwards: replaying episode 3
-                // of a show at episode 10 leaves the list alone.
-                let ahead = entry.is_some_and(|entry| {
-                    entry.progress >= number && matches!(entry.status.as_str(), "CURRENT" | "COMPLETED" | "REPEATING")
-                });
+                // of a show at episode 10 leaves the list alone — whatever the
+                // status, so a paused or dropped entry keeps the count it has.
+                let ahead = entry.is_some_and(|entry| entry.progress >= number);
                 if ahead {
                     Write::Nothing
                 } else {
@@ -112,15 +111,29 @@ impl AnilistTracker<'_> {
                     Write::Save { status: if done { "COMPLETED" } else { "CURRENT" }, progress: number }
                 }
             }
-            (TrackedWatch::Unwatched, TrackedView::Movie) => {
-                return match entry {
-                    Some(entry) => self.delete(entry.id),
-                    None => Ok(Delivery::Delivered),
-                };
-            }
-            // Only an entry that counted this episode has anything to take back.
+            // Un-watching a film puts a completed entry back to planning rather
+            // than deleting it: the entry is also the person's score, notes and
+            // dates, none of which an un-mark is about. Any other status was not
+            // set by watching it, so it stays.
+            (TrackedWatch::Unwatched, TrackedView::Movie) => match entry {
+                Some(entry) if entry.status == "COMPLETED" => Write::Save { status: "PLANNING", progress: 0 },
+                _ => Write::Nothing,
+            },
+            // Progress is a count, not a set: only the **latest** counted episode
+            // can be taken back (to the one before it). Un-marking an earlier one
+            // would have to lower the count past episodes still watched, so it is
+            // said and left; asking again could not change that.
             (TrackedWatch::Unwatched, TrackedView::Episode { .. }) => match entry {
-                Some(entry) if entry.progress >= number => Write::Save { status: "CURRENT", progress: number.saturating_sub(1) },
+                Some(entry) if entry.progress == number => {
+                    let status = if entry.status == "COMPLETED" { "CURRENT" } else { entry.status.as_str() };
+                    Write::Save { status: if status.is_empty() { "CURRENT" } else { status }, progress: number - 1 }
+                }
+                Some(entry) if entry.progress > number => {
+                    return Ok(Delivery::Unmatched(format!(
+                        "AniList counts progress, not episodes: episode {number} stays counted while you have watched up to {}",
+                        entry.progress
+                    )));
+                }
                 _ => Write::Nothing,
             },
             (TrackedWatch::InProgress { .. }, _) => unreachable!("answered above"),
@@ -144,7 +157,7 @@ impl AnilistTracker<'_> {
         }
     }
 
-    fn apply(&self, media: u64, write: Write) -> Result<Delivery> {
+    fn apply(&self, media: u64, write: Write<'_>) -> Result<Delivery> {
         let Write::Save { status, progress } = write else { return Ok(Delivery::Delivered) };
         graphql(self.http, Some(&self.token), SAVE, &json!({ "id": media, "status": status, "progress": progress }))?;
         Ok(Delivery::Delivered)
@@ -286,6 +299,32 @@ mod tests {
     }
 
     #[test]
+    fn a_watch_never_lowers_a_paused_or_dropped_entry() {
+        for status in ["PAUSED", "DROPPED", "PLANNING"] {
+            let fake = Fake::new(vec![found(Some(24), Some((status, 10)))]);
+            assert_eq!(deliver(&fake, &event(anilist(21), episode(3), TrackedWatch::Watched)), Delivery::Delivered);
+            assert_eq!(fake.requests(), 1, "{status}: only the lookup");
+        }
+    }
+
+    #[test]
+    fn unmarking_an_early_episode_leaves_the_count_and_says_so() {
+        let fake = Fake::new(vec![found(Some(24), Some(("COMPLETED", 24)))]);
+        let delivered = deliver(&fake, &event(anilist(21), episode(1), TrackedWatch::Unwatched));
+        assert!(matches!(&delivered, Delivery::Unmatched(text) if text.contains("up to 24")), "{delivered:?}");
+        assert_eq!(fake.requests(), 1, "no write: the count is not reset to 0");
+
+        // The latest episode of a finished entry steps back, and a paused
+        // entry stays paused.
+        let fake = Fake::new(vec![found(Some(24), Some(("COMPLETED", 24))), Reply::ok(SAVED)]);
+        deliver(&fake, &event(anilist(21), episode(24), TrackedWatch::Unwatched));
+        assert_eq!(fake.variables(1), json!({"id": 21, "status": "CURRENT", "progress": 23}));
+        let fake = Fake::new(vec![found(Some(24), Some(("PAUSED", 5))), Reply::ok(SAVED)]);
+        deliver(&fake, &event(anilist(21), episode(5), TrackedWatch::Unwatched));
+        assert_eq!(fake.variables(1), json!({"id": 21, "status": "PAUSED", "progress": 4}));
+    }
+
+    #[test]
     fn a_watched_film_is_completed_with_progress_one() {
         let fake = Fake::new(vec![found(Some(1), None), Reply::ok(SAVED)]);
         deliver(&fake, &event(anilist(21), TrackedView::Movie, TrackedWatch::Watched));
@@ -293,16 +332,19 @@ mod tests {
     }
 
     #[test]
-    fn an_unwatched_episode_steps_progress_back_and_a_film_leaves_the_list() {
+    fn an_unwatched_episode_steps_progress_back_and_a_film_goes_back_to_planning() {
         let fake = Fake::new(vec![found(Some(24), Some(("CURRENT", 5))), Reply::ok(SAVED)]);
         deliver(&fake, &event(anilist(21), episode(5), TrackedWatch::Unwatched));
         assert_eq!(fake.variables(1), json!({"id": 21, "status": "CURRENT", "progress": 4}));
 
-        let fake =
-            Fake::new(vec![found(Some(1), Some(("COMPLETED", 1))), Reply::ok(r#"{"data":{"DeleteMediaListEntry":{"deleted":true}}}"#)]);
+        let fake = Fake::new(vec![found(Some(1), Some(("COMPLETED", 1))), Reply::ok(SAVED)]);
         deliver(&fake, &event(anilist(21), TrackedView::Movie, TrackedWatch::Unwatched));
-        assert!(fake.query(1).contains("DeleteMediaListEntry"));
-        assert_eq!(fake.variables(1), json!({"id": 99}), "the entry's id, not the media's");
+        assert!(fake.query(1).contains("SaveMediaListEntry"), "the entry (score, notes) is not deleted");
+        assert_eq!(fake.variables(1), json!({"id": 21, "status": "PLANNING", "progress": 0}));
+
+        let fake = Fake::new(vec![found(Some(1), Some(("DROPPED", 0)))]);
+        assert_eq!(deliver(&fake, &event(anilist(21), TrackedView::Movie, TrackedWatch::Unwatched)), Delivery::Delivered);
+        assert_eq!(fake.requests(), 1, "a status watching did not set is left alone");
 
         let fake = Fake::new(vec![found(Some(24), None)]);
         assert_eq!(deliver(&fake, &event(anilist(21), episode(5), TrackedWatch::Unwatched)), Delivery::Delivered);
