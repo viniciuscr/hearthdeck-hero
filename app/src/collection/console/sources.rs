@@ -207,7 +207,7 @@ impl CollectionView {
             "emulated" => self.game_extras.systems.contains_key(&g.key),
             "status" => status_is(lib, g, value),
             "category" => self.categories.contains(value, &g.runner, &g.app_name),
-            // Fork-Seam: F-025 — the Anime feed holds series and films alike:
+            // The Anime feed holds series and films alike (Fork-Seam: F-025):
             // its titles keep their own kind, so only the feed decides.
             "type" => {
                 (value == "anime" || crate::fork::watch::sources::kind(g) == value)
