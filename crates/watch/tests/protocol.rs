@@ -114,21 +114,21 @@ fn the_library_keeps_unknown_fields_and_continue_watching_works() {
 #[test]
 fn an_addon_keeps_its_configured_path_and_parses_streams() {
     let fake = Fake::new();
-    let mut client = AddonClient::new(&fake, "https://torrentio.strem.fun/providers=yts/manifest.json").unwrap();
+    let mut client = AddonClient::new(&fake, "https://streams.example.invalid/options=quality/manifest.json").unwrap();
     let manifest = client.manifest().unwrap();
-    assert_eq!(manifest.id, "community.torrentio");
+    assert_eq!(manifest.id, "org.example.streams");
     assert!(manifest.has_resource("stream"));
 
     let StreamAnswer::Streams(streams) = client.stream("movie", "tt26657236").unwrap() else {
         panic!("the fixture serves streams");
     };
     assert_eq!(streams.len(), 1);
-    assert_eq!(streams[0].addon, "community.torrentio");
+    assert_eq!(streams[0].addon, "org.example.streams");
     assert_eq!(streams[0].info_hash.as_deref(), Some(HASH));
     assert_eq!(streams[0].file_idx, Some(0));
     assert_eq!(streams[0].seeders, Some(123));
     assert_eq!(streams[0].size_bytes, Some(1_500_000_000));
-    assert!(fake.calls.lock().unwrap().iter().any(|(path, _)| path.starts_with("/providers=yts/stream/")));
+    assert!(fake.calls.lock().unwrap().iter().any(|(path, _)| path.starts_with("/options=quality/stream/")));
 }
 
 #[test]
@@ -149,7 +149,7 @@ fn the_account_addon_collection_keeps_stream_addons() {
     let addons = addon_collection(&fake, &endpoints.api, &AuthKey::new("test-session-key")).unwrap();
     assert_eq!(addons.len(), 2);
     assert!(addons.iter().all(|addon| addon.serves("stream")));
-    assert_eq!(addons[0].transport_url, "https://torrentio.strem.fun/manifest.json");
+    assert_eq!(addons[0].transport_url, "https://streams.example.invalid/manifest.json");
     assert_eq!(addons[1].transport_url, "https://gone.example/manifest.json");
 }
 
@@ -162,7 +162,7 @@ fn streams_come_from_the_accounts_installed_addons() {
     let streams = playback::streams_with(&fake, &app, "stremio", "movie", "tt26657236").unwrap();
     assert_eq!(streams.len(), 1);
     assert_eq!(streams[0].info_hash.as_deref(), Some(HASH));
-    assert_eq!(streams[0].addon, "Torrentio");
+    assert_eq!(streams[0].addon, "Example Streams");
     assert!(fake.calls.lock().unwrap().iter().any(|(path, _)| path.contains("/stream/movie/")));
 }
 
@@ -173,13 +173,13 @@ fn an_addon_that_404s_has_no_streams_and_is_not_a_fault() {
     let app = heronite_data::paths::AppPaths { config: dir.path().join("config"), cache: dir.path().join("cache") };
     store::write_auth(&app, &AuthKey::new("test-session-key")).unwrap();
 
-    // The collection holds Torrentio and an addon whose deployment is gone:
-    // the gone addon's 404 must not cost the person Torrentio's stream.
+    // The collection holds Example Streams and an addon whose deployment is gone:
+    // the gone addon's 404 must not cost the person Example Streams's stream.
     let streams = playback::streams_with(&fake, &app, "stremio", "movie", "tt26657236").unwrap();
     assert_eq!(fake.gone_streams.load(Ordering::Relaxed), 1, "the gone addon was asked");
     assert_eq!(streams.len(), 1);
     assert_eq!(streams[0].info_hash.as_deref(), Some(HASH));
-    assert_eq!(streams[0].addon, "Torrentio");
+    assert_eq!(streams[0].addon, "Example Streams");
 }
 
 #[test]

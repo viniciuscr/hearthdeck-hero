@@ -890,7 +890,7 @@ the rules that apply while building it.
 > **Revision 2026-11-12 — native playback only, films first.**
 > The Stremio desktop app is no longer required and is no longer used for
 > playback. Play resolves the film's streams from the `stream` addons installed
-> on the linked account (Torrentio and friends), asks the installed Stremio
+> on the linked account (whichever the person installed), asks the installed Stremio
 > Service to fetch the chosen torrent, and hands its HTTP stream to `mpv`. The
 > desktop Focus panel and the console game page both list the streams inline;
 > picking one starts playback. Series, seasons and episodes remain out of scope
@@ -925,8 +925,8 @@ the rules that apply while building it.
 
 **In:** Linux/CachyOS, films and series, a Stremio account linked by code,
 discovery through Cinemeta, a film page fed by metadata sources (Cinemeta's
-`meta` resource), streams from the account's `stream` addons (Torrentio
-is the expected one), playback through the installed Stremio Service and a
+`meta` resource), streams from the account's `stream` addons (the ones the
+person installed), playback through the installed Stremio Service and a
 supervised `mpv`, and watch-progress read/write through Stremio's datastore.
 
 **Out (v1):** per-episode watched state from Stremio's `watched` bitfield,
@@ -1113,7 +1113,7 @@ Envelope, source `stremio-core`:
   `stream/series/{tt-id}:{season}:{episode}.json`. Its `meta` `videos[]` names
   those ids (`tt0944947:1:1`); one without an id is named that way here.
 - Cinemeta is the catalog/meta source and declares no `stream` resource.
-- Torrentio is the stream source; **PROBE REQUIRED** for its actual fields
+- Stream addons are the person's own; **PROBE REQUIRED** for their actual fields
   (`infoHash`/`fileIdx` vs `url`, `behaviorHints`, size/seeders text).
 - Cap response bodies (1 MiB), set timeouts, and name addons by host in errors;
   a transport URL may carry the user's debrid credentials in its path.
@@ -1280,7 +1280,7 @@ Envelope, source `stremio-core`:
 - Order by seeders, then size; the first entry is what Play starts when the
   person has not picked another.
 - An empty list is a valid answer. No stream addon at all is an error that
-  names Torrentio and says where to install it.
+  says so, without naming or recommending an addon (rule 16).
 
 ### 5. Playback
 
@@ -1431,6 +1431,28 @@ Envelope, source `stremio-core`:
     `cargo test --workspace`; each phase is self-contained, no `todo!()`.
 15. **Document probes.** When a probe confirms or contradicts a contract, update
     this document in the same change.
+16. **The app ships no content and no source of it.** Like Stremio, Watch
+    implements protocols (the addon protocol, the streaming service, the
+    trackers' APIs) and leaves the choice of stream sources to the person:
+    - Built in only what is legal to use: catalogues, metadata, trackers
+      (Cinemeta, TMDB, Simkl, AniList, MyAnimeList, Kitsu's catalogue and
+      metadata addon) and the playback engine.
+    - Never in code, defaults, strings, docs or test fixtures: the name, URL or
+      a site-specific parser of anything that indexes unlicensed releases
+      (torrent indexes, release lists, stream addons that serve them). Fixtures
+      use made-up names on `.invalid` hosts.
+    - Streams come only from sources the person adds (the addons of their
+      Stremio account; later, sources they install by URL). Nothing is
+      pre-configured, recommended or linked.
+    - The person is responsible for the sources they add (§Content and sources).
+
+## Content and sources
+
+Hearthdeck Hero's Watch space provides no films, series or anime. It reads
+catalogues and metadata from public services, records progress with the
+trackers the person links, and plays streams from sources the person adds
+themselves. Which sources those are, and whether using them is lawful where
+they live, is the person's choice and responsibility.
 
 ## Planned deviation
 
@@ -1459,9 +1481,9 @@ widgets as rows and prints the values they published for the title.
    record the accepted body and the resulting `baseUrl/<infoHash>/<fileIdx>`
    playback URL.
 3. Play that URL in mpv; record resume/IPC behavior.
-4. The account's `addonCollectionGet`; confirm Torrentio appears with the
+4. The account's `addonCollectionGet`; confirm a stream addon appears with the
    `stream` resource, then `stream/movie/<tt-id>.json` for its real fields.
-5. Torrentio `stream/movie/<tt-id>.json`; record the real field names.
+5. That addon's `stream/movie/<tt-id>.json`; record the real field names.
 6. `datastorePut` no-op on a test account; record the response and confirm the
    item is unchanged.
 7. `mpv --version`; confirm `--input-gamepad` support on CachyOS.
@@ -1501,7 +1523,7 @@ current crate map.
   `mpv` from the service's HTTP stream; `app/src/collection/watch_playback.rs`
   shows the list and owns the session. The Stremio-app handoff is gone from
   the Play action. Tests use fixtures and a fake transport; the service, mpv
-  and real Torrentio fields still need the probe checklist on the TV machine.
+  and real stream addon fields still need the probe checklist on the TV machine.
 - **2026-11-13, API base probe.** `POST https://api.strem.io/addonCollectionGet`
   answers 404; `POST https://api.strem.io/api/addonCollectionGet` answers with
   Stremio's JSON envelope (an invalid key gives `Session does not exist`).

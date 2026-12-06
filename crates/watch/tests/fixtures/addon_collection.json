@@ -2,10 +2,10 @@
   "result": {
     "addons": [
       {
-        "transportUrl": "https://torrentio.strem.fun/manifest.json",
+        "transportUrl": "https://streams.example.invalid/manifest.json",
         "manifest": {
-          "id": "community.torrentio",
-          "name": "Torrentio",
+          "id": "org.example.streams",
+          "name": "Example Streams",
           "resources": ["stream"],
           "types": ["movie"],
           "idPrefixes": ["tt"],

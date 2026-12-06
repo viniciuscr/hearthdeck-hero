@@ -1,6 +1,6 @@
 {
-  "id": "community.torrentio",
-  "name": "Torrentio",
+  "id": "org.example.streams",
+  "name": "Example Streams",
   "description": "Torrent streams",
   "resources": ["stream"],
   "types": ["movie"],

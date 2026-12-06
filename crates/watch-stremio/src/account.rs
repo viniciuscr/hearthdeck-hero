@@ -181,7 +181,7 @@ mod tests {
         }
     }
 
-    const ADDON: &str = r#"{"transportUrl":"https://torrentio.strem.fun/manifest.json","manifest":{"id":"community.torrentio","name":"Torrentio","resources":["stream"],"types":["movie"]}}"#;
+    const ADDON: &str = r#"{"transportUrl":"https://streams.example.invalid/manifest.json","manifest":{"id":"org.example.streams","name":"Example Streams","resources":["stream"],"types":["movie"]}}"#;
 
     #[test]
     fn the_addon_collection_reads_the_api_envelope_and_a_bare_array() {
@@ -189,7 +189,7 @@ mod tests {
         for result in [format!(r#"{{"result":{{"addons":[{ADDON}]}}}}"#), format!(r#"{{"result":[{ADDON}]}}"#)] {
             let addons = addon_collection(&Post(result), &api, &AuthKey::new("key")).unwrap();
             assert_eq!(addons.len(), 1);
-            assert_eq!(addons[0].transport_url, "https://torrentio.strem.fun/manifest.json");
+            assert_eq!(addons[0].transport_url, "https://streams.example.invalid/manifest.json");
             assert!(addons[0].serves("stream"));
         }
     }

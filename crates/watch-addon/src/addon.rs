@@ -1,7 +1,7 @@
 //! Stremio addons: manifest, catalog, meta and stream resources.
 //!
-//! The addon protocol is HTTP. Cinemeta supplies catalogs and metadata;
-//! Torrentio supplies streams. Transport URLs can carry the user's own
+//! The addon protocol is HTTP. Cinemeta supplies catalogs and metadata; the
+//! `stream` addons the person installed supply streams. Transport URLs can carry the user's own
 //! configuration, so they are never quoted in an error or a log line.
 
 use anyhow::{anyhow, Context, Result};
@@ -469,7 +469,7 @@ fn parse_size(text: &str) -> Option<u64> {
     Some((number * multiplier) as u64)
 }
 
-/// `👤 123`; Torrentio puts the peers after the person glyph.
+/// `👤 123`: stream addons commonly put the peers after the person glyph.
 fn parse_seeders(text: &str) -> Option<u32> {
     let start = text.find('👤').map(|i| i + '👤'.len_utf8()).unwrap_or(0);
     let tail = &text[start..];
@@ -485,20 +485,20 @@ mod tests {
 
     #[test]
     fn a_configured_transport_keeps_its_path() {
-        let base = base_url(Url::parse("https://torrentio.strem.fun/providers=yts/debrid=realdebrid/manifest.json").unwrap()).unwrap();
-        assert_eq!(base.as_str(), "https://torrentio.strem.fun/providers=yts/debrid=realdebrid/");
+        let base = base_url(Url::parse("https://streams.example.invalid/options=quality/sort=size/manifest.json").unwrap()).unwrap();
+        assert_eq!(base.as_str(), "https://streams.example.invalid/options=quality/sort=size/");
     }
 
     #[test]
     fn a_bare_host_gets_a_trailing_slash() {
-        let base = base_url(Url::parse("https://torrentio.strem.fun").unwrap()).unwrap();
-        assert_eq!(base.as_str(), "https://torrentio.strem.fun/");
+        let base = base_url(Url::parse("https://streams.example.invalid").unwrap()).unwrap();
+        assert_eq!(base.as_str(), "https://streams.example.invalid/");
     }
 
     #[test]
     fn descriptions_yield_size_and_seeders() {
-        assert_eq!(parse_size("Torrentio\n1080p\n👤 123 💾 1.5 GB"), Some(1_500_000_000));
-        assert_eq!(parse_seeders("Torrentio\n1080p\n👤 123 💾 1.5 GB"), Some(123));
+        assert_eq!(parse_size("Example Streams\n1080p\n👤 123 💾 1.5 GB"), Some(1_500_000_000));
+        assert_eq!(parse_seeders("Example Streams\n1080p\n👤 123 💾 1.5 GB"), Some(123));
         assert_eq!(parse_size("no size"), None);
     }
 

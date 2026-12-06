@@ -126,7 +126,7 @@ impl WatchProvider for Stremio {
         }
 
         if sources == 0 {
-            bail!("The linked Stremio account has no addon that provides streams. Install Torrentio in Stremio.");
+            bail!("The linked Stremio account has no addon that provides streams.");
         }
         choices.retain(StreamChoice::is_playable);
         // Why a search came back empty is the one thing a report about "no

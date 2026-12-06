@@ -1657,7 +1657,7 @@ mod tests {
 
     fn stream(name: &str, description: &str, seeders: u32, size: u64) -> StreamChoice {
         StreamChoice {
-            addon: "Torrentio".into(),
+            addon: "Example Streams".into(),
             name: Some(name.into()),
             description: Some(description.into()),
             info_hash: Some("dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c".into()),
@@ -1669,21 +1669,21 @@ mod tests {
 
     #[test]
     fn a_quality_line_names_the_stream() {
-        let s = stream("Torrentio", "1080p\n\u{1f464} 123 \u{1f4be} 1.5 GB", 123, 1_500_000_000);
+        let s = stream("Example Streams", "1080p\n\u{1f464} 123 \u{1f4be} 1.5 GB", 123, 1_500_000_000);
         assert_eq!(stream_label(&s), "1080p");
     }
 
     #[test]
     fn without_a_quality_the_addon_name_is_used() {
-        let s = stream("Torrentio", "Direct\nA film", 0, 0);
-        assert_eq!(stream_label(&s), "Torrentio");
+        let s = stream("Example Streams", "Direct\nA film", 0, 0);
+        assert_eq!(stream_label(&s), "Example Streams");
     }
 
     #[test]
     fn the_detail_keeps_source_size_and_peers_once() {
-        let s = stream("Torrentio", "1080p\n\u{1f464} 123 \u{1f4be} 1.5 GB", 123, 1_500_000_000);
+        let s = stream("Example Streams", "1080p\n\u{1f464} 123 \u{1f4be} 1.5 GB", 123, 1_500_000_000);
         let detail = stream_detail(&s, "1080p");
-        assert!(detail.contains("Torrentio"), "{detail}");
+        assert!(detail.contains("Example Streams"), "{detail}");
         assert!(detail.contains("123"), "{detail}");
         assert!(detail.contains(&heronite_epic::util::file_size_local(1_500_000_000.0)), "{detail}");
         assert!(!detail.contains("\u{1f464}"), "{detail}");
