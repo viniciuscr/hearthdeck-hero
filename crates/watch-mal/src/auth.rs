@@ -130,13 +130,30 @@ pub fn authorize_url(client_id: &str, redirect: Option<&str>, pkce: &Pkce) -> St
 /// when MAL reported an error instead, or when a `state` is present and is not
 /// this attempt's: a code from another attempt must not be traded in.
 pub fn code_from(text: &str, pkce: &Pkce) -> Option<String> {
+    code_in(text, pkce, false)
+}
+
+/// [`code_from`] for what the loopback listener caught: only a query that
+/// carries **this** attempt's `state` counts, so a page that loads the redirect
+/// address with a code of its own cannot sign the person in.
+pub fn code_from_redirect(query: &str, pkce: &Pkce) -> Option<String> {
+    code_in(query, pkce, true)
+}
+
+/// Whether a query carries this attempt's `state` (a code, or MAL's error).
+pub fn is_this_attempt(query: &str, pkce: &Pkce) -> bool {
+    let query = query.split('#').next().unwrap_or_default();
+    url::form_urlencoded::parse(query.as_bytes()).any(|(key, value)| key == "state" && value == pkce.state.as_str())
+}
+
+fn code_in(text: &str, pkce: &Pkce, require_state: bool) -> Option<String> {
     let text = text.trim().trim_matches(|c| c == '"' || c == '\'');
     if text.is_empty() {
         return None;
     }
     if !text.contains("code=") && !text.contains("error=") {
         let bare = !text.contains("://") && !text.contains(char::is_whitespace) && !text.contains(['?', '&', '=']);
-        return bare.then(|| text.to_owned());
+        return (bare && !require_state).then(|| text.to_owned());
     }
     let query = text.split_once('?').map_or(text, |(_, query)| query);
     let query = query.split('#').next().unwrap_or_default();
@@ -149,7 +166,7 @@ pub fn code_from(text: &str, pkce: &Pkce) -> Option<String> {
             _ => {}
         }
     }
-    if failed || state.as_deref().is_some_and(|state| state != pkce.state) {
+    if failed || state.as_deref().is_some_and(|state| state != pkce.state) || (require_state && state.is_none()) {
         return None;
     }
     code.filter(|code| !code.is_empty())
@@ -360,6 +377,19 @@ mod tests {
         assert_eq!(code_from("http://localhost/cb?code=abc", &p).as_deref(), Some("abc"), "no state to check");
         assert_eq!(code_from("code=abc&state=st4te", &p).as_deref(), Some("abc"));
         assert_eq!(code_from("http://localhost/cb?code=abc&state=st4te#frag", &p).as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn the_loopback_needs_this_attempts_state() {
+        let p = pkce();
+        assert_eq!(code_from_redirect("code=abc&state=st4te", &p).as_deref(), Some("abc"));
+        assert_eq!(code_from_redirect("code=abc", &p), None, "no state");
+        assert_eq!(code_from_redirect("code=abc&state=other", &p), None, "someone else's");
+        assert_eq!(code_from_redirect("abc", &p), None, "a bare code is for pasting only");
+        assert!(is_this_attempt("code=abc&state=st4te", &p));
+        assert!(is_this_attempt("error=access_denied&state=st4te", &p));
+        assert!(!is_this_attempt("code=abc", &p));
+        assert!(!is_this_attempt("code=abc&state=other", &p));
     }
 
     #[test]

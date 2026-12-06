@@ -336,6 +336,7 @@ impl SettingsPage {
             defaults: None,
             defaults_section,
         };
+        watch::adopt_anilist_token(this.ctx.app.clone(), cx);
         this.on_section_shown(window, cx);
         if let Some(hit) = search::search(&this.nav_query).first().filter(|_| debug_enter) {
             this.pick(hit.pick(), window, cx);

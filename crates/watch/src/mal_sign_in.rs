@@ -12,7 +12,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use heronite_data::paths::AppPaths;
 use heronite_watch_core::http::{Transport, UreqTransport};
 use heronite_watch_core::provider::Credentials;
@@ -28,7 +28,7 @@ const WAIT: Duration = Duration::from_secs(300);
 
 /// The attempt in flight: its verifier must reach the token exchange, and a code
 /// from any other attempt must not.
-static ATTEMPT: Mutex<Option<Pkce>> = Mutex::new(None);
+static ATTEMPT: Mutex<Option<(Pkce, loopback::Attempt)>> = Mutex::new(None);
 
 /// Whether MyAnimeList can be signed in to in this build: a client id to send.
 pub fn configured(app: &AppPaths) -> bool {
@@ -36,34 +36,60 @@ pub fn configured(app: &AppPaths) -> bool {
 }
 
 /// Starts an attempt: the page the person approves on. Replaces an attempt
-/// still in flight.
+/// still in flight, and cancels its wait so the port is free for this one.
 pub fn start(app: &AppPaths) -> Result<String> {
     let client_id = client_id(app).ok_or_else(|| anyhow!("MyAnimeList needs this app's client id."))?;
     let pkce = Pkce::new();
     let url = auth::authorize_url(&client_id, Some(&loopback::redirect_url("mal")), &pkce);
-    *ATTEMPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(pkce);
+    let attempt = loopback::begin();
+    *ATTEMPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((pkce, attempt));
     Ok(url)
 }
 
+/// Cancels the attempt in flight: its wait ends, the port is freed, and a code
+/// that still arrives for it is not traded in.
+pub fn cancel() {
+    loopback::cancel();
+    *ATTEMPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
 /// Waits for the browser on this machine to come back with the code, then signs
-/// in. Blocking (up to five minutes): call it off the UI thread.
+/// in. Only a redirect that carries this attempt's `state` ends the wait.
+/// Blocking (up to five minutes): call it off the UI thread.
 pub fn finish_in_browser(app: &AppPaths) -> Result<()> {
-    let query = loopback::catch("mal", WAIT)?;
-    finish_with_text(app, &query)
+    let (pkce, attempt) = current().ok_or_else(|| anyhow!("Start the sign-in again."))?;
+    let query = loopback::catch("mal", WAIT, &attempt, &|query| auth::is_this_attempt(query, &pkce))?;
+    finish_with(&UreqTransport::new(), app, &query, Some(&attempt))
 }
 
 /// Signs in with the code in what the person pasted (the address MAL sent the
 /// browser to, or the bare code).
 pub fn finish_with_text(app: &AppPaths, text: &str) -> Result<()> {
-    finish_with(&UreqTransport::new(), app, text)
+    finish_with(&UreqTransport::new(), app, text, None)
 }
 
-fn finish_with(http: &dyn Transport, app: &AppPaths, text: &str) -> Result<()> {
+fn current() -> Option<(Pkce, loopback::Attempt)> {
+    ATTEMPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
+/// `from_browser` is the loopback's attempt: the state is then required, and
+/// nothing is kept when the attempt was cancelled or replaced meanwhile.
+fn finish_with(http: &dyn Transport, app: &AppPaths, text: &str, from_browser: Option<&loopback::Attempt>) -> Result<()> {
     let client_id = client_id(app).ok_or_else(|| anyhow!("MyAnimeList needs this app's client id."))?;
-    let pkce =
-        ATTEMPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone().ok_or_else(|| anyhow!("Start the sign-in again."))?;
-    let code = auth::code_from(text, &pkce).ok_or_else(|| anyhow!("That is not this sign-in's MyAnimeList code."))?;
+    let (pkce, _) = current().ok_or_else(|| anyhow!("Start the sign-in again."))?;
+    let still_wanted = || from_browser.is_none_or(loopback::Attempt::is_current);
+    let code = match from_browser {
+        Some(_) => auth::code_from_redirect(text, &pkce),
+        None => auth::code_from(text, &pkce),
+    }
+    .ok_or_else(|| anyhow!("That is not this sign-in's MyAnimeList code."))?;
+    if !still_wanted() {
+        bail!("the sign-in was cancelled");
+    }
     let tokens = auth::exchange(http, &client_id, Some(&loopback::redirect_url("mal")), &code, &pkce)?;
+    if !still_wanted() {
+        bail!("the sign-in was cancelled");
+    }
     StoreCredentials::new(app).set(PROVIDER, &auth::secret_with_tokens(&client_id, &tokens)).context("keeping the MyAnimeList sign-in")?;
     *ATTEMPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     Ok(())
@@ -113,5 +139,27 @@ mod tests {
         let error = finish_with_text(&app, "http://localhost:47615/mal?code=x&state=not-this-one").unwrap_err();
         assert!(format!("{error:#}").contains("not this sign-in"), "{error:#}");
         assert!(!signed_in(&app));
+        // From the browser, the state is required and a cancelled attempt keeps nothing.
+        let state = current().unwrap().0.state;
+        let attempt = current().unwrap().1;
+        let error = finish_with(&Never, &app, "code=abc", Some(&attempt)).unwrap_err();
+        assert!(format!("{error:#}").contains("not this sign-in"), "{error:#}");
+        cancel();
+        assert!(!attempt.is_current());
+        assert!(current().is_none());
+        let error = finish_with(&Never, &app, &format!("code=abc&state={state}"), Some(&attempt)).unwrap_err();
+        assert!(format!("{error:#}").contains("Start the sign-in again"), "{error:#}");
+        assert!(!signed_in(&app));
+    }
+
+    struct Never;
+
+    impl Transport for Never {
+        fn get(&self, _: &url::Url) -> Result<Vec<u8>> {
+            bail!("no network in this test")
+        }
+        fn post_json(&self, _: &url::Url, _: &serde_json::Value) -> Result<Vec<u8>> {
+            bail!("no network in this test")
+        }
     }
 }

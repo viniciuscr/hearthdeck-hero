@@ -282,5 +282,9 @@
   "Fall": "Outono",
   "Upcoming": "Em breve",
   "Movie": "Filme",
-  "series|Finished": "Finalizada"
+  "series|Finished": "Finalizada",
+  "Sign in to {provider} as {name}?": "Entrar no {provider} como {name}?",
+  "Confirm": "Confirmar",
+  "Discard": "Descartar",
+  "If that is not you, discard it: another page may have sent it.": "Se não for você, descarte: outra página pode ter enviado isso."
 }

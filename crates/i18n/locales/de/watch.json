@@ -283,5 +283,9 @@
   "Fall": "Herbst",
   "Upcoming": "Demnächst",
   "Movie": "Film",
-  "series|Finished": "Abgeschlossen"
+  "series|Finished": "Abgeschlossen",
+  "Sign in to {provider} as {name}?": "Bei {provider} als {name} anmelden?",
+  "Confirm": "Bestätigen",
+  "Discard": "Verwerfen",
+  "If that is not you, discard it: another page may have sent it.": "Wenn du das nicht bist, verwirf es: Eine andere Seite könnte es gesendet haben."
 }

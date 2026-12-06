@@ -57,6 +57,9 @@ pub struct State {
     pub mal_signed_in: bool,
     /// The browser sign-in being waited for (which account, and which attempt:
     /// a Cancel or a newer attempt makes an older answer a no-op).
+    /// An AniList sign-in the browser brought that waits for the person to say it
+    /// is theirs (the name it belongs to).
+    pub anilist_pending: Option<SharedString>,
     pub signing_in: Option<(AnimeAccount, u64)>,
     pub sign_in_attempts: u64,
     /// The person's own stream addon URLs. They can carry the person's keys, so
@@ -104,8 +107,8 @@ impl State {
         heronite_watch::simkl_sign_in::adopt_client_id_file(&ctx.app);
         let simkl_ready = heronite_watch::simkl_sign_in::configured(&ctx.app);
         let simkl_signed_in = heronite_watch::simkl_sign_in::session(&ctx.app).is_some();
-        // An AniList token left as a file is adopted once, like the client ids.
-        heronite_watch::anilist_sign_in::adopt_token_file(&ctx.app);
+        // An AniList token left as a file is adopted off this thread
+        // ([`adopt_anilist_token`]): it asks AniList whose it is.
         let anilist_ready = heronite_watch::anilist_sign_in::configured(&ctx.app);
         let anilist_name = heronite_watch::anilist_sign_in::session(&ctx.app).map(|viewer| SharedString::from(viewer.name));
         let mal_ready = heronite_watch::mal_sign_in::configured(&ctx.app);
@@ -125,6 +128,7 @@ impl State {
             simkl_pending: None,
             anilist_ready,
             anilist_name,
+            anilist_pending: None,
             mal_ready,
             mal_signed_in,
             signing_in: None,
@@ -1428,6 +1432,16 @@ impl AnimeAccount {
         }
     }
 
+    /// "Sign in to AniList as {name}?" while a browser's token waits for the person.
+    fn confirm_question(self, d: &SettingsPage) -> Option<String> {
+        match (self, &d.watch.anilist_pending) {
+            (AnimeAccount::AniList, Some(name)) => {
+                Some(tr!("Sign in to {provider} as {name}?", provider = self.name(), name = name.clone()))
+            }
+            _ => None,
+        }
+    }
+
     fn needs_client_id(self) -> String {
         tr!(
             "{provider} needs this app's client id, which the bootstrap sets (or a file in ~/.config/hearthdeck/{file}).",
@@ -1441,6 +1455,8 @@ impl AnimeAccount {
 fn anime_card(d: &SettingsPage, account: AnimeAccount, cx: &mut Context<SettingsPage>) -> AnyElement {
     let (title, desc) = if account.signed_in(d) {
         (account.who(d), tr!("Switch it on under Sources, Trackers, to send what you watch.").to_string())
+    } else if let Some(question) = account.confirm_question(d) {
+        (question, tr!("If that is not you, discard it: another page may have sent it.").to_string())
     } else if account.waiting(d) {
         (tr!("Waiting for the browser…").to_string(), tr!("Approve the sign-in in your browser, then come back.").to_string())
     } else if account.ready(d) {
@@ -1460,6 +1476,22 @@ fn anime_card(d: &SettingsPage, account: AnimeAccount, cx: &mut Context<Settings
             true,
             cx.listener(move |d, _, _, cx| anime_action(d, account, "sign-out", cx)),
         ));
+    } else if account.confirm_question(d).is_some() {
+        buttons = buttons
+            .child(action_button(
+                account.row("confirm"),
+                ButtonKind::Primary,
+                tr!("Confirm"),
+                true,
+                cx.listener(move |d, _, _, cx| anime_action(d, account, "confirm", cx)),
+            ))
+            .child(action_button(
+                account.row("discard"),
+                ButtonKind::Ghost,
+                tr!("Discard"),
+                true,
+                cx.listener(move |d, _, _, cx| anime_action(d, account, "discard", cx)),
+            ));
     } else {
         if account.waiting(d) {
             buttons = buttons.child(action_button(
@@ -1513,6 +1545,13 @@ fn anime_rows(d: &SettingsPage, account: AnimeAccount) -> Vec<Row> {
             Row::action(account.row("sign-out"), tr!("Sign out")),
         ];
     }
+    if let Some(question) = account.confirm_question(d) {
+        return vec![
+            Row::action(account.row("confirm"), tr!("Confirm")).desc(question),
+            Row::action(account.row("discard"), tr!("Discard"))
+                .desc(tr!("If that is not you, discard it: another page may have sent it.")),
+        ];
+    }
     let hint: String = match &d.watch.notice {
         Some(notice) => notice.to_string(),
         None if account.waiting(d) => tr!("Waiting for the browser…").to_string(),
@@ -1538,15 +1577,72 @@ fn anime_action(d: &mut SettingsPage, account: AnimeAccount, action: &str, cx: &
         "connect" => connect_anime(d, account, cx),
         "paste" => paste_anime(d, account, cx),
         "cancel" => {
-            // The wait cannot be interrupted (it ends with its own five
-            // minutes); its answer is simply no longer wanted.
+            // Ends the wait and frees the port; nothing that still arrives is kept.
+            cancel_anime(account);
             d.watch.signing_in = None;
             d.watch.notice = None;
             cx.notify();
         }
         "sign-out" => sign_out_anime(d, account, cx),
+        "confirm" if account == AnimeAccount::AniList => confirm_anilist(d, cx),
+        "discard" if account == AnimeAccount::AniList => {
+            heronite_watch::anilist_sign_in::cancel();
+            d.watch.anilist_pending = None;
+            cx.notify();
+        }
         _ => {}
     }
+}
+
+/// Ends an account's sign-in attempt, wait and all.
+fn cancel_anime(account: AnimeAccount) {
+    match account {
+        AnimeAccount::AniList => heronite_watch::anilist_sign_in::cancel(),
+        AnimeAccount::Mal => heronite_watch::mal_sign_in::cancel(),
+    }
+}
+
+/// "Confirm": the token the browser brought is the person's: it is kept.
+fn confirm_anilist(d: &mut SettingsPage, cx: &mut Context<SettingsPage>) {
+    d.watch.anilist_pending = None;
+    match heronite_watch::anilist_sign_in::confirm(&d.ctx.app) {
+        Ok(viewer) => {
+            d.watch.anilist_name = Some(SharedString::from(viewer.name));
+            d.watch.notice = None;
+            after_anime_sign_in(d, cx);
+        }
+        Err(error) => d.watch.notice = Some(format!("{error:#}").into()),
+    }
+    cx.notify();
+}
+
+/// Its personal lists join the catalogues, and a signed-in tracker gets the
+/// outbox at once.
+fn after_anime_sign_in(d: &mut SettingsPage, cx: &mut Context<SettingsPage>) {
+    crate::collection::watch_catalog::catalogs_changed();
+    refresh_trackers(d);
+    drain_trackers(d, cx);
+}
+
+/// Takes an AniList token left in the config folder, off the UI thread (it asks
+/// AniList whose it is), once per distinct file content.
+pub fn adopt_anilist_token(app: heronite_data::paths::AppPaths, cx: &mut Context<SettingsPage>) {
+    cx.spawn(async move |this, cx| {
+        let probe = app.clone();
+        let adopted = cx.background_spawn(async move { heronite_watch::anilist_sign_in::adopt_token_file(&probe) }).await;
+        if !adopted {
+            return;
+        }
+        this.update(cx, |d, cx| {
+            d.watch.anilist_name =
+                heronite_watch::anilist_sign_in::session(&d.ctx.app).map(|viewer| SharedString::from(viewer.name));
+            d.watch.anilist_pending = None;
+            after_anime_sign_in(d, cx);
+            cx.notify();
+        })
+        .ok();
+    })
+    .detach();
 }
 
 /// Opens the account's page in the browser **on this machine** and waits for
@@ -1554,6 +1650,7 @@ fn anime_action(d: &mut SettingsPage, account: AnimeAccount, action: &str, cx: &
 /// five minutes, so everything here runs off the UI thread.
 fn connect_anime(d: &mut SettingsPage, account: AnimeAccount, cx: &mut Context<SettingsPage>) {
     d.watch.notice = None;
+    d.watch.anilist_pending = None;
     if !account.ready(d) {
         d.watch.notice = Some(account.needs_client_id().into());
         cx.notify();
@@ -1609,8 +1706,9 @@ fn connect_anime(d: &mut SettingsPage, account: AnimeAccount, cx: &mut Context<S
 /// browser would not open.
 fn begin_anime_sign_in(app: &heronite_data::paths::AppPaths, account: AnimeAccount) -> anyhow::Result<Result<(), String>> {
     let url = match account {
-        AnimeAccount::AniList => heronite_watch::anilist_sign_in::authorize_url(app)
-            .ok_or_else(|| anyhow::anyhow!("{}", account.needs_client_id()))?,
+        AnimeAccount::AniList => {
+            heronite_watch::anilist_sign_in::start(app).ok_or_else(|| anyhow::anyhow!("{}", account.needs_client_id()))?
+        }
         AnimeAccount::Mal => heronite_watch::mal_sign_in::start(app)?,
     };
     Ok(heronite_platform::shell::open(&url).map_err(|error| error.to_string()))
@@ -1644,17 +1742,20 @@ fn anime_signed_in(d: &mut SettingsPage, account: AnimeAccount, attempt: u64, re
     }
     d.watch.signing_in = None;
     match result {
+        // The browser's token waits for the person to say it is theirs.
+        Ok(_) if account == AnimeAccount::AniList && heronite_watch::anilist_sign_in::pending().is_some() => {
+            d.watch.anilist_pending = heronite_watch::anilist_sign_in::pending().map(|viewer| SharedString::from(viewer.name));
+            d.watch.notice = None;
+        }
         Ok(name) => {
+            // A pasted sign-in is the person's own act: it replaces whatever waited.
+            d.watch.anilist_pending = None;
             match account {
                 AnimeAccount::AniList => d.watch.anilist_name = name.or_else(|| Some(SharedString::default())),
                 AnimeAccount::Mal => d.watch.mal_signed_in = true,
             }
             d.watch.notice = None;
-            // Its personal lists join the catalogues, and a signed-in tracker
-            // gets the outbox at once.
-            crate::collection::watch_catalog::catalogs_changed();
-            refresh_trackers(d);
-            drain_trackers(d, cx);
+            after_anime_sign_in(d, cx);
         }
         Err(error) => {
             log::warn!("{} sign-in: {error:#}", account.name());
