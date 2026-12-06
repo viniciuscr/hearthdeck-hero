@@ -23,19 +23,26 @@ app
     ├── heronite-watch-stremio  the Stremio provider
     │   └── heronite-watch-addon
     │       └── heronite-watch-core
-    ├── heronite-watch-metadata the metadata sources: TMDB, Cinemeta, Simkl
+    ├── heronite-watch-metadata the metadata sources: TMDB, Cinemeta, Simkl,
+    │   │                       Anime Kitsu, AniList
     │   ├── heronite-watch-tmdb   TMDB's own ids and records
     │   ├── heronite-watch-simkl  Simkl's catalog records
-    │   └── heronite-watch-addon  Cinemeta's meta resource
+    │   ├── heronite-watch-anilist AniList's records
+    │   └── heronite-watch-addon  Cinemeta's and Anime Kitsu's meta resource
     │       └── heronite-watch-core
     ├── heronite-watch-catalogs what there is to browse: the sources, in order
     │   ├── heronite-watch-tmdb   TMDB discover
     │   ├── heronite-watch-simkl  Simkl's free airing calendar
-    │   └── heronite-watch-addon
+    │   ├── heronite-watch-anilist AniList's anime catalogue
+    │   └── heronite-watch-addon  Cinemeta's and Anime Kitsu's catalogs
     │       └── heronite-watch-core
     ├── heronite-watch-simkl    Simkl: the client id, the device/PIN flow and
     │   │                       the tracker that sends the history
     │   └── heronite-watch-core
+    ├── heronite-watch-anilist  AniList: catalogue, metadata, tracker, sign-in
+    ├── heronite-watch-mal      MyAnimeList: PKCE sign-in and the tracker
+    │   └── heronite-watch-animeids  one anime's ids (ARM), the anime list
+    │       └── heronite-watch-core
     ├── heronite-watch-state    local files + Collection projection
     ├── heronite-watch-stats    the recap's numbers (sessions in, buckets out)
     ├── heronite-watch-player   mpv
@@ -44,17 +51,20 @@ app
 
 | Crate | Responsibility | May depend on | Must not |
 |---|---|---|---|
-| `heronite-watch` | provider registry (and the accounts registry), `available()`, browse → synthetic `Library`, the single post-session progress write, TMDB's and Simkl's sign-in, the trackers' outbox orchestration, the app's import surface | `heronite-watch-{core,state,player,stremio,tmdb,simkl,catalogs,metadata}`, `heronite-data` | GPUI, provider protocol code, file formats of its own |
+| `heronite-watch` | provider registry (and the accounts registry), `available()`, browse → synthetic `Library`, the single post-session progress write, TMDB's, Simkl's, AniList's and MyAnimeList's sign-ins (the loopback listener the browser comes back to), the person's own stream addon URLs, hiding anime from Movies and Series, the trackers' outbox orchestration, the app's import surface | `heronite-watch-{core,state,player,stremio,tmdb,simkl,anilist,mal,animeids,catalogs,metadata}`, `heronite-data` | GPUI, provider protocol code, file formats of its own |
 | `heronite-watch-core` | `Title` (the item), `StreamChoice`, `MovieProgress`, `PosterShape`, `AuthKey`, `WatchProvider`, `WatchCatalogSource`, `Ctx`, `CatalogCtx`, `Transport`, `Credentials`, `Throttle`, `finished` | serde, serde_json, anyhow, url, chrono, ureq | `heronite-*`, files, processes, provider names |
 | `heronite-watch-addon` | Stremio addon protocol: manifest, catalog, meta, stream, `AddonClient`, size and seeders parsing | `heronite-watch-core` | account, datastore, endpoints, Cinemeta constants |
 | `heronite-watch-player` | mpv discovery, argument construction, IPC supervision, `PlaybackOutcome`, stream-origin policy | `heronite-data` (`proc`), url, serde_json, anyhow | protocol or provider types |
 | `heronite-watch-state` | `store` (movies, per-provider credentials), `sessions` (`watch-sessions.json`, one record per playback), `tracking` (the tracker outbox) and `collection` (the Heroic-format projection) | `heronite-watch-core`, `heronite-data` | network, providers, GPUI |
-| `heronite-watch-metadata` | the metadata sources: `WatchMetadataSource`, the ordered registry, and TMDB + Cinemeta + Simkl | `heronite-watch-{core,addon,tmdb,simkl}` | media providers, accounts, playback, files, GPUI |
+| `heronite-watch-metadata` | the metadata sources: `WatchMetadataSource`, the ordered registry, and TMDB + Cinemeta + Simkl + Anime Kitsu + AniList | `heronite-watch-{core,addon,tmdb,simkl,anilist}` | media providers, accounts, playback, files, GPUI |
 | `heronite-watch-stremio` | endpoints, link code, `addonCollectionGet`, datastore and merge, streaming server, `impl WatchProvider` | `heronite-watch-{core,addon}` | files, processes, `heronite-data`, catalogs |
-| `heronite-watch-catalogs` | the catalog sources' registry (`sources`, `enabled`, `find`) and Cinemeta's catalogue | `heronite-watch-{core,addon,tmdb,simkl}` | media providers, accounts, playback, GPUI |
+| `heronite-watch-catalogs` | the catalog sources' registry (`sources`, `enabled`, `find`), Cinemeta's catalogue and the Anime Kitsu addon's | `heronite-watch-{core,addon,tmdb,simkl,anilist}` | media providers, accounts, playback, GPUI |
 | `heronite-watch-stats` | the recap's numbers: sessions in, days/titles/totals out, over a week, month, year or everything (pure, no files, no GPUI) | `heronite-watch-state` (the session record), chrono | the app's screens, network, providers |
 | `heronite-watch-tmdb` | TMDB discover, genres and external ids as a catalog source; the key from the credential store; the sign-in (request token → session, no password) | `heronite-watch-core` | accounts, playback, files, GPUI |
 | `heronite-watch-simkl` | the client id from the build or the credential store; the AUTH V2 device/PIN flow (device code → poll → tokens); the tokens' shape; the tracker (`/sync/history`, its removal, `/scrobble/stop`); the metadata source (`/redirect`, movie/tv/anime records, episodes); the catalog source (the free `data.simkl.in` airing calendar — no token, no quota) | `heronite-watch-core` | media providers, accounts of its own, playback, files, GPUI |
+| `heronite-watch-anilist` | AniList's GraphQL behind a 2 s throttle (30 requests a minute): the anime catalogue source (trending, popular, top rated, this season), the metadata source for `anilist:` ids, the tracker (`SaveMediaListEntry`, never lowering progress), the implicit-grant helpers (`authorize_url`, `token_from`, `viewer`) | `heronite-watch-{core,animeids}` | media providers, stream sources, files, GPUI |
+| `heronite-watch-mal` | MyAnimeList v2: PKCE (`plain`) sign-in helpers with refresh, the client id from the build or a file, the tracker (`my_list_status`) | `heronite-watch-{core,animeids}` | catalogues, media providers, files, GPUI |
+| `heronite-watch-animeids` | one anime's ids across the databases through ARM (`resolve`), and the daily list of IMDb/TMDB ids that are anime (`list`, from Fribb's anime-lists, fetched at runtime, never bundled) | `heronite-watch-core` | providers, accounts, GPUI |
 
 A provider crate takes everything it needs from `Ctx`; it never opens a file or
 spawns a process. That is what keeps a provider testable on fixtures alone.
