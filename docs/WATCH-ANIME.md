@@ -307,14 +307,21 @@ Built (fork/main, 2026-12-06/07):
 
 Left:
 
-- **One anime, two ids.** The AniList tab keys a show `anilist:21`, the Kitsu tab
-  `kitsu:12`; progress follows the id it was played under. Import reuses a
-  record held under any of the title's ids, but two records made from the two
-  tabs stay two. Folding them needs the ids stored on the local record (or an
-  alias map filled from ARM).
-- **A MAL-only import** keys `mal:N`; with AniList's import on too, the same
-  show can come in twice until the above lands.
+- **One anime, two ids, from the two tabs.** The AniList tab keys a show
+  `anilist:21`, the Kitsu tab `kitsu:12`; playing it from both makes two local
+  records. Import already folds rows into whichever record shares an id (it
+  learns id pairs from the rows and asks ARM, cached in
+  `<cache>/watch-anime-ids.json`), but a played record knows only its own id.
+  Next step: key Kitsu catalogue items by their AniList id when that cache
+  knows it, or keep the other ids on the progress record.
+- **AniList's sign-in has no `state`.** A token the listener catches is held
+  until the person confirms the account it names; a page on the same machine
+  can still offer one during the wait (it is then discarded by the person).
+- **MyAnimeList's `nsfw=true`** follows the API reference but was not checked
+  against the live API (it needs a signed-in client).
 - **D8 step 2 and D9** (the add-on source contract and its `best` mark): not
   started; question 7 decides whether they are needed.
-- Not yet checked on the TV box: the loopback sign-ins, and controller focus on
-  the new Settings rows.
+- Not yet checked on the TV box: the loopback sign-ins, the Confirm step, and
+  controller focus on the new Settings rows. No signed-in AniList or MAL
+  account has been pulled for real; the shapes come from the live schema
+  (AniList) and the reference (MAL).
