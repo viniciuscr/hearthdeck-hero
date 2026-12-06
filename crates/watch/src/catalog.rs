@@ -532,7 +532,11 @@ mod tests {
     #[test]
     fn the_facade_lists_the_sources_and_only_the_ones_the_settings_name() {
         let ids: Vec<&str> = sources().iter().map(|source| source.descriptor().id).collect();
-        assert_eq!(ids, ["cinemeta", "tmdb", "simkl", "kitsu"], "the catalogue Watch ships with, then TMDB, Simkl and the anime one");
+        assert_eq!(
+            ids,
+            ["cinemeta", "tmdb", "simkl", "kitsu", "anilist"],
+            "the catalogue Watch ships with, then TMDB, Simkl and the anime ones"
+        );
 
         let on = enabled(&["tmdb".to_owned(), "gone".to_owned(), "cinemeta".to_owned()]);
         assert_eq!(on.iter().map(|source| source.descriptor().id).collect::<Vec<_>>(), ["tmdb", "cinemeta"]);

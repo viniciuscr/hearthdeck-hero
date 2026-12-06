@@ -6,10 +6,14 @@
 //! background thread. No GPUI.
 
 pub mod addons;
+pub mod anilist_sign_in;
+mod anime_adapters;
 pub mod catalog;
 pub mod collections;
 pub mod import;
 pub mod library;
+pub mod loopback;
+pub mod mal_sign_in;
 pub mod metadata;
 pub mod personal;
 pub mod playback;

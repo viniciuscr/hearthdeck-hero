@@ -5,11 +5,11 @@
 //! for a stream. Settings → Watch → Sources (Catalogs) turns them on and off by id, which
 //! is why a source's id is all the settings file stores.
 //!
-//! Four live here: Cinemeta's manifest, TMDB's discover, Simkl's airing
+//! Five live here: Cinemeta's manifest, TMDB's discover, Simkl's airing
 //! calendar — the last needs no key and no account, which is why only its CDN
 //! file is browsed (`heronite-watch-simkl`'s `catalog` module says what the
-//! counted endpoints would have cost) — and the Anime Kitsu addon, the anime
-//! tab's catalogue.
+//! counted endpoints would have cost) — and the Anime tab's two: the Anime Kitsu
+//! addon and AniList.
 //!
 //! [`WatchCatalogSource`]: heronite_watch_core::catalog::WatchCatalogSource
 
@@ -32,7 +32,8 @@ static CINEMETA: cinemeta::Cinemeta = cinemeta::Cinemeta::builtin();
 static TMDB: heronite_watch_tmdb::Tmdb = heronite_watch_tmdb::Tmdb::new();
 static SIMKL: heronite_watch_simkl::SimklCatalog = heronite_watch_simkl::SimklCatalog::new();
 static KITSU: kitsu::Kitsu = kitsu::Kitsu::builtin();
-static SOURCES: [&dyn WatchCatalogSource; 4] = [&CINEMETA, &TMDB, &SIMKL, &KITSU];
+static ANILIST: heronite_watch_anilist::catalog::AnilistCatalog = heronite_watch_anilist::catalog::AnilistCatalog;
+static SOURCES: [&dyn WatchCatalogSource; 5] = [&CINEMETA, &TMDB, &SIMKL, &KITSU, &ANILIST];
 
 /// Every catalog source this build has, in the order they are listed.
 pub fn sources() -> &'static [&'static dyn WatchCatalogSource] {
@@ -59,7 +60,8 @@ mod tests {
     #[test]
     fn the_sources_are_cinemeta_then_tmdb_then_simkl_then_kitsu_and_are_found_by_id() {
         let ids: Vec<&str> = sources().iter().map(|source| source.descriptor().id).collect();
-        assert_eq!(ids, ["cinemeta", "tmdb", "simkl", "kitsu"]);
+        assert_eq!(ids, ["cinemeta", "tmdb", "simkl", "kitsu", "anilist"]);
+        assert_eq!(find("anilist").map(|source| source.descriptor().name), Some("AniList"));
         assert_eq!(find("cinemeta").map(|source| source.descriptor().name), Some("Cinemeta"));
         assert_eq!(find("tmdb").map(|source| source.descriptor().name), Some("TMDB"));
         assert_eq!(find("simkl").map(|source| source.descriptor().name), Some("Simkl"));

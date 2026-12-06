@@ -4230,9 +4230,11 @@ dependencies = [
  "chrono",
  "heronite-data",
  "heronite-watch-addon",
+ "heronite-watch-anilist",
  "heronite-watch-animeids",
  "heronite-watch-catalogs",
  "heronite-watch-core",
+ "heronite-watch-mal",
  "heronite-watch-metadata",
  "heronite-watch-player",
  "heronite-watch-simkl",
@@ -4291,6 +4293,7 @@ version = "2.1.0"
 dependencies = [
  "anyhow",
  "heronite-watch-addon",
+ "heronite-watch-anilist",
  "heronite-watch-core",
  "heronite-watch-simkl",
  "heronite-watch-tmdb",
@@ -4331,6 +4334,7 @@ version = "2.1.0"
 dependencies = [
  "anyhow",
  "heronite-watch-addon",
+ "heronite-watch-anilist",
  "heronite-watch-core",
  "heronite-watch-simkl",
  "heronite-watch-tmdb",

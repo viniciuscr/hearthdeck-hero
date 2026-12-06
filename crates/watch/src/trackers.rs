@@ -37,7 +37,8 @@ pub trait TrackerAdapter: Sync {
 
 /// Every tracker this build ships, in registry order.
 pub fn adapters() -> &'static [&'static dyn TrackerAdapter] {
-    static ALL: [&'static dyn TrackerAdapter; 1] = [&crate::simkl_adapter::SIMKL];
+    static ALL: [&'static dyn TrackerAdapter; 3] =
+        [&crate::simkl_adapter::SIMKL, &crate::anime_adapters::ANILIST, &crate::anime_adapters::MAL];
     &ALL
 }
 

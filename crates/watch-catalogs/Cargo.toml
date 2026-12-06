@@ -10,6 +10,7 @@ heronite-watch-core = { path = "../watch-core" }
 heronite-watch-addon = { path = "../watch-addon" }
 heronite-watch-tmdb = { path = "../watch-tmdb" }
 heronite-watch-simkl = { path = "../watch-simkl" }
+heronite-watch-anilist = { path = "../watch-anilist" }
 anyhow.workspace = true
 serde_json.workspace = true
 

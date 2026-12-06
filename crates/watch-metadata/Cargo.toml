@@ -9,6 +9,7 @@ description = "What describes a Watch title: the metadata sources (Cinemeta firs
 heronite-watch-core = { path = "../watch-core" }
 heronite-watch-addon = { path = "../watch-addon" }
 heronite-watch-simkl = { path = "../watch-simkl" }
+heronite-watch-anilist = { path = "../watch-anilist" }
 heronite-watch-tmdb = { path = "../watch-tmdb" }
 anyhow.workspace = true
 log.workspace = true
