@@ -160,5 +160,9 @@ fn a_source_that_could_not_be_asked_is_an_error_without_a_cache() {
 #[test]
 fn the_facade_publishes_the_metadata_sources_in_order() {
     let ids: Vec<&str> = sources().iter().map(|source| source.descriptor().id).collect();
-    assert_eq!(ids, ["tmdb", "cinemeta", "simkl"], "TMDB leads, Cinemeta is the fallback, Simkl is the opt-in last");
+    assert_eq!(
+        ids,
+        ["tmdb", "cinemeta", "simkl", "kitsu", "anilist"],
+        "TMDB leads, Cinemeta is the fallback, Simkl is opt-in, then the anime sources (which answer only anime ids)"
+    );
 }
