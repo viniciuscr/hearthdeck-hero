@@ -591,6 +591,10 @@ fn catalog_name(source: &str, id: &str, name: &str) -> SharedString {
         ("kitsu", "kitsu-anime-airing") => tr!("Airing").to_string().into(),
         ("kitsu", "kitsu-anime-list") => tr!("A–Z").to_string().into(),
         ("anilist", "season") => tr!("This season").to_string().into(),
+        ("anilist", "browse") => tr!("Browse").to_string().into(),
+        // Simkl's anime calendar: its label carries the source's name, as the
+        // TV one does.
+        ("simkl", "airing-anime") => tr!("Airing on Simkl").to_string().into(),
         _ => SharedString::from(name.to_owned()),
     }
 }
@@ -618,6 +622,8 @@ fn filter_label(id: &str, label: &str) -> SharedString {
         "status" => tr!("Status").to_string().into(),
         "network" => tr!("Network").to_string().into(),
         "country" => tr!("Country").to_string().into(),
+        "season" => tr!("Season").to_string().into(),
+        "format" => tr!("Format").to_string().into(),
         _ => SharedString::from(label.to_owned()),
     }
 }
@@ -640,6 +646,15 @@ fn filter_value(id: &str, value: &str) -> SharedString {
         // The calendar names a country by its ISO code; a row reads better in
         // capitals than in the file's lower case.
         ("country", code) => SharedString::from(code.to_ascii_uppercase()),
+        // AniList's seasons and airing states, in the person's language.
+        ("season", "Winter") => tr!("Winter").into(),
+        ("season", "Spring") => tr!("Spring").into(),
+        ("season", "Summer") => tr!("Summer").into(),
+        ("season", "Fall") => tr!("Fall").into(),
+        ("status", "Airing") => tr!("Airing").into(),
+        ("status", "Finished") => trc!("series", "Finished").into(),
+        ("status", "Upcoming") => tr!("Upcoming").into(),
+        ("format", "Movie") => tr!("Movie").into(),
         _ => SharedString::from(value.to_owned()),
     }
 }

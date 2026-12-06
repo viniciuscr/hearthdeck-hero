@@ -43,8 +43,9 @@ const SHOW_LABELS: [&str; 3] = [n_!("All"), n_!("Installed"), n_!("Not installed
 /// The catalogue filters a Watch tab keeps, in this order: what a console person
 /// browses by. The rest a source declares (length, language, adult, a show's
 /// status, a network, a country) stay on its own screens; a console panel is a
-/// panel, not a form.
-const KEY_FILTERS: [&str; 3] = ["genre", "year", "rating"];
+/// panel, not a form. Season and format are how anime is browsed (AniList
+/// declares them); a source without them shows none.
+const KEY_FILTERS: [&str; 5] = ["genre", "year", "season", "format", "rating"];
 
 /// The indices of [`KEY_FILTERS`] in a catalogue's own filter list, in that
 /// order; a source that declares none of them shows none.

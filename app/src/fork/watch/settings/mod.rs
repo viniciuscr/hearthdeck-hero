@@ -48,6 +48,20 @@ pub struct State {
     pub simkl_signed_in: bool,
     /// The device code waiting for the person to approve it on their phone.
     pub simkl_pending: Option<heronite_watch::simkl_sign_in::DeviceCode>,
+    /// AniList: whether this build carries the app's client id, and the account
+    /// signed in on this machine by name.
+    pub anilist_ready: bool,
+    pub anilist_name: Option<SharedString>,
+    /// MyAnimeList: the same two facts (it has no name to show).
+    pub mal_ready: bool,
+    pub mal_signed_in: bool,
+    /// The browser sign-in being waited for (which account, and which attempt:
+    /// a Cancel or a newer attempt makes an older answer a no-op).
+    pub signing_in: Option<(AnimeAccount, u64)>,
+    pub sign_in_attempts: u64,
+    /// The person's own stream addon URLs. They can carry the person's keys, so
+    /// they stay in memory for removal only: the screen shows [`addon_host`].
+    pub addons: Vec<String>,
     /// The trackers the person turned on, and what the outbox still owes: what
     /// the Simkl card shows under its account.
     pub trackers: Vec<String>,
@@ -90,6 +104,12 @@ impl State {
         heronite_watch::simkl_sign_in::adopt_client_id_file(&ctx.app);
         let simkl_ready = heronite_watch::simkl_sign_in::configured(&ctx.app);
         let simkl_signed_in = heronite_watch::simkl_sign_in::session(&ctx.app).is_some();
+        // An AniList token left as a file is adopted once, like the client ids.
+        heronite_watch::anilist_sign_in::adopt_token_file(&ctx.app);
+        let anilist_ready = heronite_watch::anilist_sign_in::configured(&ctx.app);
+        let anilist_name = heronite_watch::anilist_sign_in::session(&ctx.app).map(|viewer| SharedString::from(viewer.name));
+        let mal_ready = heronite_watch::mal_sign_in::configured(&ctx.app);
+        let mal_signed_in = heronite_watch::mal_sign_in::signed_in(&ctx.app);
         let pending = heronite_watch::trackers::pending(&ctx.app);
         let collections = heronite_watch::collections::descriptors(&ctx.app);
         Self {
@@ -103,6 +123,13 @@ impl State {
             simkl_ready,
             simkl_signed_in,
             simkl_pending: None,
+            anilist_ready,
+            anilist_name,
+            mal_ready,
+            mal_signed_in,
+            signing_in: None,
+            sign_in_attempts: 0,
+            addons: heronite_watch::addons::list(&ctx.app),
             trackers: heronite_watch::trackers::enabled(&ctx.app),
             tracker_pending: pending.count,
             tracker_error: pending.last_error.map(SharedString::from),
@@ -356,6 +383,12 @@ fn providers() -> Vec<Provider> {
     for &(id, name) in heronite_watch::registry::ACCOUNTS {
         add(id, name, |entry| entry.account = true);
     }
+    // AniList and MyAnimeList: trackers first (they hold no streams), so their
+    // card is the sign-in. AniList is also a catalogue and MyAnimeList is not in
+    // any registry, so both are declared here.
+    for account in AnimeAccount::ALL {
+        add(account.id(), account.name(), |entry| entry.account = true);
+    }
     // The streaming services first: they hold the person's account, and the
     // sources only fill in what those provide.
     out.sort_by_key(|provider| !provider.media);
@@ -469,6 +502,7 @@ pub fn render_sources(d: &mut SettingsPage, _window: &mut Window, cx: &mut Conte
             .child(card);
     }
 
+    let hide_anime = settings.hide_anime;
     let catalogs = heronite_watch::catalog::sources();
     if !catalogs.is_empty() {
         let mut card = card_box().py(px(12.)).px(px(14.)).gap(px(6.));
@@ -481,11 +515,22 @@ pub fn render_sources(d: &mut SettingsPage, _window: &mut Window, cx: &mut Conte
                     .on_click(cx.listener(move |d, _, _, cx| set_catalog_source(d, &id, !on, cx))),
             );
         }
+        card = card.child(
+            toggle_row(
+                "watch-hide-anime",
+                SharedString::from(tr!("Hide anime in Movies and Series")),
+                Some(tr!("Once an anime catalogue is on, anime is shown in the Anime tab only.")),
+                settings.hide_anime,
+            )
+            .on_click(cx.listener(move |d, _, _, cx| set_hide_anime(d, !hide_anime, cx))),
+        );
         column = column
             .child(caption(tr!("Catalogs")))
             .child(sources_help(tr!("What the Movies and Series tabs may page through.")))
             .child(card);
     }
+
+    column = column.child(addons_section(d, cx));
 
     let metadata = heronite_watch::metadata::sources();
     if !metadata.is_empty() {
@@ -508,7 +553,7 @@ pub fn render_sources(d: &mut SettingsPage, _window: &mut Window, cx: &mut Conte
         let mut card = card_box().py(px(12.)).px(px(14.)).gap(px(6.));
         for id in trackers {
             let on = d.watch.trackers.iter().any(|known| known == &id);
-            let desc = tracker_state(d);
+            let desc = tracker_state(d, &id);
             let id = id.clone();
             card = card.child(
                 toggle_row(format!("watch-tracker-{id}"), SharedString::from(tracker_name(&id)), Some(desc.as_str()), on)
@@ -577,12 +622,13 @@ fn metadata_place_row(
 
 /// The state line under a tracker: what is waiting or the last fault, and — in
 /// the same line, never a row of its own — the titles it could not match.
-fn tracker_state(d: &SettingsPage) -> String {
+fn tracker_state(d: &SettingsPage, id: &str) -> String {
+    let provider = tracker_name(id);
     let state = match (&d.watch.tracker_error, d.watch.tracker_pending) {
         (Some(error), _) => error.to_string(),
-        (None, 0) => tr!("Everything watched here is in Simkl.").to_string(),
-        (None, 1) => tr!("1 watch event waiting for Simkl.").to_string(),
-        (None, pending) => tr!("{n} watch events waiting for Simkl.", n = pending).to_string(),
+        (None, 0) => tr!("Everything watched here is in {provider}.", provider = provider).to_string(),
+        (None, 1) => tr!("1 watch event waiting for {provider}.", provider = provider).to_string(),
+        (None, pending) => tr!("{n} watch events waiting for {provider}.", n = pending, provider = provider).to_string(),
     };
     match unmatched_line(d) {
         Some(unmatched) => format!("{state} {unmatched}"),
@@ -608,6 +654,9 @@ fn provider_card(d: &mut SettingsPage, provider: &Provider, cx: &mut Context<Set
     }
     if provider.id == "simkl" {
         rows.push(simkl_card(d, cx));
+    }
+    if let Some(account) = AnimeAccount::of(&provider.id) {
+        rows.push(anime_card(d, account, cx));
     }
     let card = card_box()
         .py(px(12.))
@@ -1305,6 +1354,488 @@ fn sign_out_simkl(d: &mut SettingsPage, cx: &mut Context<SettingsPage>) {
     cx.notify();
 }
 
+/// The two anime accounts that sign in through the browser of **this** machine
+/// (the loopback address the app listens on) and may be pasted instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnimeAccount {
+    AniList,
+    Mal,
+}
+
+impl AnimeAccount {
+    const ALL: [AnimeAccount; 2] = [AnimeAccount::AniList, AnimeAccount::Mal];
+
+    fn id(self) -> &'static str {
+        match self {
+            AnimeAccount::AniList => "anilist",
+            AnimeAccount::Mal => "mal",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            AnimeAccount::AniList => "AniList",
+            AnimeAccount::Mal => "MyAnimeList",
+        }
+    }
+
+    /// The file the bootstrap may leave the app's client id in.
+    fn client_id_file(self) -> &'static str {
+        match self {
+            AnimeAccount::AniList => heronite_watch::anilist_sign_in::CLIENT_ID_FILE,
+            AnimeAccount::Mal => heronite_watch::mal_sign_in::CLIENT_ID_FILE,
+        }
+    }
+
+    fn of(provider: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|account| account.id() == provider)
+    }
+
+    /// `watch-anime:<account>:<action>`: the id of a button or a console row.
+    fn row(self, action: &str) -> String {
+        format!("watch-anime:{}:{action}", self.id())
+    }
+
+    fn from_row(id: &str) -> Option<(Self, &str)> {
+        let rest = id.strip_prefix("watch-anime:")?;
+        let (account, action) = rest.split_once(':')?;
+        Some((Self::of(account)?, action))
+    }
+
+    fn ready(self, d: &SettingsPage) -> bool {
+        match self {
+            AnimeAccount::AniList => d.watch.anilist_ready,
+            AnimeAccount::Mal => d.watch.mal_ready,
+        }
+    }
+
+    fn signed_in(self, d: &SettingsPage) -> bool {
+        match self {
+            AnimeAccount::AniList => d.watch.anilist_name.is_some(),
+            AnimeAccount::Mal => d.watch.mal_signed_in,
+        }
+    }
+
+    fn waiting(self, d: &SettingsPage) -> bool {
+        matches!(d.watch.signing_in, Some((account, _)) if account == self)
+    }
+
+    /// "Signed in to AniList as {name}" (MyAnimeList has no name to show).
+    fn who(self, d: &SettingsPage) -> String {
+        match (self, &d.watch.anilist_name) {
+            (AnimeAccount::AniList, Some(name)) => tr!("Signed in to {provider} as {name}", provider = self.name(), name = name.clone()),
+            _ => tr!("Signed in to {provider}", provider = self.name()),
+        }
+    }
+
+    fn needs_client_id(self) -> String {
+        tr!(
+            "{provider} needs this app's client id, which the bootstrap sets (or a file in ~/.config/hearthdeck/{file}).",
+            provider = self.name(),
+            file = self.client_id_file()
+        )
+    }
+}
+
+/// An account's card, like Simkl's: what it is, then the sign-in beside it.
+fn anime_card(d: &SettingsPage, account: AnimeAccount, cx: &mut Context<SettingsPage>) -> AnyElement {
+    let (title, desc) = if account.signed_in(d) {
+        (account.who(d), tr!("Switch it on under Sources, Trackers, to send what you watch.").to_string())
+    } else if account.waiting(d) {
+        (tr!("Waiting for the browser…").to_string(), tr!("Approve the sign-in in your browser, then come back.").to_string())
+    } else if account.ready(d) {
+        (
+            account.name().to_owned(),
+            tr!("Connect in the browser on this computer, or paste the address it ends on if it cannot come back here.").to_string(),
+        )
+    } else {
+        (account.name().to_owned(), account.needs_client_id())
+    };
+    let mut buttons = div().flex().items_center().gap(px(8.));
+    if account.signed_in(d) {
+        buttons = buttons.child(action_button(
+            account.row("sign-out"),
+            ButtonKind::Ghost,
+            tr!("Sign out"),
+            true,
+            cx.listener(move |d, _, _, cx| anime_action(d, account, "sign-out", cx)),
+        ));
+    } else {
+        if account.waiting(d) {
+            buttons = buttons.child(action_button(
+                account.row("cancel"),
+                ButtonKind::Ghost,
+                tr!("Cancel"),
+                true,
+                cx.listener(move |d, _, _, cx| anime_action(d, account, "cancel", cx)),
+            ));
+        } else {
+            buttons = buttons.child(action_button(
+                account.row("connect"),
+                ButtonKind::Primary,
+                tr!("Connect {provider}", provider = account.name()),
+                account.ready(d),
+                cx.listener(move |d, _, _, cx| anime_action(d, account, "connect", cx)),
+            ));
+        }
+        buttons = buttons.child(action_button(
+            account.row("paste"),
+            ButtonKind::Glass,
+            tr!("Paste sign-in"),
+            account.ready(d),
+            cx.listener(move |d, _, _, cx| anime_action(d, account, "paste", cx)),
+        ));
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(div().flex().flex_col().gap(px(3.)).child(div().text_size(px(13.5)).child(title)).child(meta_text(desc)))
+                .child(buttons),
+        )
+        .into_any_element()
+}
+
+/// An account's console rows: the account, or the way in (one row that opens the
+/// browser and follows it, a paste, and a cancel while waiting). The hint under
+/// the row is where a failure shows, since a console row cannot.
+fn anime_rows(d: &SettingsPage, account: AnimeAccount) -> Vec<Row> {
+    if account.signed_in(d) {
+        return vec![
+            Row::info(account.row("account"), tr!("Account"), account.who(d))
+                .desc(tr!("Switch it on under Sources, Trackers, to send what you watch.")),
+            Row::action(account.row("sign-out"), tr!("Sign out")),
+        ];
+    }
+    let hint: String = match &d.watch.notice {
+        Some(notice) => notice.to_string(),
+        None if account.waiting(d) => tr!("Waiting for the browser…").to_string(),
+        None if account.ready(d) => {
+            tr!("Connect in the browser on this computer, or paste the address it ends on if it cannot come back here.").to_string()
+        }
+        None => account.needs_client_id(),
+    };
+    let mut rows = Vec::new();
+    if account.waiting(d) {
+        rows.push(Row::action(account.row("cancel"), tr!("Cancel")).desc(hint));
+    } else {
+        rows.push(
+            Row::action(account.row("connect"), tr!("Connect {provider}", provider = account.name())).enabled(account.ready(d)).desc(hint),
+        );
+    }
+    rows.push(Row::action(account.row("paste"), tr!("Paste sign-in")).enabled(account.ready(d)));
+    rows
+}
+
+fn anime_action(d: &mut SettingsPage, account: AnimeAccount, action: &str, cx: &mut Context<SettingsPage>) {
+    match action {
+        "connect" => connect_anime(d, account, cx),
+        "paste" => paste_anime(d, account, cx),
+        "cancel" => {
+            // The wait cannot be interrupted (it ends with its own five
+            // minutes); its answer is simply no longer wanted.
+            d.watch.signing_in = None;
+            d.watch.notice = None;
+            cx.notify();
+        }
+        "sign-out" => sign_out_anime(d, account, cx),
+        _ => {}
+    }
+}
+
+/// Opens the account's page in the browser **on this machine** and waits for
+/// that browser to come back to the loopback address. The wait blocks for up to
+/// five minutes, so everything here runs off the UI thread.
+fn connect_anime(d: &mut SettingsPage, account: AnimeAccount, cx: &mut Context<SettingsPage>) {
+    d.watch.notice = None;
+    if !account.ready(d) {
+        d.watch.notice = Some(account.needs_client_id().into());
+        cx.notify();
+        return;
+    }
+    d.watch.sign_in_attempts += 1;
+    let attempt = d.watch.sign_in_attempts;
+    d.watch.signing_in = Some((account, attempt));
+    let app = d.ctx.app.clone();
+    cx.spawn(async move |this, cx| {
+        let started = {
+            let app = app.clone();
+            cx.background_spawn(async move { begin_anime_sign_in(&app, account) }).await
+        };
+        let proceed = this
+            .update(cx, |d, cx| {
+                let current = d.watch.signing_in == Some((account, attempt));
+                match started {
+                    Ok(opened) if current => {
+                        // A browser that will not open is a notice: the paste
+                        // still works, and so does opening the page by hand.
+                        if let Err(error) = opened {
+                            log::warn!("opening the {} sign-in: {error}", account.name());
+                            d.watch.notice = Some(tr!("Could not open the browser: {error}", error = error).into());
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        if current {
+                            log::warn!("{} sign-in did not start: {error:#}", account.name());
+                            d.watch.signing_in = None;
+                            d.watch.notice = Some(format!("{error:#}").into());
+                        }
+                        cx.notify();
+                        return false;
+                    }
+                }
+                cx.notify();
+                current
+            })
+            .unwrap_or(false);
+        if !proceed {
+            return;
+        }
+        let result = cx.background_spawn(async move { finish_anime_in_browser(&app, account) }).await;
+        this.update(cx, |d, cx| anime_signed_in(d, account, attempt, result, cx)).ok();
+    })
+    .detach();
+    cx.notify();
+}
+
+/// Starts the attempt and opens the browser: `Ok(Err(why))` when only the
+/// browser would not open.
+fn begin_anime_sign_in(app: &heronite_data::paths::AppPaths, account: AnimeAccount) -> anyhow::Result<Result<(), String>> {
+    let url = match account {
+        AnimeAccount::AniList => heronite_watch::anilist_sign_in::authorize_url(app)
+            .ok_or_else(|| anyhow::anyhow!("{}", account.needs_client_id()))?,
+        AnimeAccount::Mal => heronite_watch::mal_sign_in::start(app)?,
+    };
+    Ok(heronite_platform::shell::open(&url).map_err(|error| error.to_string()))
+}
+
+/// What a finished sign-in leaves behind: AniList's name, when it has one.
+type AnimeSession = anyhow::Result<Option<SharedString>>;
+
+fn finish_anime_in_browser(app: &heronite_data::paths::AppPaths, account: AnimeAccount) -> AnimeSession {
+    match account {
+        AnimeAccount::AniList => {
+            heronite_watch::anilist_sign_in::finish_in_browser(app).map(|viewer| Some(SharedString::from(viewer.name)))
+        }
+        AnimeAccount::Mal => heronite_watch::mal_sign_in::finish_in_browser(app).map(|()| None),
+    }
+}
+
+fn finish_anime_with_text(app: &heronite_data::paths::AppPaths, account: AnimeAccount, text: &str) -> AnimeSession {
+    match account {
+        AnimeAccount::AniList => {
+            heronite_watch::anilist_sign_in::finish_with_text(app, text).map(|viewer| Some(SharedString::from(viewer.name)))
+        }
+        AnimeAccount::Mal => heronite_watch::mal_sign_in::finish_with_text(app, text).map(|()| None),
+    }
+}
+
+/// The sign-in's answer, unless it was cancelled or replaced meanwhile.
+fn anime_signed_in(d: &mut SettingsPage, account: AnimeAccount, attempt: u64, result: AnimeSession, cx: &mut Context<SettingsPage>) {
+    if d.watch.signing_in != Some((account, attempt)) {
+        return;
+    }
+    d.watch.signing_in = None;
+    match result {
+        Ok(name) => {
+            match account {
+                AnimeAccount::AniList => d.watch.anilist_name = name.or_else(|| Some(SharedString::default())),
+                AnimeAccount::Mal => d.watch.mal_signed_in = true,
+            }
+            d.watch.notice = None;
+            // Its personal lists join the catalogues, and a signed-in tracker
+            // gets the outbox at once.
+            crate::collection::watch_catalog::catalogs_changed();
+            refresh_trackers(d);
+            drain_trackers(d, cx);
+        }
+        Err(error) => {
+            log::warn!("{} sign-in: {error:#}", account.name());
+            d.watch.notice = Some(format!("{error:#}").into());
+        }
+    }
+    cx.notify();
+}
+
+/// "Paste sign-in": the address the browser ended on (or the bare token or
+/// code), for a browser that is not on this machine.
+fn paste_anime(d: &mut SettingsPage, account: AnimeAccount, cx: &mut Context<SettingsPage>) {
+    d.watch.notice = None;
+    let Some(text) = clipboard_text(cx) else {
+        d.watch.notice = Some(tr!("Nothing to paste: the clipboard has no text.").into());
+        cx.notify();
+        return;
+    };
+    d.watch.sign_in_attempts += 1;
+    let attempt = d.watch.sign_in_attempts;
+    d.watch.signing_in = Some((account, attempt));
+    let app = d.ctx.app.clone();
+    cx.spawn(async move |this, cx| {
+        let result = cx.background_spawn(async move { finish_anime_with_text(&app, account, &text) }).await;
+        this.update(cx, |d, cx| anime_signed_in(d, account, attempt, result, cx)).ok();
+    })
+    .detach();
+    cx.notify();
+}
+
+fn sign_out_anime(d: &mut SettingsPage, account: AnimeAccount, cx: &mut Context<SettingsPage>) {
+    d.watch.notice = None;
+    let done = match account {
+        AnimeAccount::AniList => heronite_watch::anilist_sign_in::sign_out(&d.ctx.app),
+        AnimeAccount::Mal => heronite_watch::mal_sign_in::sign_out(&d.ctx.app),
+    };
+    match done {
+        Ok(()) => {
+            match account {
+                AnimeAccount::AniList => d.watch.anilist_name = None,
+                AnimeAccount::Mal => d.watch.mal_signed_in = false,
+            }
+            d.watch.signing_in = None;
+            crate::collection::watch_catalog::catalogs_changed();
+            if let Err(error) = heronite_watch::trackers::clear_notices(&d.ctx.app) {
+                log::warn!("clearing the tracker notices: {error:#}");
+            }
+            refresh_trackers(d);
+        }
+        Err(error) => d.watch.notice = Some(format!("{error:#}").into()),
+    }
+    cx.notify();
+}
+
+/// The clipboard's text, when it has any.
+fn clipboard_text(cx: &mut Context<SettingsPage>) -> Option<String> {
+    cx.read_from_clipboard().and_then(|item| item.text()).map(|text| text.trim().to_owned()).filter(|text| !text.is_empty())
+}
+
+/// An addon's host and nothing else: its address can carry the person's own
+/// configuration or keys, so no screen or log shows more.
+fn addon_host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    if host.is_empty() {
+        tr!("Stream addon").to_string()
+    } else {
+        host.to_owned()
+    }
+}
+
+/// Settings → Watch → Sources: the person's own stream addons, one row each with
+/// its host and a Remove, and the way to add one.
+fn addons_section(d: &SettingsPage, cx: &mut Context<SettingsPage>) -> Div {
+    let mut card = card_box().py(px(12.)).px(px(14.)).gap(px(6.));
+    for (index, url) in d.watch.addons.iter().enumerate() {
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(div().text_size(px(13.5)).child(addon_host(url)))
+                .child(action_button(
+                    format!("watch-addon-remove-{index}"),
+                    ButtonKind::Ghost,
+                    tr!("Remove"),
+                    true,
+                    cx.listener(move |d, _, _, cx| remove_addon(d, index, cx)),
+                )),
+        );
+    }
+    card = card.child(div().flex().items_center().child(action_button(
+        "watch-addon-add",
+        ButtonKind::Primary,
+        tr!("Add from clipboard"),
+        true,
+        cx.listener(|d, _, _, cx| add_addon_from_clipboard(d, cx)),
+    )));
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .child(caption(tr!("Your stream addons")))
+        .child(sources_help(tr!(
+            "Stream addons you add here are asked for streams, with or without a Stremio account. Heronite ships none."
+        )))
+        .child(card)
+}
+
+/// Adds the address on the clipboard. The answer says "Added", "Already there",
+/// or which rule the address broke — never the address.
+fn add_addon_from_clipboard(d: &mut SettingsPage, cx: &mut Context<SettingsPage>) {
+    d.watch.notice = None;
+    let Some(text) = clipboard_text(cx) else {
+        d.watch.notice = Some(tr!("Nothing to paste: the clipboard has no text.").into());
+        cx.notify();
+        return;
+    };
+    let app = d.ctx.app.clone();
+    cx.spawn(async move |this, cx| {
+        let (added, list) = cx
+            .background_spawn(async move {
+                let added = heronite_watch::addons::add(&app, &text);
+                (added, heronite_watch::addons::list(&app))
+            })
+            .await;
+        this.update(cx, |d, cx| {
+            d.watch.addons = list;
+            d.watch.notice = Some(match added {
+                Ok(true) => tr!("Added to your addons").into(),
+                Ok(false) => tr!("Already there").into(),
+                Err(error) => format!("{error:#}").into(),
+            });
+            cx.notify();
+        })
+        .ok();
+    })
+    .detach();
+}
+
+fn remove_addon(d: &mut SettingsPage, index: usize, cx: &mut Context<SettingsPage>) {
+    d.watch.notice = None;
+    let Some(url) = d.watch.addons.get(index).cloned() else { return };
+    let app = d.ctx.app.clone();
+    cx.spawn(async move |this, cx| {
+        let (removed, list) = cx
+            .background_spawn(async move {
+                let removed = heronite_watch::addons::remove(&app, &url);
+                (removed, heronite_watch::addons::list(&app))
+            })
+            .await;
+        this.update(cx, |d, cx| {
+            d.watch.addons = list;
+            if let Err(error) = removed {
+                d.watch.notice = Some(format!("{error:#}").into());
+            }
+            cx.notify();
+        })
+        .ok();
+    })
+    .detach();
+}
+
+/// A display choice, read where the Movies and Series tabs fetch: they refetch
+/// so anime appears or goes at once.
+fn set_hide_anime(d: &mut SettingsPage, hide: bool, cx: &mut Context<SettingsPage>) {
+    let mut settings = heronite_watch::settings::read(&d.ctx.app);
+    settings.hide_anime = hide;
+    if let Err(error) = heronite_watch::settings::write(&d.ctx.app, &settings) {
+        log::warn!("saving the Watch settings: {error:#}");
+    }
+    crate::collection::watch_catalog::catalogs_changed();
+    cx.notify();
+}
+
 /// The enabled rails after a toggle: a rail turned on joins at the end (the list
 /// is the rail order), and one already there keeps its place — a press must not
 /// reorder the tab.
@@ -1551,6 +2082,9 @@ pub(crate) fn account_rows(d: &SettingsPage) -> Vec<Row> {
                     rows.push(Row::action("watch-simkl-connect", tr!("Connect Simkl")).desc(hint));
                 }
             }
+            if let Some(account) = AnimeAccount::of(&provider.id) {
+                rows.extend(anime_rows(d, account));
+            }
         }
     }
     // A display choice rather than a source: greyed placeholders can be kept out
@@ -1573,7 +2107,11 @@ pub(crate) fn account_apply(d: &mut SettingsPage, outcome: Outcome, _window: &mu
             "watch-tmdb-sign-out" => sign_out_tmdb(d, cx),
             "watch-simkl-connect" => connect_simkl(d, cx),
             "watch-simkl-sign-out" => sign_out_simkl(d, cx),
-            _ => {}
+            other => {
+                if let Some((account, action)) = AnimeAccount::from_row(other) {
+                    anime_action(d, account, action, cx);
+                }
+            }
         }
     }
 }
@@ -1602,7 +2140,25 @@ pub(crate) fn source_rows(d: &SettingsPage) -> Vec<Row> {
             let on = settings.catalog_sources.iter().any(|id| id == descriptor.id);
             rows.push(Row::toggle(SharedString::from(format!("watch-catalog:{}", descriptor.id)), SharedString::from(descriptor.name), on));
         }
+        rows.push(
+            Row::toggle("watch-hide-anime", tr!("Hide anime in Movies and Series"), settings.hide_anime)
+                .desc(tr!("Once an anime catalogue is on, anime is shown in the Anime tab only.")),
+        );
     }
+
+    // The person's own stream addons: the host of each, never the address.
+    rows.push(Row::header(tr!("Your stream addons")));
+    for (index, url) in d.watch.addons.iter().enumerate() {
+        rows.push(Row::action(SharedString::from(format!("watch-addon-remove:{index}")), tr!("Remove {host}", host = addon_host(url))));
+    }
+    let hint: String = match &d.watch.notice {
+        Some(notice) => notice.to_string(),
+        None => tr!(
+            "Stream addons you add here are asked for streams, with or without a Stremio account. Heronite ships none."
+        )
+        .to_string(),
+    };
+    rows.push(Row::action("watch-addon-add", tr!("Add from clipboard")).desc(hint));
 
     // The place is the order: Off, or 1..n among the metadata sources.
     let metadata = heronite_watch::metadata::sources();
@@ -1636,10 +2192,14 @@ pub(crate) fn source_rows(d: &SettingsPage) -> Vec<Row> {
                     tr!("Send what I watch to {provider}", provider = tracker_name(&id)),
                     on,
                 )
-                .desc(tracker_state(d)),
+                .desc(tracker_state(d, &id)),
             );
             // The other direction, a separate switch: reading never queues a
-            // backfill of what was watched here.
+            // backfill of what was watched here. Only for a tracker that has a
+            // pull (AniList and MyAnimeList may not).
+            if !heronite_watch::import::providers().iter().any(|sync| sync.id() == id) {
+                continue;
+            }
             let pulling = heronite_watch::import::enabled(&d.ctx.app).iter().any(|pulled| *pulled == id);
             rows.push(
                 Row::toggle(
@@ -1673,6 +2233,13 @@ pub(crate) fn source_apply(d: &mut SettingsPage, outcome: Outcome, _window: &mut
         Outcome::Changed(id, Value::Toggle(on)) if id.starts_with("watch-tracker:") => {
             let tracker = id.trim_start_matches("watch-tracker:").to_owned();
             set_tracker(d, &tracker, on, cx);
+        }
+        Outcome::Changed(id, Value::Toggle(on)) if id == "watch-hide-anime" => set_hide_anime(d, on, cx),
+        Outcome::Activate(id) if id.as_ref() == "watch-addon-add" => add_addon_from_clipboard(d, cx),
+        Outcome::Activate(id) if id.starts_with("watch-addon-remove:") => {
+            if let Ok(index) = id.trim_start_matches("watch-addon-remove:").parse::<usize>() {
+                remove_addon(d, index, cx);
+            }
         }
         Outcome::Changed(id, Value::Toggle(on)) if id == "watch-hide-placeholders" => {
             set_hide_placeholders(d, on, cx);
@@ -1723,6 +2290,20 @@ mod tests {
     use core::prelude::v1::test;
 
     #[test]
+    fn an_addon_shows_its_host_and_never_the_rest_of_its_address() {
+        assert_eq!(addon_host("https://user:secret@addon.example.invalid:7000/CONFIG-KEY/manifest.json?x=1"), "addon.example.invalid");
+        assert_eq!(addon_host("https://[::1]:7000/key/manifest.json"), "::1");
+        assert_eq!(addon_host("http://192.168.0.5/manifest.json"), "192.168.0.5");
+    }
+
+    #[test]
+    fn an_account_row_id_names_its_account_and_action() {
+        assert_eq!(AnimeAccount::from_row("watch-anime:mal:paste"), Some((AnimeAccount::Mal, "paste")));
+        assert_eq!(AnimeAccount::from_row(&AnimeAccount::AniList.row("connect")), Some((AnimeAccount::AniList, "connect")));
+        assert_eq!(AnimeAccount::from_row("watch-simkl-connect"), None);
+    }
+
+    #[test]
     fn every_registered_provider_is_one_card_and_the_streaming_ones_come_first() {
         let all = providers();
         assert!(!all.is_empty(), "the registries always declare something");
@@ -1745,7 +2326,11 @@ mod tests {
         // The Accounts page: the streaming service, TMDB's session and Simkl's
         // account. Cinemeta has none, so it never shows a card there.
         let accounts: Vec<&str> = all.iter().filter(|provider| has_account(provider)).map(|provider| provider.id.as_str()).collect();
-        assert_eq!(accounts, ["stremio", "tmdb", "simkl"], "the media service leads, and a source without an account is absent");
+        assert_eq!(accounts[0], "stremio", "the media service leads");
+        for id in ["tmdb", "simkl", "anilist", "mal"] {
+            assert!(accounts.contains(&id), "{id} has an account card: {accounts:?}");
+        }
+        assert!(!accounts.contains(&"cinemeta") && !accounts.contains(&"kitsu"), "a source without an account is absent");
         // The Sources page takes its lists straight from the registries.
         let streams: Vec<&str> = heronite_watch::registry::providers().iter().map(|provider| provider.id()).collect();
         assert_eq!(streams, ["stremio"], "one streaming service to switch");
