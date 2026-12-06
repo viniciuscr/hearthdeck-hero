@@ -13,8 +13,7 @@ baseline, an integration baseline, approved deviations, and a verification gate.
 | Branch | Role | Rules |
 |---|---|---|
 | `main` | pristine upstream baseline | fast-forward only; no fork commits; mirrors `upstream/main` |
-| `fork/main` | integration baseline | long-lived; features land here; upstream merged forward; never force-pushed |
-| `feat/<slug>` | change request | cut from `fork/main`; squash-merged; deleted after merge |
+| `fork/main` | integration baseline | long-lived; work is committed here directly; upstream merged forward; never force-pushed |
 
 `upstream` is `https://github.com/RafaelGoulartB/Heronite.git`; `origin` is the
 fork. One-time setup:
@@ -28,16 +27,15 @@ Never merge `fork/main` into `main`, and never push fork commits to `upstream`.
 
 ## Change requests
 
-1. Cut the branch from the integration baseline:
-   `git switch -c feat/<slug> fork/main`.
-2. One logical change per branch. Use Conventional Commits
+The fork has one maintainer, so work is committed **directly to `fork/main`**:
+no feature branches, no pull requests.
+
+1. One logical change per commit. Use Conventional Commits
    (`feat(scope): ...`, `fix(scope): ...`), matching `cliff.toml`.
-3. Contain the change (see below) and update the deviation register whenever an
+2. Contain the change (see below) and update the deviation register whenever an
    upstream file is modified.
-4. Verify locally: `cargo fmt --all -- --check`,
-   `cargo clippy --workspace --all-targets -- -D warnings`,
-   `cargo test --workspace`.
-5. Squash-merge into `fork/main`.
+3. Run the verification gate before pushing (`scripts/fork/sync-upstream.sh
+   --verify`). `fork-ci.yml` runs it again on the push, Windows included.
 
 ## Receiving upstream updates
 
@@ -169,7 +167,7 @@ implementation rules live in `docs/WATCH.md`.
 
 | F-025 | `app/src/collection/console/{filters,sources,watch_panel}.rs`, `app/src/collection/console/layouts/grid.rs`, `app/src/fork/watch/space_theme.rs`, `app/src/collection/console/watch_page/{mod.rs,sections/extensions.rs}` | **the v2.1.0 extension surfaces in Watch.** A Watch filter row with a list opens its values in upstream's picker (A; ◀ ▶ still step) — genre and provider with a count per value — and the grid's chip bar over the tiles **is** that panel's row list, so a catalogue tab's chips are its source's catalogs, orders and the three key filters it declares (genre, year, rating) rather than the console's fixed set or a source's whole form; the Home draws the console shelves extensions publish (the titles this library has, in the published order, with their surface) and a console theme may declare one (`ext:<id>.<shelf>` is the only shelf kind `validate(Watch)` keeps), both behind the per-shelf switch in Settings → Extensions; a film page offers the extensions' console widgets for the title as rows that open the widget's surface, and prints the values they published for it as a block per extension in the Details tab (upstream's `grid::ext_data_rows`, its own `$ext.*` read) | active |
 
-| F-027 | `app/Cargo.toml`, `crates/data/Cargo.toml` | the fork's dependencies (`heronite-watch`, `fork-brand`, `fast_qr`; the binary's name is F-003), and `924f25e3`'s gating of upstream's Unix-only dependencies (`signal-hook` in the app, `libc` in `heronite-data`) behind `cfg(unix)` — **a voluntary change to upstream's manifests with no fork feature behind it: a candidate to revert** | active (registered late) |
+| F-027 | `app/Cargo.toml`, `crates/data/Cargo.toml` | the fork's dependencies (`heronite-watch`, `fork-brand`, `fast_qr`; the binary's name is F-003). `924f25e3` had also moved upstream's `signal-hook` and `libc` under `cfg(unix)` with no fork need; reverted 2026-12-06, so only the fork's own lines remain | active |
 | F-028 | `crates/emulation/tests/real_data.rs` (one line) | upstream's `2f1e8a63` added `RomScanArgs::rom_glob` and left this `manual-tests` initializer stale, so `--all-features` builds failed; the fork passes the glob (`92c21eab`). Drop it when upstream fixes the test | active (registered late) |
 | F-029 | `.gitignore` | ignores for the fork's tooling: `__pycache__/` (`scripts/fork/release.py`) and `.cache/` | active (registered late) |
 

@@ -242,9 +242,9 @@ These are behaviour, not style; the move must keep all of them.
 
 ## Change requests
 
-One branch per change request, cut from `fork/main`, squash-merged. The gate is
-`scripts/fork/sync-upstream.sh --verify` plus a pull request into `fork/main`,
-which runs `fork-ci.yml` and upstream `ci.yml` (Windows included). Providers are
+Committed directly to `fork/main` (`docs/FORK.md`, Change requests). The gate is
+`scripts/fork/sync-upstream.sh --verify`, and `fork-ci.yml` runs it again on the
+push (Windows included). Providers are
 cargo features, so `fork-ci.yml` also checks `-p heronite-watch` with
 `--all-features` and with `--no-default-features`: the default build alone never
 proves the façade's wiring.
