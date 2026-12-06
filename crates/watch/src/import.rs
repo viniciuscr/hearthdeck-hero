@@ -9,10 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 
 use heronite_data::paths::AppPaths;
+use heronite_watch_anilist::AnilistPull;
 use heronite_watch_core::http::{http_status, Transport, UreqTransport};
 use heronite_watch_core::personal::ShelfTitle;
 use heronite_watch_core::personal::{ListDecision, Membership, FAVOURITES, WATCHLIST};
@@ -21,7 +22,6 @@ use heronite_watch_core::pull::{ListAnswer, Pulled, RemoteMembership, RemotePosi
 use heronite_watch_core::sync_rules::{reconcile, Action, Local, Remote, Seen};
 use heronite_watch_core::tracker::{AnimeIds, Delivery, ListChange, TrackedTitle, TrackedView};
 use heronite_watch_core::types::{EpisodeProgress, MovieProgress, Origin};
-use heronite_watch_anilist::AnilistPull;
 use heronite_watch_mal::MalPull;
 use heronite_watch_simkl::pull::SimklPull;
 use heronite_watch_state::import as cursor;
@@ -453,7 +453,8 @@ fn apply_with(
 
     store::update_movies(app, |movies| {
         for watch in &watches {
-            let Some(key) = key_of(&watch.title, &bridge, |ids| local_match(&bridge, ids, movies.progress.iter().map(|r| r.id.as_str()))) else {
+            let Some(key) = key_of(&watch.title, &bridge, |ids| local_match(&bridge, ids, movies.progress.iter().map(|r| r.id.as_str())))
+            else {
                 continue;
             };
             let imdb = key.as_str();
@@ -570,7 +571,9 @@ fn apply_with(
             }
         }
         for position in &positions {
-            let Some(key) = key_of(&position.title, &bridge, |ids| local_match(&bridge, ids, movies.progress.iter().map(|r| r.id.as_str()))) else {
+            let Some(key) =
+                key_of(&position.title, &bridge, |ids| local_match(&bridge, ids, movies.progress.iter().map(|r| r.id.as_str())))
+            else {
                 continue;
             };
             let imdb = key.as_str();
@@ -677,7 +680,8 @@ fn apply_lists(
             .map(|rows| {
                 rows.iter()
                     .filter_map(|m| {
-                        let local = |ids: &AnimeIds| local_match(bridge, ids, local_items(&library, kind).iter().map(|item| item.id.as_str()));
+                        let local =
+                            |ids: &AnimeIds| local_match(bridge, ids, local_items(&library, kind).iter().map(|item| item.id.as_str()));
                         key_of(&m.title, bridge, local).map(|key| (key, *m))
                     })
                     .collect()
@@ -805,7 +809,9 @@ fn key_of(title: &TrackedTitle, bridge: &Bridge, local: impl Fn(&AnimeIds) -> Op
         return Some(imdb.to_owned());
     }
     let ids = ids?;
-    [("anilist", ids.anilist), ("kitsu", ids.kitsu), ("mal", ids.mal)].into_iter().find_map(|(space, id)| id.map(|id| format!("{space}:{id}")))
+    [("anilist", ids.anilist), ("kitsu", ids.kitsu), ("mal", ids.mal)]
+        .into_iter()
+        .find_map(|(space, id)| id.map(|id| format!("{space}:{id}")))
 }
 
 /// The local anime key (a record's or a shelf entry's id) that names the same
@@ -1036,7 +1042,12 @@ impl Notes {
 
 /// A local list entry as a tracker's title: what a push is about when the
 /// provider has never mentioned it.
-fn local_tracked(library: &heronite_watch_core::personal::PersonalLibrary, kind: &str, imdb: &str, bridge: &Bridge) -> Option<TrackedTitle> {
+fn local_tracked(
+    library: &heronite_watch_core::personal::PersonalLibrary,
+    kind: &str,
+    imdb: &str,
+    bridge: &Bridge,
+) -> Option<TrackedTitle> {
     local_items(library, kind).iter().find(|item| item.id == imdb).map(|item| {
         // An anime entry is named by its anime id, never passed off as an IMDb
         // one, and by every other id the import has learned for it.
@@ -2001,7 +2012,12 @@ mod tests {
         let app = app(root.path());
         // Planned from a title played elsewhere: one id, no bridge to MAL's.
         let mut library = heronite_watch_state::personal::read(&app);
-        library.add_watchlist(&ShelfTitle { id: "anilist:21".into(), kind: "series".into(), name: "One Piece".into(), ..ShelfTitle::default() });
+        library.add_watchlist(&ShelfTitle {
+            id: "anilist:21".into(),
+            kind: "series".into(),
+            name: "One Piece".into(),
+            ..ShelfTitle::default()
+        });
         heronite_watch_state::personal::write(&app, &library).unwrap();
 
         let arm = Arm(r#"{"anilist":21,"myanimelist":21,"kitsu":12}"#, Default::default());
@@ -2064,8 +2080,18 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let app = app(root.path());
         let mut library = heronite_watch_state::personal::read(&app);
-        library.add_favourite(&ShelfTitle { id: "anilist:21".into(), kind: "series".into(), name: "One Piece".into(), ..ShelfTitle::default() });
-        library.add_watchlist(&ShelfTitle { id: "anilist:30".into(), kind: "series".into(), name: "Other".into(), ..ShelfTitle::default() });
+        library.add_favourite(&ShelfTitle {
+            id: "anilist:21".into(),
+            kind: "series".into(),
+            name: "One Piece".into(),
+            ..ShelfTitle::default()
+        });
+        library.add_watchlist(&ShelfTitle {
+            id: "anilist:30".into(),
+            kind: "series".into(),
+            name: "Other".into(),
+            ..ShelfTitle::default()
+        });
         heronite_watch_state::personal::write(&app, &library).unwrap();
         for provider in ["anilist", "mal"] {
             let (report, _) = apply(&app, provider, &whole_of(Vec::new()), None, &BTreeMap::new()).unwrap();

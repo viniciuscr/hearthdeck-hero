@@ -1548,8 +1548,7 @@ fn anime_rows(d: &SettingsPage, account: AnimeAccount) -> Vec<Row> {
     if let Some(question) = account.confirm_question(d) {
         return vec![
             Row::action(account.row("confirm"), tr!("Confirm")).desc(question),
-            Row::action(account.row("discard"), tr!("Discard"))
-                .desc(tr!("If that is not you, discard it: another page may have sent it.")),
+            Row::action(account.row("discard"), tr!("Discard")).desc(tr!("If that is not you, discard it: another page may have sent it.")),
         ];
     }
     let hint: String = match &d.watch.notice {
@@ -1634,8 +1633,7 @@ pub fn adopt_anilist_token(app: heronite_data::paths::AppPaths, cx: &mut Context
             return;
         }
         this.update(cx, |d, cx| {
-            d.watch.anilist_name =
-                heronite_watch::anilist_sign_in::session(&d.ctx.app).map(|viewer| SharedString::from(viewer.name));
+            d.watch.anilist_name = heronite_watch::anilist_sign_in::session(&d.ctx.app).map(|viewer| SharedString::from(viewer.name));
             d.watch.anilist_pending = None;
             after_anime_sign_in(d, cx);
             cx.notify();
@@ -1838,19 +1836,15 @@ fn addons_section(d: &SettingsPage, cx: &mut Context<SettingsPage>) -> Div {
     let mut card = card_box().py(px(12.)).px(px(14.)).gap(px(6.));
     for (index, url) in d.watch.addons.iter().enumerate() {
         card = card.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .child(div().text_size(px(13.5)).child(addon_host(url)))
-                .child(action_button(
+            div().flex().items_center().justify_between().gap(px(12.)).child(div().text_size(px(13.5)).child(addon_host(url))).child(
+                action_button(
                     format!("watch-addon-remove-{index}"),
                     ButtonKind::Ghost,
                     tr!("Remove"),
                     true,
                     cx.listener(move |d, _, _, cx| remove_addon(d, index, cx)),
-                )),
+                ),
+            ),
         );
     }
     card = card.child(div().flex().items_center().child(action_button(
@@ -2254,10 +2248,9 @@ pub(crate) fn source_rows(d: &SettingsPage) -> Vec<Row> {
     }
     let hint: String = match &d.watch.notice {
         Some(notice) => notice.to_string(),
-        None => tr!(
-            "Stream addons you add here are asked for streams, with or without a Stremio account. Heronite ships none."
-        )
-        .to_string(),
+        None => {
+            tr!("Stream addons you add here are asked for streams, with or without a Stremio account. Heronite ships none.").to_string()
+        }
     };
     rows.push(Row::action("watch-addon-add", tr!("Add from clipboard")).desc(hint));
 

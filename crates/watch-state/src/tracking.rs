@@ -282,11 +282,9 @@ fn same_title(one: &TrackedTitle, other: &TrackedTitle) -> bool {
 
 /// Whether this target was delivered inside `window` — the echo test.
 pub fn pushed_within(file: &TrackingFile, title: &TrackedTitle, view: &TrackedView, window: chrono::Duration, now: DateTime<Utc>) -> bool {
-    file.pushed.iter().any(|record| {
-        record.view == *view
-            && same_title(&record.title, title)
-            && now.signed_duration_since(record.delivered_at) < window
-    })
+    file.pushed
+        .iter()
+        .any(|record| record.view == *view && same_title(&record.title, title) && now.signed_duration_since(record.delivered_at) < window)
 }
 
 /// Whether a title or episode still has an event the outbox is working on. A
@@ -610,7 +608,13 @@ mod sync_tests {
         let mut file = TrackingFile::default();
         record_pushed(
             &mut file,
-            &TrackEvent { seq: 1, at: Utc::now(), title: sent, view: TrackedView::Episode { season: 1, number: 3 }, watch: TrackedWatch::Watched },
+            &TrackEvent {
+                seq: 1,
+                at: Utc::now(),
+                title: sent,
+                view: TrackedView::Episode { season: 1, number: 3 },
+                watch: TrackedWatch::Watched,
+            },
             Utc::now(),
         );
         let window = chrono::Duration::minutes(5);

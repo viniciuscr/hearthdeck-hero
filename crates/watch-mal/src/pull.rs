@@ -183,11 +183,8 @@ impl Row {
             year: node.start_season.and_then(|season| season.year).map(|year| year.to_string()),
             anime: Some(AnimeIds { mal: Some(node.id), ..AnimeIds::default() }),
         };
-        let at = list_status
-            .updated_at
-            .as_deref()
-            .and_then(|at| DateTime::parse_from_rfc3339(at.trim()).ok())
-            .map(|at| at.with_timezone(&Utc));
+        let at =
+            list_status.updated_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at.trim()).ok()).map(|at| at.with_timezone(&Utc));
         match list_status.status.as_str() {
             "plan_to_watch" => pulled.memberships.push(RemoteMembership { title, list: "watchlist".into(), member: true }),
             "completed" if movie => pulled.watches.push(RemoteWatch { title, view: TrackedView::Movie, at }),

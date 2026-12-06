@@ -182,7 +182,9 @@ fn was_handled(app: &AppPaths, token: &str) -> bool {
 }
 
 fn mark_handled(app: &AppPaths, token: &str) {
-    if let Err(error) = std::fs::create_dir_all(&app.config).and_then(|()| std::fs::write(app.config.join(HANDLED_FILE), fingerprint(token))) {
+    if let Err(error) =
+        std::fs::create_dir_all(&app.config).and_then(|()| std::fs::write(app.config.join(HANDLED_FILE), fingerprint(token)))
+    {
         log::warn!("remembering the AniList token file was read: {error}");
     }
 }

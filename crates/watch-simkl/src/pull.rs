@@ -361,8 +361,13 @@ fn series_title(media: Media) -> Option<TrackedTitle> {
     }
     let anime = media.ids.anime();
     let name = media.title.trim();
-    (!anime.is_empty() && !name.is_empty())
-        .then(|| TrackedTitle { imdb: None, kind: "series".into(), title: name.to_owned(), year: None, anime: Some(anime) })
+    (!anime.is_empty() && !name.is_empty()).then(|| TrackedTitle {
+        imdb: None,
+        kind: "series".into(),
+        title: name.to_owned(),
+        year: None,
+        anime: Some(anime),
+    })
 }
 
 #[derive(Deserialize)]

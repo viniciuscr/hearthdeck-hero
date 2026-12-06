@@ -94,7 +94,10 @@ impl AnimeIds {
     /// whatever their names say (a 1999 series and its 2011 remake share one).
     pub fn conflicts(&self, other: &Self) -> bool {
         let differ = |a: Option<u64>, b: Option<u64>| matches!((a, b), (Some(a), Some(b)) if a != b);
-        differ(self.anilist, other.anilist) || differ(self.kitsu, other.kitsu) || differ(self.mal, other.mal) || differ(self.anidb, other.anidb)
+        differ(self.anilist, other.anilist)
+            || differ(self.kitsu, other.kitsu)
+            || differ(self.mal, other.mal)
+            || differ(self.anidb, other.anidb)
     }
 
     /// Fills the ids this one lacks from `other`.
