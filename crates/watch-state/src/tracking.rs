@@ -331,7 +331,13 @@ mod tests {
         TrackEvent {
             seq: 0,
             at: Utc::now(),
-            title: TrackedTitle { imdb: Some("tt1".into()), kind: "series".into(), title: "A Show".into(), year: Some("2011".into()) },
+            title: TrackedTitle {
+                imdb: Some("tt1".into()),
+                kind: "series".into(),
+                title: "A Show".into(),
+                year: Some("2011".into()),
+                anime: None,
+            },
             view,
             watch,
         }
@@ -499,7 +505,7 @@ mod sync_tests {
     use heronite_watch_core::tracker::TrackedWatch;
 
     fn title() -> TrackedTitle {
-        TrackedTitle { imdb: Some("tt1".into()), kind: "series".into(), title: "A Show".into(), year: Some("2011".into()) }
+        TrackedTitle { imdb: Some("tt1".into()), kind: "series".into(), title: "A Show".into(), year: Some("2011".into()), anime: None }
     }
 
     fn event() -> TrackEvent {

@@ -358,7 +358,13 @@ mod tests {
 
     fn list_change(kind: &str, list: &str, member: bool) -> ListChange {
         ListChange {
-            title: TrackedTitle { imdb: Some("tt1".into()), kind: kind.into(), title: "A Film".into(), year: Some("2010".into()) },
+            title: TrackedTitle {
+                imdb: Some("tt1".into()),
+                kind: kind.into(),
+                title: "A Film".into(),
+                year: Some("2010".into()),
+                anime: None,
+            },
             list: list.into(),
             member,
         }
@@ -434,7 +440,13 @@ mod tests {
         TrackEvent {
             seq: 1,
             at: Utc.with_ymd_and_hms(2026, 5, 1, 20, 0, 0).unwrap(),
-            title: TrackedTitle { imdb: Some("tt1".into()), kind: "movie".into(), title: "A Film".into(), year: Some("2010".into()) },
+            title: TrackedTitle {
+                imdb: Some("tt1".into()),
+                kind: "movie".into(),
+                title: "A Film".into(),
+                year: Some("2010".into()),
+                anime: None,
+            },
             view: TrackedView::Movie,
             watch,
         }
@@ -445,7 +457,11 @@ mod tests {
             seq: 2,
             at: Utc.with_ymd_and_hms(2026, 5, 1, 20, 0, 0).unwrap(),
             title: TrackedTitle {
-                imdb: Some("tt1".into()), kind: "series".into(), title: "A Show".into(), year: Some("2011–2019".into())
+                imdb: Some("tt1".into()),
+                kind: "series".into(),
+                title: "A Show".into(),
+                year: Some("2011–2019".into()),
+                anime: None,
             },
             view: TrackedView::Episode { season: 1, number: 2 },
             watch,

@@ -24,6 +24,71 @@ pub struct TrackedTitle {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<String>,
+    /// The anime databases' ids, for a title known there (an episode of
+    /// `kitsu:12` played from the Anime tab): what an anime tracker (AniList,
+    /// MyAnimeList, Simkl's anime path) matches by. Its episode is the view's
+    /// `number`, counted within that entry, which is how those trackers count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anime: Option<AnimeIds>,
+}
+
+/// One anime's ids in the anime databases. Any of them may be missing; one is
+/// enough for a tracker that knows that database.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnimeIds {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kitsu: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anilist: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mal: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anidb: Option<u64>,
+}
+
+impl AnimeIds {
+    /// The ids a title or video id names by its prefix: `kitsu:12`,
+    /// `kitsu:12:5` (an episode), `anilist:21`, `mal:21`, `anidb:69`. Anything
+    /// else (an IMDb id, a provider's own id) names none.
+    pub fn of_id(id: &str) -> Option<Self> {
+        let mut parts = id.trim().split(':');
+        let (space, number) = (parts.next()?, parts.next()?.parse::<u64>().ok()?);
+        let mut ids = Self::default();
+        match space {
+            "kitsu" => ids.kitsu = Some(number),
+            "anilist" => ids.anilist = Some(number),
+            "mal" => ids.mal = Some(number),
+            "anidb" => ids.anidb = Some(number),
+            _ => return None,
+        }
+        Some(ids)
+    }
+
+    /// The episode an anime video id names (`kitsu:12:5` → 5), counted within
+    /// that entry.
+    pub fn episode_of(video: &str) -> Option<u32> {
+        let mut parts = video.trim().split(':');
+        let space = parts.next()?;
+        if !matches!(space, "kitsu" | "anilist" | "mal" | "anidb") {
+            return None;
+        }
+        parts.next()?;
+        parts.next()?.parse().ok()
+    }
+
+    /// Whether no database is named.
+    pub fn is_empty(&self) -> bool {
+        self.kitsu.is_none() && self.anilist.is_none() && self.mal.is_none() && self.anidb.is_none()
+    }
+
+    /// Fills the ids this one lacks from `other`.
+    pub fn fill(&mut self, other: &Self) {
+        self.kitsu = self.kitsu.or(other.kitsu);
+        self.anilist = self.anilist.or(other.anilist);
+        self.mal = self.mal.or(other.mal);
+        self.anidb = self.anidb.or(other.anidb);
+    }
 }
 
 /// Which part of a title the event is about.
@@ -87,7 +152,10 @@ impl TrackEvent {
         }
         match (&self.title.imdb, &other.title.imdb) {
             (Some(one), Some(two)) => one == two,
-            _ => self.title.title == other.title.title,
+            _ => match (&self.title.anime, &other.title.anime) {
+                (Some(one), Some(two)) if !one.is_empty() && one == two => true,
+                _ => self.title.title == other.title.title,
+            },
         }
     }
 }
@@ -143,7 +211,13 @@ mod tests {
         TrackEvent {
             seq: 1,
             at: Utc::now(),
-            title: TrackedTitle { imdb: imdb.map(str::to_owned), kind: "series".into(), title: name.into(), year: Some("2011".into()) },
+            title: TrackedTitle {
+                imdb: imdb.map(str::to_owned),
+                kind: "series".into(),
+                title: name.into(),
+                year: Some("2011".into()),
+                anime: None,
+            },
             view,
             watch,
         }
@@ -171,5 +245,32 @@ mod tests {
         // When only one side carries an id the name decides: the same library
         // record either has one or not, so folding by name loses nothing.
         assert!(first.same_target(&event(Some("tt1"), "A Film", TrackedView::Movie, TrackedWatch::Watched)));
+    }
+}
+
+#[cfg(test)]
+mod anime_tests {
+    use super::*;
+
+    #[test]
+    fn an_anime_id_names_its_database_and_an_episode_its_number() {
+        assert_eq!(AnimeIds::of_id("kitsu:12").unwrap().kitsu, Some(12));
+        assert_eq!(AnimeIds::of_id("kitsu:12:5").unwrap().kitsu, Some(12));
+        assert_eq!(AnimeIds::of_id("anilist:21").unwrap().anilist, Some(21));
+        assert_eq!(AnimeIds::of_id("mal:21").unwrap().mal, Some(21));
+        assert!(AnimeIds::of_id("tt0388629").is_none());
+        assert!(AnimeIds::of_id("tt0388629:1:2").is_none());
+        assert!(AnimeIds::of_id("kitsu:abc").is_none());
+        assert_eq!(AnimeIds::episode_of("kitsu:12:5"), Some(5));
+        assert_eq!(AnimeIds::episode_of("kitsu:12"), None);
+        assert_eq!(AnimeIds::episode_of("tt1:1:2"), None);
+    }
+
+    #[test]
+    fn an_old_record_without_anime_ids_still_reads() {
+        let title: TrackedTitle = serde_json::from_str(r#"{"imdb":"tt1","kind":"movie","title":"A Film"}"#).unwrap();
+        assert_eq!(title.anime, None);
+        let written = serde_json::to_string(&title).unwrap();
+        assert!(!written.contains("anime"), "{written}");
     }
 }

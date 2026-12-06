@@ -334,7 +334,7 @@ impl ShowRow {
 /// A show's title, with the kind a tracker needs.
 fn series_title(media: Media) -> Option<TrackedTitle> {
     let imdb = media.ids.imdb?.trim().to_owned();
-    (!imdb.is_empty()).then(|| TrackedTitle { imdb: Some(imdb), kind: "series".into(), title: media.title, year: None })
+    (!imdb.is_empty()).then(|| TrackedTitle { imdb: Some(imdb), kind: "series".into(), title: media.title, year: None, anime: None })
 }
 
 #[derive(Deserialize)]
@@ -384,7 +384,7 @@ impl Media {
         if imdb.is_empty() {
             return None;
         }
-        Some((TrackedTitle { imdb: Some(imdb), kind: "movie".into(), title: self.title, year: None }, TrackedView::Movie))
+        Some((TrackedTitle { imdb: Some(imdb), kind: "movie".into(), title: self.title, year: None, anime: None }, TrackedView::Movie))
     }
 }
 

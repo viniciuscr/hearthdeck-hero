@@ -163,6 +163,7 @@ pub fn set_watched(app: &AppPaths, mark: &Mark<'_>, watched: bool) -> Result<()>
             kind: mark.kind.to_owned(),
             title: mark.name.to_owned(),
             year: mark.year.map(str::to_owned),
+            anime: None,
         },
         mark.target.view(),
         if watched { TrackedWatch::Watched } else { TrackedWatch::Unwatched },

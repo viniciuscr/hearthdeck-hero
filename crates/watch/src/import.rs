@@ -769,6 +769,7 @@ fn local_tracked(library: &heronite_watch_core::personal::PersonalLibrary, kind:
         kind: item.kind.clone(),
         title: item.name.clone(),
         year: item.release.clone(),
+        anime: None,
     })
 }
 
@@ -851,7 +852,7 @@ mod tests {
     }
 
     fn title(imdb: &str) -> TrackedTitle {
-        TrackedTitle { imdb: Some(imdb.into()), kind: "movie".into(), title: "A Film".into(), year: None }
+        TrackedTitle { imdb: Some(imdb.into()), kind: "movie".into(), title: "A Film".into(), year: None, anime: None }
     }
 
     fn watch(imdb: &str) -> RemoteWatch {

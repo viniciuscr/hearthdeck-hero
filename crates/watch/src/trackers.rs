@@ -389,7 +389,19 @@ fn describe(event: &TrackEvent) -> String {
 
 fn title_of(request: &PlaybackRequest) -> TrackedTitle {
     let name = if request.name.trim().is_empty() { request.title.clone() } else { request.name.clone() };
-    TrackedTitle { imdb: request.imdb.clone(), kind: request.kind.clone(), title: name, year: request.year.clone() }
+    TrackedTitle {
+        imdb: request.imdb.clone(),
+        kind: request.kind.clone(),
+        title: name,
+        year: request.year.clone(),
+        anime: anime_of(&request.id),
+    }
+}
+
+/// The anime databases' ids a title's own id names (`kitsu:12`), for the anime
+/// trackers; `None` for an IMDb or a provider's own id.
+fn anime_of(id: &str) -> Option<heronite_watch_core::tracker::AnimeIds> {
+    heronite_watch_core::tracker::AnimeIds::of_id(id)
 }
 
 /// Which part of the title the request played. A series without its episode's
@@ -429,6 +441,7 @@ fn event_of_session(session: &WatchSession) -> Option<TrackEvent> {
             kind: session.kind.clone(),
             title,
             year: session.year.clone(),
+            anime: anime_of(&session.id),
         },
         view,
         watch: TrackedWatch::Watched,
@@ -554,7 +567,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let app = app(dir.path());
         sign_in(&app);
-        let title = TrackedTitle { imdb: Some("tt1".into()), kind: "movie".into(), title: "A Film".into(), year: None };
+        let title = TrackedTitle { imdb: Some("tt1".into()), kind: "movie".into(), title: "A Film".into(), year: None, anime: None };
         record_manual(&app, title.clone(), TrackedView::Movie, TrackedWatch::Watched);
         record_manual(&app, title, TrackedView::Movie, TrackedWatch::Unwatched);
         let file = tracking::read(&app);
@@ -567,7 +580,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let app = app(dir.path());
         sign_in(&app);
-        let show = TrackedTitle { imdb: Some("tt1".into()), kind: "series".into(), title: "A Show".into(), year: None };
+        let show = TrackedTitle { imdb: Some("tt1".into()), kind: "series".into(), title: "A Show".into(), year: None, anime: None };
         record_manual(&app, show, TrackedView::Movie, TrackedWatch::Watched);
         assert!(tracking::read(&app).events.is_empty(), "a film's mark on a show would be posted as a movie entry");
     }
