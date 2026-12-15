@@ -30,6 +30,8 @@ pub(in crate::collection::console::watch_page) enum Slot {
 }
 
 impl Slot {
+    const COUNT: usize = 5;
+
     fn index(self) -> usize {
         self as usize
     }
@@ -38,7 +40,7 @@ impl Slot {
 /// The extension sections by [`Slot`], in the order the person sees them.
 #[derive(Default)]
 pub(in crate::collection::console::watch_page) struct WatchExtSections {
-    slots: [Vec<AnyElement>; 5],
+    slots: [Vec<AnyElement>; Slot::COUNT],
 }
 
 impl WatchExtSections {
@@ -63,14 +65,6 @@ fn slot_of(after: Option<Section>) -> Slot {
         Some(Section::Details) => Slot::AfterFacts,
         Some(_) => Slot::End,
     }
-}
-
-/// Whether `ext_id` offers a Focus widget; those are drawn by upstream's
-/// widget host, so their published values must not be drawn a second time.
-fn has_focus_widget(ext_id: &str) -> bool {
-    crate::ui::hui::cached_manifests()
-        .iter()
-        .any(|manifest| manifest.id == ext_id && manifest.contributes.widgets.iter().any(|w| w.targets.contains(&WidgetTarget::Focus)))
 }
 
 /// One extension block in the film page's console style.
@@ -111,6 +105,14 @@ impl CollectionView {
         // Extensions that publish values without a Focus widget have no
         // upstream widget to draw: keep their old block at the end.
         if let Some(data) = crate::services::extensions::theme_data(Some(key)) {
+            let manifests = crate::ui::hui::cached_manifests();
+            // A Focus widget's published values are already drawn by upstream's
+            // widget host (live, or as its fallback), so do not repeat them.
+            let has_focus_widget = |ext_id: &str| {
+                manifests.iter().any(|manifest| {
+                    manifest.id == ext_id && manifest.contributes.widgets.iter().any(|w| w.targets.contains(&WidgetTarget::Focus))
+                })
+            };
             for ext_id in published(&data).into_iter().filter(|id| !has_focus_widget(id)) {
                 let Some(rows) = crate::collection::grid::ext_data_rows(ext_id, Some(&data)) else { continue };
                 let title = SharedString::from(crate::ui::hui::ext_display_name(ext_id));

@@ -72,6 +72,14 @@ pub(super) enum Item {
     Provider,
 }
 
+/// The Filters panel body: its rows in draw order, where each focusable item
+/// sits among them (for the scroll), and the count shown in the header.
+pub(super) struct FilterBody {
+    pub children: Vec<AnyElement>,
+    pub places: Vec<(Item, usize)>,
+    pub count: SharedString,
+}
+
 /// The panel's focus (index in [`CollectionView::filter_items`]) and its
 /// scroll, for a tall interface where the rows do not all fit.
 #[derive(Default)]
@@ -416,7 +424,8 @@ impl CollectionView {
                     .when(search.is_empty(), |d| d.opacity(0.6))
                     .child(if search.is_empty() { SharedString::from(placeholder) } else { format!("{search}\u{2502}").into() }),
             );
-        let (children, places, count): (Vec<AnyElement>, Vec<(Item, usize)>, SharedString) = if self.space == Space::Watch {
+        // Fork-Seam: F-008 — Watch tabs supply their own rows to the shared panel.
+        let FilterBody { children, places, count } = if self.space == Space::Watch {
             self.watch_filters_body(focus, &items, target, &spec, field.into_any_element())
         } else {
             let to = |item: Item, then: &[Pad]| -> Vec<Pad> { clicks(&items, at, item, then) };
@@ -492,7 +501,7 @@ impl CollectionView {
                 children.push(pick_row(p));
             }
             let count = tr!("{shown} of {total} games", shown, total = counts[0]).into();
-            (children, places, count)
+            FilterBody { children, places, count }
         };
         let nav = self.console.filters.as_mut()?;
         if std::mem::take(&mut nav.reveal) {

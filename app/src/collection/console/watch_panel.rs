@@ -8,7 +8,7 @@ use heronite_data::console_theme::TabSpec;
 use heronite_i18n::{tr, trc};
 use heronite_watch::catalog::{CatalogDescriptor, CatalogSort};
 
-use super::filters::{clicks, segments, Item};
+use super::filters::{clicks, segments, FilterBody, Item};
 use super::layouts::WATCH_SORT;
 use crate::collection::CollectionView;
 use crate::console::kit::{self, u};
@@ -31,7 +31,7 @@ impl CollectionView {
         target: usize,
         spec: &TabSpec,
         field: AnyElement,
-    ) -> (Vec<AnyElement>, Vec<(Item, usize)>, SharedString) {
+    ) -> FilterBody {
         let games = self.console_games(&spec.source);
         let genres = watch_sources::genres(&games);
         let providers = watch_sources::providers(&games);
@@ -190,7 +190,7 @@ impl CollectionView {
             }
         }
         let count = tr!("{shown} of {total} titles", shown, total = games.len()).into();
-        (children, places, count)
+        FilterBody { children, places, count }
     }
 
     /// The catalogs a Watch tab browses, named as the panel names them: a

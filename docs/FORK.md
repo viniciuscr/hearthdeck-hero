@@ -399,8 +399,9 @@ date, upstream commit, files, and resolution.
     list, opened by A. Its file is taken, and the fork's Watch panel re-applied on
     top (F-008): `Item::{Catalog, Filter(usize), Sort, Kind, Genre, Provider}`
     beside upstream's `Pick`, the catalogue path's early returns, and the Watch
-    rows in the pad's match and hints. `render_console_filters` dispatches Watch
-    to `watch_panel::render_watch_filters`; `filters_hints` lost its Watch-only
+    rows in the pad's match and hints. `render_console_filters` draws the Watch
+    rows through the shared panel scaffold (since 2026-12-15,
+    `watch_panel::watch_filters_body`); `filters_hints` lost its Watch-only
     "Media type" branch (A on the search field is "Type" in both spaces).
   - `app/src/collection/console/layouts/grid.rs`: upstream's `Filters` gained
     `store`, `system` and `genre` (by name) and `SORT` grew a fourth order; the

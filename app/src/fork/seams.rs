@@ -140,7 +140,7 @@ const SEAMS: &[Seam] = &[
         file: "app/src/collection/console/filters.rs",
         register: &["F-008"],
         sites: &["Fork-Seam: F-008", "Item::Provider", "self.watch_filters_body("],
-        why: "the Filters panel: a Watch tab lists the fork's own fields (catalogue, media type, sort, genre, provider) and draws its own panel",
+        why: "the Filters panel: a Watch tab lists the fork's own fields (catalogue, media type, sort, genre, provider) through the shared panel scaffold",
     },
     Seam {
         file: "app/src/collection/console/layouts/grid.rs",
