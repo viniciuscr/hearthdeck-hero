@@ -8,6 +8,7 @@
   "API keys are left out": "As chaves de API ficam de fora",
   "AUR packages are updated by your AUR helper, not by Heronite.": "Os pacotes do AUR são atualizados pelo seu AUR helper, não pelo Heronite.",
   "COPR packages are updated by your package manager, not by Heronite.": "Os pacotes do COPR são atualizados pelo seu gerenciador de pacotes, não pelo Heronite.",
+  "Nix packages are updated by Nix, not by Heronite.": "Os pacotes do Nix são atualizados pelo Nix, não pelo Heronite.",
   "Scoop updates this copy, not Heronite.": "O Scoop atualiza esta cópia, não o Heronite.",
   "All captures are compressed": "Todas as capturas estão compactadas",
   "An update is installed: restart to use it": "Uma atualização foi instalada: reinicie para usá-la",
@@ -618,5 +619,7 @@
   "Restored {title}.": "{title} restaurado.",
   "Restoring…": "Restaurando…",
   "{n} game of a store or launcher to bring back": "{n} jogo de uma loja ou launcher para trazer de volta",
-  "{n} games of a store or launcher to bring back": "{n} jogos de uma loja ou launcher para trazer de volta"
+  "{n} games of a store or launcher to bring back": "{n} jogos de uma loja ou launcher para trazer de volta",
+  "Data from IGDB via LizardByte GameDB. Experimental keyless PC game metadata, matched by store ID or exact title and release year when known.": "Dados do IGDB via LizardByte GameDB. Metadados experimentais de jogos de PC, sem chave de API, identificados pelo ID da loja ou pelo título exato e ano de lançamento quando conhecido.",
+  "Data from IGDB via LizardByte GameDB": "Dados do IGDB via LizardByte GameDB"
 }

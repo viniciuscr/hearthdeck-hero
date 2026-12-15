@@ -46,6 +46,7 @@ const INDEX: &[(Section, &[&str])] = &[
             "Stay hidden when a shortcut starts a game",
             "Start Steam in the background",
             "Close Steam when the game ends",
+            "Count play time only while the game is in focus",
             "Game shortcuts",
             "Add desktop shortcuts automatically",
             "Add games to start menu automatically",
@@ -256,7 +257,17 @@ const INDEX: &[(Section, &[&str])] = &[
             "Clear preview cache",
         ],
     ),
-    (Section::QuickLauncher, &["How it works", "Opening it", "Keyboard shortcut", "Open from a key of the desktop", "Try it"]),
+    (
+        Section::QuickLauncher,
+        &[
+            "How it works",
+            "Opening it",
+            "Keyboard shortcut",
+            "Disable the shortcut while a game is running",
+            "Open from a key of the desktop",
+            "Try it",
+        ],
+    ),
     (Section::Extensions, &["Configuration", "Permissions & Access", "UI & Activity"]),
     (
         Section::Replay,
@@ -406,7 +417,9 @@ const DEFAULTS_INDEX: &[(Tab, &[&str])] = &[
             "FPS limit",
             "Maximum FPS",
             "Frame generation",
-            "Lossless Scaling frame generation",
+            "MAKO FG",
+            "Lossless Scaling (lsfg-vk)",
+            "MAKO overlay",
             "Wine FSR",
             "gamescope",
             "Image",
@@ -624,6 +637,11 @@ mod tests {
         assert_eq!(defaults.settings[0], Setting { label: "Wayland driver", tab: Some(Tab::Compatibility) });
         // The section's own name wins over its settings.
         assert_eq!(search("downloads")[0].pick(), Pick::Section(Section::Downloads));
+        // Frame generation, by its methods' names and in Portuguese.
+        assert_eq!(labels("mako", Section::GameDefaults)[0], "MAKO FG");
+        assert_eq!(labels("fg", Section::GameDefaults)[0], "MAKO FG");
+        assert_eq!(labels("frame generation", Section::GameDefaults)[0], "Frame generation");
+        assert!(sections("geração de quadros").contains(&Section::GameDefaults));
         // At most a few settings per section.
         assert!(search("a").iter().all(|h| h.settings.len() <= SHOWN));
     }

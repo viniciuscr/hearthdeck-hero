@@ -78,14 +78,49 @@ with the internet) get a "Sensitive access" badge. Ask only for what you use.
 | Table | Keys |
 | --- | --- |
 | `[permissions.network]` | `hosts = ["api.example.org", "*.example.org"]`, `rate = "2/s"`, `cookies`, `local = { origins_from = ["serverUrl"], tls = "pin-first-use" }` |
-| `[permissions.files]` | `pick = [{ id, kind = "file"\|"folder", access = "read"\|"read-write"\|"read+trash", purpose }]`, `export` |
+| `[permissions.files]` | `pick = [{ id, kind = "file"\|"folder", access = "read"\|"read-write"\|"read+trash", purpose, grant = "self"\|"parent" }]`, `export` |
 | `[permissions.library]` | `read = ["games","playtime","activity","art","notes","paths","hidden"]`, `write = ["status","categories","metadata","favourite","rating","notes"]`, `create = ["sideload"]`, `store` |
 | `[permissions.launch]` | `observe`, `hook`, `veto`, `control` |
 | `[permissions.auth]` | `web_login = [{ id, start, done, session_for }]`, `secrets`, `oauth` |
 | `[permissions.images]` | `render`, `palette` |
 | `[permissions.background]` | `every = "1h"` (at least 15 minutes), `while_playing` |
 | `[permissions.ui]` | `layout` |
+| `[permissions.system]` | `hardware`: what the computer is (`system.hardware`) |
 | `[permissions.optional]` | `list = ["network.hosts", "files.pick.source"]`: asked when first used, not at install |
+
+A `file` pick with `grant = "parent"` grants the **folder the chosen file is
+in**, with the pick's access: for a file that needs the ones beside it (a
+game's executable and its data). The installer and the picker say so, and
+the pick ranks as a folder's. `files.pick` then answers
+`{ handle, rel, name, kind: "folder", access }`, `rel` being the chosen file
+inside the folder `handle` grants and `name` the folder's; a `pickFile`
+effect adds `rel` to its answer. A file whose folder would grant too much
+is refused: one at the top of a drive, on a mount point (another drive
+mounted there, as `/media/you/USB` or `/Volumes/X`), directly in the home
+folder or in one of the standard folders (Downloads, Desktop, Documents,
+Pictures, Music, Videos, Public, Templates, the configuration, data and
+cache folders), or in a folder holding one of those. A folder inside them
+is fine: `~/Downloads/Hades/Hades.exe` grants `~/Downloads/Hades`. A
+`folder` pick, or one a `file` setting uses, cannot have
+`grant = "parent"`.
+
+Such a handle (with `read-write` or `read+trash`) may move **its folder
+itself**: `files.moveDir` with `srcRel: ""` (or `"."`), or a `moveDir`
+effect with `src_rel: ""`, moves `D:\Downloads\Hades` into another handle,
+say as `D:\Games\Hades`. The folder is checked again right before (still
+the one granted, not a link or junction, and none of the folders refused
+above); the destination must be another handle, outside the folder. Every
+move holds the folders it touches until it ends, whatever handle reaches
+them: while a folder is moved as a whole nothing is moved into or out of
+it, it is not moved as a whole while something is moved into or out of it,
+and two moves never share a destination ("this folder is being moved",
+"another move into or out of … is under way"). Once the folder is in its
+new place the handle is **revoked** (the answer's `rel` is where it now is
+in the destination handle; pick again to reach it through this one): also when the copy across drives is in
+place but the source could not be removed. A move refused, failed or
+cancelled before that leaves the folder whole and the handle as it was. A
+picked folder or a setting's folder never moves itself: `srcRel: ""` is
+refused there ("cannot move the granted root folder itself").
 
 ### Contributions
 
@@ -111,6 +146,13 @@ system keyring), `number`, `switch`, `select`, `multiselect` (with
 `options_from = "heronite:statuses"` and friends), `local-origin`, `url`,
 `folder`, `file` (with a `pick` and `filters`), `list`, `table`, `button`
 (runs an action), `status`, `info`, `link`, `view` (opens a surface).
+
+A top-level `folder` field may suggest a folder with `default = "downloads"`
+(or `"documents"`, `"desktop"`, `"pictures"`, `"home"`; never a path). It is
+not a value: the setting stays empty, and while it is, Settings shows a
+"Use Downloads" button beside the picker (when this computer has that
+folder) that grants it in one click, as picking it would. Console mode's
+folder browser opens there.
 
 ## The script
 
@@ -145,15 +187,35 @@ A game, as `games.get` and `games.query` give it: `key`, `title`, `store`,
 `appName`, `steamAppId` (its own, or the one its metadata matched),
 `installed`, `favourite`, `status`, `categories`, `platforms`, `rating`, and
 what the read scopes add (`playtimeMins`, `lastPlayed`, `notes`, ...).
+`installPath` (with `read = ["paths"]`) is where the game lives, as its page
+shows it: a remapped executable, else the install folder an import or a
+sideload gave, else the store's install folder, else its folder name.
 
 Host calls (the permission each needs is in the table above):
-`games.get/query/statuses/categories/smartGroups/sessions/achievements/applyBatch/addLocal`,
-`stats.period`, `http.get/post/request/local`, `files.pick/saveAs/list/stat/readText/readJson/writeText/mkdir/findPrograms/moveDir/trash`,
+`games.get/query/statuses/categories/smartGroups/sessions/achievements/applyBatch/addLocal/findByPath`,
+`stats.period`, `http.get/post/request/local`, `files.pick/saveAs/list/stat/readText/readJson/writeText/mkdir/findPrograms/space/moveDir/trash`,
 `storage.get/set/delete/list` and `storage.game.*`, `settings.get/all/getSecret`,
 `secrets.get/set/delete/has`, `data.set/setGame/publishList`, `store.sync/removeOwned`,
-`launch.start/stop`, `images.palette/render`, `assets.list/readText/readBytes`,
+`launch.start/stop`, `images.palette/render`, `system.hardware`, `assets.list/readText/readBytes`,
 `ui.notify`, `ui.openSurface`, `auth.webLogin`, `auth.openBrowser`,
 `app.navigate/openMetadataEditor/openCovers/openGameSettings`, `log.info/warn/error/debug`.
+A few of them in more detail:
+
+| Call | Arguments | Answer |
+| --- | --- | --- |
+| `files.findPrograms` | `{ handle, rel?, depth?, max? }`: `depth` 1 to 8 (default 4), `max` 1 to 1,000 (default 256) | `[{ rel, name, size, depth }]`, installers and redistributables left out |
+| `files.space` | `{ handle }` | `{ free, total }`: bytes of the disk the picked folder or file is on (`free`: what the user may still write) |
+| `games.addLocal` | `{ title, exePath, workDir?, args?, platform?, coverPath?, handleId }` | `{ key }`. `exePath` and `workDir` are relative to the handle and must exist inside it; `workDir` must be a folder |
+| `games.findByPath` | `{ handle, rel? }` (needs `read = ["games"]`) | the keys of the games whose executable or install folder is that path or inside it; hidden games only with `read = ["hidden"]` |
+| `system.hardware` | none (needs `[permissions.system] hardware = true`) | `{ os: { family, name, version }, cpu: { name, threads }, memoryBytes, gpus: [{ vendor, name, vramBytes }] }`, what Settings → About shows, or `null` when Heronite cannot tell. `family` is `linux` or `windows`; `memoryBytes` is what the system can use (a little less than what is installed); a card's `vramBytes` is `null` unless its driver tells it, and an integrated card's is only what the firmware set aside. On Linux a card's `name` is its chip's in the PCI database, which may list every card made of it (`Radeon RX 470/480/570/570X/580/580X/590`; the chip's codename before it is left out). Nothing in it names the user or the computer |
+
+`[permissions.system] hardware` is new in the Heronite release after 2.1;
+older ones refuse the key, as they refuse any key they do not know. An
+extension that should also run there ships without it, calls
+`system.hardware` in a `try` (refused there, the call throws) and does
+without the answer; a later version adds the permission once that release
+is out.
+
 Calls that open something or act for the user (`ui.openSurface`, `files.pick`,
 `files.saveAs`, `launch.start`, `app.*`, `auth.*`) only work while answering
 something the user did (a click, a command).
@@ -192,7 +254,12 @@ export function onSurface({ surface, phase, state, msg }, ctx) {
   `actions` (up to three `button`s with an `icon`, the label as tooltip)
   sit at the right of that title, like a refresh. Users place it among the
   page's own sections, or switch it off, in Settings → Appearance → Game
-  sections (by default it follows Achievements).
+  sections. Until they do, it follows the section its `default_anchor`
+  names (`default_anchor = "after:game.related"`; `game.overview`,
+  `game.screenshots`, `game.details`, `game.achievements`,
+  `game.timeline`, `game.related`, `game.media` or `game.links`), else
+  Achievements. Heronite 2.1 and older place it after Achievements whatever
+  it names; desktop themes read `default_anchor` in their own layouts.
 - **Nodes**: `stack`, `row`, `section`, `card`, `tabs`, `divider`, `spacer`,
   `text`, `rich` (markdown), `image` (`ext-asset:`, `game-art:<key>`,
   `https://`), `video` (`ext-asset:` or `handle:<picked file>`, `onEnd`),
@@ -205,8 +272,23 @@ export function onSurface({ surface, phase, state, msg }, ctx) {
 - **Effects**: `close`, `toast`, `navigate`, `openSurface`, `schedule`
   (`delay_ms`, `action`), `startJob`, `http` (`request_id`, `method`, `url`),
   `pickFolder` / `pickFile` (`pick_id`, `on_result`), `authWebSignIn`,
-  `openMetadataEditor`, `openCovers`, `openGameSettings`. An answer may hold
-  only effects or state: the surface on screen stays as it is.
+  `openMetadataEditor`, `openCovers`, `openGameSettings`, `moveDir` (below).
+  An answer may hold only effects or state: the surface on screen stays as
+  it is.
+- **Moving a folder**: `moveDir` (`move_id`, `src_handle`, `src_rel`,
+  `dest_handle`, `dest_name`, `on_progress`, `on_done`) does what
+  `files.moveDir` does, with the same access rules, but outside the script:
+  a copy to another drive that takes minutes has no time limit and counts no
+  failure. It is carried out only for an answer to something the user did
+  (a click, a submit); one from a timer's, a job's or a request's answer is
+  refused. While the surface is open, `on_progress` (optional) gets
+  `{ moveId, phase, bytesDone, bytesTotal, filesDone, filesTotal }` (`phase`:
+  `scanning`, `copying`, `verifying`, `removing`; a few times a second at
+  most) and `on_done` gets `{ moveId, ok: true, rel }` or
+  `{ moveId, ok: false, error }`. A move on the same drive is one rename.
+  `src_rel` `""` moves the whole folder of a `grant = "parent"` handle and
+  then revokes it (see `grant = "parent"` above). At most 8 per answer. If the extension is turned off during a copy, the copy
+  is removed and the source stays whole.
 
 ## Limits
 
@@ -223,6 +305,8 @@ network are not counted in it, only the work in between.
 | `onBeforeLaunch` | 500 ms | 3 s (6 s for all extensions together) |
 | `backgroundTick` | 500 ms | 300 s |
 | The handler of a `startJob` effect | 500 ms | 300 s |
+
+A `moveDir` effect is not a handler: it runs in Heronite, with no limit.
 
 A turn that runs over fails the call it is part of, and no other call. That
 counts as a failure; after 5 failures in a row the extension is stopped

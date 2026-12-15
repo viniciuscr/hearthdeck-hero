@@ -44,6 +44,13 @@ impl DialogImages {
             }
         })
         .detach();
+        // The dialog closed: its textures leave the GPU atlas with it.
+        cx.on_release(|this, cx| {
+            for img in this.store.drain_all() {
+                cx.drop_image(img, None);
+            }
+        })
+        .detach();
         Self { store, scale: 1. }
     }
 
@@ -61,6 +68,12 @@ impl DialogImages {
     /// Texture of a logo of `chain` inside `w`×`h` logical px, whole and
     /// transparent around it (draw it with [`logo_picture`]).
     pub fn get_logo(&mut self, id: &str, chain: Vec<ImageRef>, w: f32, h: f32) -> Option<ImageSource> {
+        self.request(id, chain, w, h, Variant::Fit { ink: None })
+    }
+
+    /// Texture of `chain` whole inside `w`×`h` logical px, its shape kept
+    /// (draw it with [`whole_picture`]).
+    pub fn get_whole(&mut self, id: &str, chain: Vec<ImageRef>, w: f32, h: f32) -> Option<ImageSource> {
         self.request(id, chain, w, h, Variant::Fit { ink: None })
     }
 
@@ -95,9 +108,20 @@ pub fn chain_for_url(data_paths: &DataPaths, screenshots: Option<&std::path::Pat
 
 /// `<img>` filling its box with the texture (cover crop), or a placeholder.
 pub fn picture(src: Option<ImageSource>) -> Div {
+    framed(src, ObjectFit::Cover)
+}
+
+/// `<img>` whole inside its box (a texture of [`DialogImages::get_whole`]),
+/// on the placeholder where their shapes differ, or a placeholder: a picture
+/// found, whose sides are judged before it is picked.
+pub fn whole_picture(src: Option<ImageSource>) -> Div {
+    framed(src, ObjectFit::Contain)
+}
+
+fn framed(src: Option<ImageSource>, fit: ObjectFit) -> Div {
     let d = div().relative().overflow_hidden().bg(crate::theme::recess_a(0.28));
     match src {
-        Some(src) => d.child(img(src).absolute().inset_0().size_full().object_fit(ObjectFit::Cover)),
+        Some(src) => d.child(img(src).absolute().inset_0().size_full().object_fit(fit)),
         None => d,
     }
 }
@@ -105,9 +129,9 @@ pub fn picture(src: Option<ImageSource>) -> Div {
 /// A logo whole inside its box, on console mode's background (where it
 /// shows): most logos are light, made for dark art.
 pub fn logo_picture(src: Option<ImageSource>) -> Div {
-    let d = div().relative().overflow_hidden().bg(crate::theme::console_bg()).p(px(10.));
+    let d = div().relative().flex().overflow_hidden().bg(crate::theme::console_bg()).p(px(10.));
     match src {
-        Some(src) => d.child(img(src).size_full().object_fit(ObjectFit::Contain)),
+        Some(src) => d.child(div().relative().size_full().child(img(src).absolute().inset_0().size_full().object_fit(ObjectFit::Contain))),
         None => d,
     }
 }
@@ -126,6 +150,8 @@ pub struct GameChains {
     /// The game's own square and wide covers (empty: none).
     pub square: Vec<ImageRef>,
     pub wide: Vec<ImageRef>,
+    /// The game's logo (empty: none).
+    pub logo: Vec<ImageRef>,
 }
 
 impl GameChains {
@@ -148,11 +174,23 @@ impl GameChains {
             }
             out
         };
+        let home = dirs::home_dir();
+        let logo = {
+            let mut out = url_chain(Some(art), ArtKind::Logo);
+            let sources = heronite_data::console_art::default_logo_sources(&ctx.data_paths, shots, home.as_deref(), game);
+            for r in crate::images::logo_chain(&sources) {
+                if !out.contains(&r) {
+                    out.push(r);
+                }
+            }
+            out
+        };
         Self {
             tall: chain(ArtKind::Cover, data_art::card_cover(&art_ctx, game)),
             stage: chain(ArtKind::Hero, data_art::stage_art(&art_ctx, game)),
             square: chain(ArtKind::CoverSquare, data_art::family_art(&art_ctx, game, CoverFamily::Square)),
             wide: chain(ArtKind::CoverWide, data_art::family_art(&art_ctx, game, CoverFamily::Wide)),
+            logo,
         }
     }
 

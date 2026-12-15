@@ -153,7 +153,7 @@ impl GameSettingsDialog {
                     Row::action("img-find", tr!("Change pictures\u{2026}"))
                         .icon(Icon::Image)
                         .enabled(self.busy.is_none())
-                        .desc(tr!("Covers and backgrounds, from the web or a file")),
+                        .desc(tr!("Covers, backgrounds and logos, from the web or a file")),
                     Row::header(tr!("Details")),
                     Row::text("f:name", tr!("Name"), d.name.read(cx).value().to_string()),
                     Row::text("f:sort-name", tr!("Sorting name"), d.sort_name.read(cx).value().to_string())
@@ -293,20 +293,19 @@ impl GameSettingsDialog {
     pub(super) fn render_console(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.images.update(cx, |im, _| im.frame(window));
         let s = kit::scale();
-        let scale = window.scale_factor();
         let vw = f32::from(crate::ui::content_size(window).width);
         let (hero_chain, _) = self.art_chain(ArtKind::Hero);
         let hero = if hero_chain.is_empty() {
             None
         } else {
-            let (w, h) = (vw * scale, 340. * s * scale);
-            self.images.update(cx, |im, _| im.get("gs-console-hero", hero_chain, w, h))
+            // Logical px: `get` scales them to the screen's.
+            self.images.update(cx, |im, _| im.get("gs-console-hero", hero_chain, vw, 340. * s))
         };
         let (cover_chain, _) = self.art_chain(ArtKind::Cover);
         let cover = if cover_chain.is_empty() {
             None
         } else {
-            self.images.update(cx, |im, _| im.get("gs-console-cover", cover_chain, 110. * s * scale, 150. * s * scale))
+            self.images.update(cx, |im, _| im.get("gs-console-cover", cover_chain, 110. * s, 150. * s))
         };
 
         let tabs = self.tab_list();

@@ -39,7 +39,7 @@ const LIST_MS: i64 = 3 * 24 * 60 * 60 * 1000;
 #[serde(rename_all = "camelCase")]
 pub struct StoreMedia {
     /// `"steam"`, or where the screenshots of a game Steam has nothing for
-    /// come from: `"igdb"`, `"gog"`, `"amazon"`, `"launchbox"`, `"libretro"`.
+    /// come from: `"igdb"`, `"gamedb"`, `"gog"`, `"amazon"`, `"launchbox"`, `"libretro"`.
     pub source: String,
     /// The page the media come from (`""` when the source has none).
     pub page: String,
@@ -239,6 +239,9 @@ pub struct MediaGame {
     pub others: shots::ShotsGame,
     pub videos: bool,
     pub screenshots: bool,
+    /// The sources the user said the game is not on
+    /// ([`crate::record::not_on`]): none of them is asked.
+    pub not_on: Vec<String>,
 }
 
 impl MediaGame {

@@ -207,8 +207,11 @@ what the Cover aspect asks for and the Cover shapes card counts it) and "Review 
   Settings → Quick launcher (`pages/settings/quick_launch.rs`, in App after Controller) has a "How it works" card (the
   shortcut's keys, Enter, Shift Enter and the ↗ mark, one line each) and an "Opening it" card: the keyboard shortcut
   field (none unless set; refused with a line when the overlay, the screenshot or the replay has the keys, and the
-  replay's field refuses the launcher's), its registration status, the command to bind in the desktop's settings
-  (Linux, "Copy command") and "Open the quick launcher" to try it.
+  replay's field refuses the launcher's), its registration status ("Paused while a game is running." in dim text while
+  it is let go), the switch "Disable the shortcut while a game is running" (`pauseWhilePlaying`, off: the shortcut is
+  let go while a game Heronite started runs and taken again when the last ends), the command to bind in the desktop's
+  settings (Linux, "Copy command") and "Open the quick launcher" to try it. Its window off layer-shell is titled
+  "Heronite - Quick launcher" (fixed, in English, for window rules).
 
 ## Glass design system (menus, dialogs, pages, settings)
 
@@ -461,7 +464,10 @@ with the icon read from the client's `.exe`; `services/clients/shortcuts.rs`, `H
 the games it installed (Show selects one in the Collection) and an About card with the anti-cheats that keep some of
 its games off Linux. The EA page adds "Your EA library" under the sign-in: the optional EA account, connected in the
 login window, with the games it owns, "Read library now" and "Disconnect" (`pages/clients/ea.rs`;
-`HERONITE_DEBUG_EA_ACCOUNT=signed|out|error`).
+`HERONITE_DEBUG_EA_ACCOUNT=signed|out|error`). Ubisoft Connect's page says how many games the account owns under
+"Signed in", once its cache was read (with each sync, no sign-in; `HERONITE_DEBUG_CLIENT=ubisoft:owned`). A store app that knows the account's library (EA account, Ubisoft Connect's
+cache) shows "N games · M installed" in the Stores list like the stores; Battle.net and Rockstar Games, which only
+tell what they installed, show "N games" or "Ready".
 The ☰ Emulators page (`pages/emulators/`) has the same layout (`side_nav`): the list holds "All emulators" (counts, what
 needs attention with its fix, every ROM folder, "Scan all folders now"), then each emulator with its icon
 (`emulators::icon`: Dolphin's and RetroArch's logos, an icon drawn for each other emulator of the catalog, a gamepad
@@ -737,7 +743,8 @@ source…"), and again after a match is pinned and after "Search every source ag
   its row, "Not asked: the others found it", with "Search". Steam, for a PC game that is not on it (a game added by hand,
   a sideloaded one, one from another store; not an emulated game), keeps its row too: "Not linked" with "Link" (tooltip
   "Pick this game's page to get its details from there."); once linked it reads like any match, with the pin and
-  "Change". The other sources not asked fold into one muted line per
+  "Change". So does any source the user unlinked the game from (tooltip "Unlinked: pick its game to use this source
+  again."). The other sources not asked fold into one muted line per
   reason under the rows: "Not for this game: Lutris", "Off: …", "Needs a key: …", "Not asked: …". Above the rows: the offline line, the IGDB key hint with
   "Open Settings → Metadata" (closes the dialog), and, for a game that waits for review, "The sources are not sure which
   game this is: nothing is picked for you. Pick the values, or change a match." The refresh button below ("Search every
@@ -746,7 +753,10 @@ source…"), and again after a match is pinned and after "Search every source ag
   title (a search field, "Search this source", Enter searches again; a source may read a typed id or address as that
   entry, as the VNDB extension does with v17; each hit's year, its name in another script and platforms under it), the
   one in use checked; a hit with a small cover shows it (30 × 40) at its left. A click pins that game and asks every source again; when the match is pinned, "Automatic" ("Let IGDB find the game by itself") comes first and
-  unpins it. For Steam on a game that is not on it, the search field says "Name, store address or app id": a store
+  unpins it, then, when the source has a match or a pin, "Unlink" ("Take away the link to IGDB"): any source that can
+  be searched (IGDB, Lutris, LaunchBox, an extension's), but Steam on a game with a Steam id of its own. Unlink means
+  "this game is not on that source": the row reads "Not linked" with "Link", the source is not asked for the game and
+  its id leaves the record (and the Store media) until one of its games is picked again. For Steam on a game that is not on it, the search field says "Name, store address or app id": a store
   address (`store.steampowered.com/app/620/…`, the community or SteamDB page) comes first as that game
   (name, year, cover; a number alone is an app id too, listed after the games titled with it, as "2048" would be), then the games the Steam store finds by name (no year: the store search gives none); a link
   pinned by hand, or a game Steam found by its exact name (the setting "Find games not on Steam by name", on by default;
@@ -771,13 +781,16 @@ source…"), and again after a match is pinned and after "Search every source ag
   instead") when a picture set by hand wins. The tiles are one row; those that do not fit scroll sideways, with a round ‹ or › over the end that has more (a click moves the row by most of what is in view). A tile whose size says it is cropped or low resolution has an amber warning in its corner. Under each picture its resolution is a dimmed caption ("1920 × 1080"; the line stays empty until it is read). Then
   the "Details" card: a header (Field, What will be saved, Source) and a row per other field that has a value now or from some
   source, in the usual order: the field's name, the value that will be saved (two lines at most, "Empty" when
-  none), where it comes from, and the lock. Sources with the same value are
+  none), where it comes from, "Empty" and the lock. Sources with the same value are
   one choice ("IGDB + Lutris"), and so is the game's value ("· current"); with two choices or more they are segments on
   an `ink_a(.06)` track, written out (the source names, "Keep current" when only the game has it), the picked one in
   the accent. A click picks it; the segment under the pointer shows its value in the middle without picking. With one
   choice there is nothing to pick: the sources' marks and a line ("Only IGDB", "IGDB, Lutris · same as now", "No
   source has it"). Rows grow when the segments wrap. With nothing picked, a field takes what the merge would save (the
-  order of Settings → Metadata). The lock (amber when
+  order of Settings → Metadata). "Empty" (a circled ✕ beside the lock, on a field and on a picture's row, only when
+  there is something to empty; tooltips "Save this field empty" and "Saved empty. Click to keep a value.") saves the
+  field empty whatever the sources have, with nothing picked and the accent on the button; it is the user's value, so
+  an update that keeps the user's values leaves it empty, and a picture's copy in `metadata-art/` goes. The lock (amber when
   locked, tooltips "Lock this field" and "Locked: later updates leave this field as it is. Click to unlock.") keeps
   the field as it is in every later update; a field already locked in the record has its segments dimmed and keeps the
   game's value until it is unlocked. While the sources answer: "The fields appear when the sources answered."; with no
@@ -785,8 +798,8 @@ source…"), and again after a match is pinned and after "Search every source ag
   another name, on the left."
 - **Footer**: "A locked field stays as it is in every later update.", "Everything from…" (a select of the sources that found
   the game: picks that source for every field it has, except the locked ones), Close and Apply, which saves the picks,
-  pins and locks of what is on screen without asking the sources again ("Saving…") and closes; with no source having
-  answered it saves only the locks.
+  pins, unlinks and locks of what is on screen without asking the sources again ("Saving…") and closes; with no source
+  having answered it saves only the unlinks, the fields emptied and the locks.
 `HERONITE_DEBUG_DIALOG=metadata:<state>` opens the selected game's "Metadata" over a made-up preview: `fake` (a pinned
 match, a match left out, a locked field, a field picked from another source, a fallback source not asked), `fallback` (as
 `fake`, with that source found by name; `novels`, a made-up extension id, shows by its id and cannot be searched),
@@ -800,7 +813,7 @@ that source with the real search.
 `HERONITE_DEBUG_DIALOG=covers[:<state>]` opens the selected game's "Covers" over made-up searches (pictures the
 Collection already has; nothing asked or written; `covers:live[:<slot>]` searches for real, on that slot, and `HERONITE_DEBUG_SGDB_STYLE=<style>`
 opens it, or `webimage`, on that SteamGridDB style): no state opens on the family the desktop draws, `tall`, `square`,
-`wide`, `background` on that slot, `none` (nothing found), `busy` (searching), `saving` (a picture being
+`wide`, `background`, `logo` on that slot, `none` (nothing found), `busy` (searching), `saving` (a picture being
 downloaded), `error` (its download failed). `HERONITE_DEBUG_ASPECT_NOTICE=offer[:wide]|started[:wide]` shows the
 Cover aspect notice of the square (or wide) family over the real counts, with the View options' Covers section open
 (with `HERONITE_DEBUG_DROPDOWN=display`) and in Settings → Appearance; `started` needs
@@ -858,7 +871,9 @@ under the grid. A click picks a picture (a double click uses it). A slot that is
 "Square covers are not kept", why ("No view on this PC draws square covers, so updates do not download them. Keep the shape
 to give games a square picture anyway; a view that starts using it keeps it too.") and "Keep this shape". Footer: "Each
 shape keeps its own picture. A view asks for the shape it draws.", "Choose a file…" and "From a screenshot…" (icon buttons,
-for the picked slot), "Reset" (back to what the sources gave; only when the slot has a picture of the user's), Close and
+for the picked slot), "Reset" (back to what the sources gave; only when the slot has a picture of the user's), "Remove"
+(no picture of its own, not even the sources': the user's goes and the metadata's is emptied, as the Metadata dialog's
+"Empty" does; only when the slot has either), Close and
 the primary "Use for Square" (Tall, Wide, Background; "Downloading…" while it saves), which needs a picture picked. Every
 change is saved at once and the Collection behind shows it; Esc closes the screenshot picker first.
 
@@ -866,8 +881,8 @@ In console mode (`covers/console.rs`, in `console::registry`) the dialog fills t
 the slot shows now is on the left (its shape, where it comes from, its resolution) and what was found is a grid of thumbnails the
 d-pad moves over, each with its source (or LaunchBox's region) and resolution. A uses the focused one ("Downloading…", then
 "Saved"; a slot that is not kept says so and A keeps the shape), Y types another search on the on-screen keyboard, X lists
-more (so does Down on the last row), Start opens Options ("Choose a file…" with the console browser, "Reset", and one source
-alone when more than one found pictures) and B closes. It opens from the game page's Manage › "Change pictures…" (any game; the Sheet page
+more (so does Down on the last row), Start opens Options ("Choose a file…" with the console browser, "Reset", "Remove", and one source
+alone when more than one found pictures) and B closes. It opens from the game page's Manage › "Change pictures…" (or "Change background…" / "Change logo…" directly on those slots; any game; the Sheet page
 style has it under Full page) and from Game settings › Game › Images' "Change pictures…", where it sits over the page in its `Layer`. "From a
 screenshot…" is the desktop's alone. `HERONITE_DEBUG_DIALOG=covers[:<state>]` also opens it in console mode
 (`HERONITE_DEBUG_CONSOLE=1`).
@@ -1064,7 +1079,12 @@ end of a field's label line, after the caption of a card that is one setting or 
 console: a dot after the label, Y resets, a "Reset this tab" row). A new setting is one entry of its
 `GROUPS`, keyed by the row, input or setting id. The Launch tab ends with "How the game starts"
 (`launch_preview.rs`): the command and variables of a launch built from the settings on screen, grouped
-by the setting each comes from (`HERONITE_DEBUG_PREVIEW=1` opens it).
+by the setting each comes from (`HERONITE_DEBUG_PREVIEW=1` opens it). Performance's "Image" card ends with
+gamescope (Linux only): one row with its switch and, while it is on, a chevron (⌄ / ⌃) that shows or hides its
+settings indented under it (upscale method and FSR / NIS sharpness, sizes, window, HDR, mouse, extra options); turning
+it on opens them, and closed the row's line sums them up ("1280×720 → 2560×1440 · AMD FSR 1 · Fullscreen · HDR").
+HDR is only `--hdr-enabled`: gamescope itself sets `DXVK_HDR` for the game, `1` when the desktop shows HDR.
+`HERONITE_DEBUG_GAMESCOPE=1` acts as if it were installed, `=open` with its settings shown.
 
 **Mods manager** (`dialogs/mods/`, `docs/MODS.md`): a 720px `drawer` for one game, opened by the game action "Mods" (context
 menu in the group of ReShade, palette; installed PC games, not emulated, not console mode), by the "Mods" row of the facts card
@@ -1638,8 +1658,9 @@ Replay controls, live Linux FPS controls and Bluetooth disconnect are hidden.
   parsed. Add the Portuguese to `crates/i18n/locales/pt-BR/<area>.json`, the
   Spanish to `crates/i18n/locales/es/<area>.json`, the German to
   `crates/i18n/locales/de/<area>.json`, the French (`vous`) to
-  `crates/i18n/locales/fr/<area>.json` and the Chinese to
-  `crates/i18n/locales/zh-CN/<area>.json`;
+  `crates/i18n/locales/fr/<area>.json`, the Chinese to
+  `crates/i18n/locales/zh-CN/<area>.json` and the Russian (`вы`) to
+  `crates/i18n/locales/ru/<area>.json`;
   `cargo test -p heronite-i18n` fails on a missing or unused key in any.
   Community terms stay in English in every language (Wine, Proton, DXVK,
   shaders, frame generation, overlay, runner, launcher, preset, backlog,
@@ -1734,7 +1755,9 @@ Replay controls, live Linux FPS controls and Bluetooth disconnect are hidden.
   `HERONITE_DEBUG_METADATA_OPEN` also takes an extension's id (its row opens once the extensions are loaded).
   Extensions (`dialogs/extensions/`): `HERONITE_DEBUG_DIALOG=sources[:<id>]` opens "Get more sources" (that entry
   picked) and `HERONITE_DEBUG_DIALOG=extension-file:<path>` the installer of a package (a zip, a folder, or a file in
-  it; nothing is installed until Install is pressed: use a data copy). `HERONITE_DEBUG_EXTENSIONS=<state>[+<state>…]`
+  it; nothing is installed until Install is pressed: use a data copy), and `extension-package:<path>` the installer
+  of a general extension's package or folder (☰ → Add-ons → Extensions, as "Install from file…" opens it).
+  `HERONITE_DEBUG_EXTENSIONS=<state>[+<state>…]`
   makes the lists up, without the network: `list` (the two examples and made-up sources, one adult, one for a newer
   Heronite), `update` (the installed extensions count as from the app's list, which offers Wikipedia 1.1.0), `old`
   (a copy 3 days old, not readable now), `offline`, `404`, `invalid`, `empty`, `other` (a list the user added), `lists`

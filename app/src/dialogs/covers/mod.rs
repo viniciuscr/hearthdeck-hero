@@ -9,8 +9,9 @@
 //!   what LaunchBox (the game's boxes of every region), SteamGridDB and the
 //!   web found for it (in its shape), a search field and "Load more". "Use
 //!   for <family>" saves the one picked.
-//! - Footer: "Choose a file…", "From a screenshot…" and "Reset" (back to
-//!   what the sources gave) for the slot, Close.
+//! - Footer: "Choose a file…", "From a screenshot…", "Reset" (back to
+//!   what the sources gave) and "Remove" (no picture of its own, not even
+//!   the sources') for the slot, Close.
 //!
 //! Every change is saved at once (`actions.rs`, off the UI thread) and
 //! announced with `DialogEvent::Changed`, so the Collection behind shows it.
@@ -203,11 +204,11 @@ impl CoversDialog {
         false
     }
 
-    /// Whether the picked slot's family is kept (the background always is).
+    /// Whether the picked slot's family is kept (the background and logo always are).
     fn kept(&self, slot: Slot) -> bool {
         match slot {
             Slot::Cover(f) => self.families.is_kept(f),
-            Slot::Background => true,
+            Slot::Background | Slot::Logo => true,
         }
     }
 
@@ -222,6 +223,7 @@ impl CoversDialog {
             Slot::Cover(CoverFamily::Square) => tr!("Use for Square"),
             Slot::Cover(CoverFamily::Wide) => tr!("Use for Wide"),
             Slot::Background => tr!("Use for Background"),
+            Slot::Logo => tr!("Use for Logo"),
         }
     }
 
@@ -258,10 +260,17 @@ impl CoversDialog {
                 ButtonKind::Ghost,
                 Icon::PhotoCamera,
                 tr!("From a screenshot\u{2026}"),
-                idle && kept,
+                idle && kept && self.slot != Slot::Logo,
                 cx.listener(|this, _, _, cx| this.open_screenshot(cx)),
             ))
             .child(action_button("cv-reset", ButtonKind::Ghost, tr!("Reset"), idle && custom, cx.listener(|this, _, _, cx| this.reset(cx))))
+            .child(action_button(
+                "cv-remove",
+                ButtonKind::Ghost,
+                tr!("Remove"),
+                idle && self.removable(),
+                cx.listener(|this, _, _, cx| this.remove(cx)),
+            ))
             .child(button("cv-close", ButtonKind::Glass, tr!("Close")).on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Close))))
             .child(action_button(
                 "cv-use",

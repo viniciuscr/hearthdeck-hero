@@ -265,6 +265,8 @@ impl CollectionGame {
         // What Xbox network counted (every device, Heronite's sessions
         // included): the larger total and the later play win.
         let (store_minutes, store_last) = crate::xbox::played(meta.as_deref());
+        // Without the time the sessions here left out in the background.
+        let store_minutes = crate::models::store_minutes_played(store_minutes, timestamp.map_or(0.0, |t| t.away_minutes()));
         let minutes = minutes.max(store_minutes as f64);
         let last_played = crate::xbox::later(timestamp.and_then(|t| non_empty(&t.last_played)), store_last);
         Self {
@@ -637,7 +639,7 @@ fn steam_entry_id<'a>(game: &'a GameInfo, meta: Option<&'a LocalGameMeta>) -> Op
 }
 
 fn steam_joins(
-    games: &[GameInfo],
+    games: &[&GameInfo],
     owned: &SteamOwnedFile,
     metas: &HashMap<String, Arc<LocalGameMeta>>,
     metadatas: &HashMap<String, Arc<CollectionGameMetadata>>,
@@ -792,16 +794,17 @@ impl Library {
             .chain(zoom_games);
 
         let mut seen: HashSet<String> = HashSet::new();
-        let kept: Vec<GameInfo> = all
-            .filter(|game| {
-                let is_hidden = hidden.contains(game.app_name.as_str());
-                game.install.is_dlc != Some(true)
-                    && (!is_hidden || include_hidden)
-                    && seen.insert(format!("{}_{}", game.runner, game.app_name))
-            })
-            .collect();
+        let (kept, left_out): (Vec<GameInfo>, Vec<GameInfo>) = all
+            .filter(|game| game.install.is_dlc != Some(true) && seen.insert(format!("{}_{}", game.runner, game.app_name)))
+            .partition(|game| include_hidden || !hidden.contains(game.app_name.as_str()));
         let owned = SteamOwnedFile::read(paths);
-        let joins = steam_joins(&kept, &owned, &metas, &metadatas, &overrides, &timestamps, &sessions, &favourites);
+        let join = |games: Vec<&GameInfo>| steam_joins(&games, &owned, &metas, &metadatas, &overrides, &timestamps, &sessions, &favourites);
+        let mut joins = join(kept.iter().collect());
+        // The Steam entry a hidden game stands in for stays out with it:
+        // hiding a game does not bring its Steam copy back.
+        if !left_out.is_empty() {
+            joins.gone.extend(join(kept.iter().chain(&left_out).collect()).gone);
+        }
 
         let names = crate::field_names::NameRules::load(paths);
         let tags = crate::steam_tags::SteamTags::load(
@@ -889,6 +892,26 @@ impl Library {
 
     /// True when any file the library was built from changed since [`Library::load`]
     /// (about 18 `stat` calls; nothing is read).
+    pub fn changed_on_disk(&self) -> bool {
+        take_stamp(&self.files) != self.stamp
+    }
+
+    /// The state of the files the library was built from, to tell later
+    /// whether they changed without keeping the library.
+    pub fn stamp(&self) -> LibraryStamp {
+        LibraryStamp { files: self.files.clone(), stamp: self.stamp.clone() }
+    }
+}
+
+/// [`Library::stamp`]: the library's files as they were when it was loaded.
+#[derive(Debug, Clone)]
+pub struct LibraryStamp {
+    files: Vec<PathBuf>,
+    stamp: FileStamp,
+}
+
+impl LibraryStamp {
+    /// Like [`Library::changed_on_disk`].
     pub fn changed_on_disk(&self) -> bool {
         take_stamp(&self.files) != self.stamp
     }
@@ -1174,8 +1197,14 @@ mod tests {
         let keys: Vec<_> = with_hidden.games.iter().map(|g| (g.key.as_str(), g.hidden)).collect();
         assert_eq!(keys, [("sideload_a", false), ("sideload_h", true), ("legendary_a", false), ("gog_g", false)]);
         assert!(!lib.changed_on_disk());
+        let stamp = lib.stamp();
+        drop(with_hidden);
+        assert!(!stamp.changed_on_disk());
         w(paths.store_config(), r#"{"games":{"hidden":[]}}"#);
         assert!(lib.changed_on_disk());
+        // The stamp tells the same without the library.
+        drop(lib);
+        assert!(stamp.changed_on_disk());
     }
 
     #[test]
@@ -1332,6 +1361,47 @@ mod tests {
         let lib = Library::load(&paths).unwrap();
         assert!(lib.get("sideload_steam_2").is_some());
         assert!(lib.get("legendary_hds").unwrap().steam_link.is_none());
+
+        // Hiding the Epic game hides Control: its Steam entry does not come back.
+        w(paths.store_config(), r#"{"games":{"hidden":[{"appName":"ctl","title":"Control Ultimate Edition"}]}}"#);
+        let lib = Library::load(&paths).unwrap();
+        assert!(lib.get("legendary_ctl").is_none());
+        assert!(lib.get("sideload_steam_1").is_none());
+        // "Show hidden games" shows the Epic game, joined as before.
+        let lib = Library::load_with(&paths, true).unwrap();
+        assert!(lib.get("legendary_ctl").is_some_and(|g| g.hidden && g.steam_link.is_some()));
+        assert!(lib.get("sideload_steam_1").is_none());
+    }
+
+    /// A copy hidden as a duplicate takes no Steam copy from the copy that
+    /// shows, and its Steam entry stays out.
+    #[test]
+    fn a_hidden_copy_leaves_the_steam_copy_to_the_one_that_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::at(dir.path());
+        let w = |p: PathBuf, s: &str| {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, s).unwrap();
+        };
+        w(paths.sideload_library(), r#"{"games":[{"runner":"sideload","app_name":"steam_1","title":"Control","install":{}}]}"#);
+        w(
+            paths.legendary_library(),
+            r#"{"library":[{"runner":"legendary","app_name":"ctl","title":"Control","install":{}}],"__timestamp":{"library":"x"}}"#,
+        );
+        w(paths.gog_library(), r#"{"games":[{"runner":"gog","app_name":"g","title":"Control","install":{}}],"__timestamp":{"games":"x"}}"#);
+        w(
+            paths.local_meta(),
+            r#"{"games":{
+              "steam_1":{"appName":"steam_1","runner":"sideload","launchKind":"steam-uri","steamAppId":"1","heroniteSteamAuto":true},
+              "ctl":{"appName":"ctl","runner":"legendary","steamAppId":"1"},
+              "g":{"appName":"g","runner":"gog","steamAppId":"1"}}}"#,
+        );
+        w(paths.steam_owned(), r#"{"games":[{"appId":"1","name":"Control"}],"updatedAt":"2026-10-13T00:00:00Z"}"#);
+        w(paths.store_config(), r#"{"games":{"hidden":[{"appName":"ctl","title":"Control"}]}}"#);
+        let lib = Library::load(&paths).unwrap();
+        let keys: Vec<_> = lib.games.iter().map(|g| g.key.as_str()).collect();
+        assert_eq!(keys, ["gog_g"]);
+        assert_eq!(lib.games[0].steam_link.as_ref().map(|l| l.app_id.as_str()), Some("1"));
     }
 
     #[test]

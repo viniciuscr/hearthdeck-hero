@@ -82,6 +82,8 @@ pub fn regions_for(lang: Lang) -> &'static [&'static str] {
         Lang::Es => &["Spain", "Europe", "USA", "USA, Europe", "World", "Japan"],
         Lang::PtBr => &["Brazil", "USA", "Europe", "USA, Europe", "World", "Japan"],
         Lang::ZhCn => &["China", "Taiwan", "Hong Kong", "USA", "Europe", "USA, Europe", "World", "Japan"],
+        Lang::Ru => &["Russia", "Europe", "USA, Europe", "USA", "World", "Japan"],
+        Lang::Tr => &["Turkey", "Europe", "USA, Europe", "USA", "World", "Japan"],
     }
 }
 
@@ -318,8 +320,17 @@ mod tests {
     fn regions_follow_the_language() {
         let first = |lang| regions_for(lang)[0];
         assert_eq!(
-            [first(Lang::En), first(Lang::De), first(Lang::Es), first(Lang::PtBr), first(Lang::Fr), first(Lang::ZhCn)],
-            ["USA", "Germany", "Spain", "Brazil", "France", "China"]
+            [
+                first(Lang::En),
+                first(Lang::De),
+                first(Lang::Es),
+                first(Lang::PtBr),
+                first(Lang::Fr),
+                first(Lang::ZhCn),
+                first(Lang::Ru),
+                first(Lang::Tr)
+            ],
+            ["USA", "Germany", "Spain", "Brazil", "France", "China", "Russia", "Turkey"]
         );
         for lang in Lang::ALL {
             let list = regions_for(lang);

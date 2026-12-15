@@ -21,13 +21,16 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Value};
 
 use crate::data_store::ExtDataStore;
-use crate::fs_broker::{parse_relative_components, ConfinedFsBroker, GestureGuard, ListOptions, UserGesture, MAX_WRITE_BYTES};
+use crate::fs_broker::{
+    parse_relative_components, ConfinedFsBroker, GestureGuard, ListOptions, UserGesture, DEFAULT_PROGRAM_DEPTH, DEFAULT_PROGRAM_RESULTS,
+    MAX_WRITE_BYTES,
+};
 use crate::hui::Tone;
 use crate::library_host::{
     GameQuery, GameRecord, GridPolicyPatch, LibraryChange, LibraryHost, NotificationRequest, PermissionRequest, PickRequest, SaveAsRequest,
     SideloadSpec, WebLoginRequest, MAX_QUERY_LIMIT,
 };
-use crate::manifest::{DataScope, LibraryCreateScope, LibraryReadScope, LibraryWriteScope, Manifest, PickKind};
+use crate::manifest::{DataScope, FileGrantTarget, LibraryCreateScope, LibraryReadScope, LibraryWriteScope, Manifest, PickKind};
 use crate::net_broker::{CallBudget, CookieJarStore, HttpMethod, HttpRequest, LocalHttpBroker, PublicHttpBroker, SecretBackend};
 use crate::package::{asset_kind, asset_path, ASSETS_DIR};
 use crate::permissions::{self, GrantStore, HandleId, RiskLevel};
@@ -448,9 +451,15 @@ impl RuntimeBroker {
             "fs.findPrograms" | "files.findPrograms" => {
                 let handle = req_handle(&args, "handle")?;
                 let rel = opt_str(&args, "rel").unwrap_or("");
-                let depth = args.get("depth").and_then(Value::as_u64).unwrap_or(4) as usize;
-                let found = ctx.fs.find_programs(&handle, rel, depth).map_err(|e| e.to_string())?;
+                let depth = args.get("depth").and_then(Value::as_u64).map_or(DEFAULT_PROGRAM_DEPTH, |d| d as usize);
+                let max = args.get("max").and_then(Value::as_u64).map_or(DEFAULT_PROGRAM_RESULTS, |m| m as usize);
+                let found = ctx.fs.find_programs(&handle, rel, depth, max).map_err(|e| e.to_string())?;
                 serde_json::to_value(found).map_err(|e| e.to_string())
+            }
+            "fs.space" | "files.space" => {
+                let handle = req_handle(&args, "handle")?;
+                let space = ctx.fs.space(&handle).map_err(|e| e.to_string())?;
+                serde_json::to_value(space).map_err(|e| e.to_string())
             }
             "fs.moveDir" | "files.moveDir" => {
                 let src_handle = req_handle(&args, "srcHandle")?;
@@ -713,8 +722,25 @@ impl RuntimeBroker {
                 let handle = HandleId(spec.handle_id.clone());
                 let (_grant, abs_exe) = ctx.fs.resolve_confined_path(&handle, &spec.exe_path, true).map_err(|e| e.to_string())?;
                 spec.exe_path = abs_exe.to_string_lossy().into_owned();
+                if let Some(rel) = spec.work_dir.as_deref().filter(|r| !r.is_empty()) {
+                    let (_grant, abs_dir) = ctx.fs.resolve_confined_path(&handle, rel, true).map_err(|e| e.to_string())?;
+                    if !abs_dir.is_dir() {
+                        return Err("workDir must be a folder".into());
+                    }
+                    spec.work_dir = Some(abs_dir.to_string_lossy().into_owned());
+                }
                 let key = self.library.add_local_game(ext_id, spec)?;
                 Ok(json!({ "key": key }))
+            }
+
+            "games.findByPath" | "library.findByPath" => {
+                self.need_read(ctx, call, LibraryReadScope::Games)?;
+                let handle = req_handle(&args, "handle")?;
+                let rel = opt_str(&args, "rel").unwrap_or("");
+                let (_grant, path) = ctx.fs.resolve_confined_path(&handle, rel, false).map_err(|e| e.to_string())?;
+                let mut keys = self.library.find_games_by_path(&path)?;
+                keys.retain(|key| !self.hidden_to(ctx, key));
+                Ok(json!(keys))
             }
 
             // ---------------------------------------------------------------
@@ -759,6 +785,16 @@ impl RuntimeBroker {
                 let key = req_str(&args, "key")?;
                 self.library.stop_command(key)?;
                 Ok(json!(true))
+            }
+
+            // ---------------------------------------------------------------
+            // The computer (`system.hardware`): null when the host cannot tell.
+            "system.hardware" => {
+                self.need(ctx, call, ctx.manifest.permissions.system.hardware, "system.hardware")?;
+                match self.library.hardware()? {
+                    Some(info) => serde_json::to_value(info).map_err(|e| e.to_string()),
+                    None => Ok(Value::Null),
+                }
             }
 
             // ---------------------------------------------------------------
@@ -1045,7 +1081,9 @@ impl RuntimeBroker {
     /// `files.pick(pickId, { filters?, title? })`: asks the user for a folder or
     /// file of a pick the manifest declares, checks the choice is of the
     /// pick's kind, grants it and answers `{ handle, name, kind, access }`
-    /// (`null` when the user cancels).
+    /// (`null` when the user cancels). A `grant = "parent"` pick grants the
+    /// chosen file's folder: `{ handle, rel, name, kind: "folder", access }`,
+    /// `rel` the file inside it and `name` the folder's.
     fn pick_path(&self, ctx: &ExtRuntimeContext, call: &CallCtx, args: &Value) -> Result<Value, String> {
         let pick_id =
             args.as_str().or_else(|| opt_str(args, "pickId")).or_else(|| opt_str(args, "pick")).ok_or("files.pick requires a pickId")?;
@@ -1058,27 +1096,44 @@ impl RuntimeBroker {
         self.gate(ctx, call, &format!("files.pick.{}", pick.id))?;
         let filters = filters_of(args.get("filters"))?;
         let title = opt_str(args, "title").map(|t| clip(&heronite_package::id::one_line(&scrub(t)), MAX_NOTIFY_TITLE));
-        let request = PickRequest { pick_id: pick.id.clone(), kind: pick.kind, filters, title };
+        let grant_parent = pick.grant == FileGrantTarget::Parent;
+        let request = PickRequest { pick_id: pick.id.clone(), kind: pick.kind, filters, title, grant_parent };
         let Some(chosen) = self.library.pick_path(&ctx.manifest.id, request)? else {
             return Ok(Value::Null);
         };
         // What was chosen is what the pick says (never the other kind), and real.
-        let path = std::fs::canonicalize(&chosen).map_err(|e| format!("the chosen path cannot be used: {e}"))?;
-        let kind_ok = match pick.kind {
-            PickKind::Folder => path.is_dir(),
-            PickKind::File => path.is_file(),
+        // Parent picks inspect the raw path first so a symlink cannot redirect the granted folder.
+        let (granted, handle_path) = if grant_parent {
+            let meta = std::fs::symlink_metadata(&chosen).map_err(|e| format!("the chosen path cannot be used: {e}"))?;
+            if !meta.file_type().is_symlink() && !meta.is_file() {
+                return Err(format!("pick \"{}\" is for a file, and what was chosen is not", pick.id));
+            }
+            let granted = ctx.grants.grant_pick(&ctx.manifest, &pick.id, &chosen, None, None).map_err(|e| e.to_string())?;
+            let folder = ctx.grants.handle(&granted.handle).map(|g| g.path).unwrap_or(chosen);
+            (granted, folder)
+        } else {
+            let path = std::fs::canonicalize(&chosen).map_err(|e| format!("the chosen path cannot be used: {e}"))?;
+            let kind_ok = match pick.kind {
+                PickKind::Folder => path.is_dir(),
+                PickKind::File => path.is_file(),
+            };
+            if !kind_ok {
+                let wanted = if pick.kind == PickKind::Folder { "a folder" } else { "a file" };
+                return Err(format!("pick \"{}\" is for {wanted}, and what was chosen is not", pick.id));
+            }
+            let granted = ctx.grants.grant_pick(&ctx.manifest, &pick.id, &path, None, None).map_err(|e| e.to_string())?;
+            (granted, path)
         };
-        if !kind_ok {
-            let wanted = if pick.kind == PickKind::Folder { "a folder" } else { "a file" };
-            return Err(format!("pick \"{}\" is for {wanted}, and what was chosen is not", pick.id));
-        }
-        let handle = ctx.grants.grant_handle(&ctx.manifest, &pick.id, &path, None, None).map_err(|e| e.to_string())?;
-        Ok(json!({
-            "handle": handle.0,
-            "name": path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-            "kind": crate::manifest::enum_text(&pick.kind),
+        let mut answer = json!({
+            "handle": granted.handle.0,
+            "name": handle_path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+            "kind": crate::manifest::enum_text(&pick.granted_kind()),
             "access": pick.access.text(),
-        }))
+        });
+        if let Some(rel) = granted.rel {
+            answer["rel"] = json!(rel);
+        }
+        Ok(answer)
     }
 
     /// `files.saveAs({ suggestedName, text | bytes (base64), filters?, title? })`:

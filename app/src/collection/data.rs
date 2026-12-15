@@ -150,7 +150,8 @@ pub(super) fn group_icon(by: GroupBy) -> Option<Icon> {
         GroupBy::None | GroupBy::Status => return None,
         GroupBy::Category => Icon::Label,
         GroupBy::Store => Icon::Storefront,
-        GroupBy::Platform => Icon::SportsEsports,
+        GroupBy::Platform => Icon::Tv,
+        GroupBy::Emulator => Icon::Memory,
         GroupBy::Genre => Icon::Palette,
         GroupBy::Developer => Icon::Build,
         GroupBy::Series => Icon::Folder,
@@ -158,6 +159,7 @@ pub(super) fn group_icon(by: GroupBy) -> Option<Icon> {
         GroupBy::Year => Icon::Event,
         GroupBy::Playtime => Icon::AccessTime,
         GroupBy::InstallSize => Icon::FaHardDrive,
+        GroupBy::Installed => Icon::Download,
     })
 }
 
@@ -173,6 +175,8 @@ pub(super) fn view_query(ui: &UiState, search: &str) -> ViewQuery {
         favourites_only: ui.only.favourites,
         offline_only: ui.only.offline,
         age: ui.age,
+        systems: ui.systems.clone(),
+        emulators: ui.emulators.clone(),
     }
 }
 
@@ -317,7 +321,12 @@ pub(super) fn focus_vm(lib: &Library, wiki: &WikiCache, g: &CollectionGame, play
         });
     }
     if !d.genres.is_empty() {
-        rows.push(DetailRow { field: DetailField::Tags, label: tr!("Tags").into(), value: chips(&d.genres, Some("genre")), split: true });
+        rows.push(DetailRow {
+            field: DetailField::Genres,
+            label: tr!("Genres").into(),
+            value: chips(&d.genres, Some("genre")),
+            split: true,
+        });
     }
     let steam_tags = steam_tags_shown(g, d);
     if !steam_tags.is_empty() {

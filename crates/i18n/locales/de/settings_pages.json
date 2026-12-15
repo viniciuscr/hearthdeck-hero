@@ -8,6 +8,7 @@
   "API keys are left out": "API-Schlüssel werden weggelassen",
   "AUR packages are updated by your AUR helper, not by Heronite.": "AUR-Pakete werden von deinem AUR-Helper aktualisiert, nicht von Heronite.",
   "COPR packages are updated by your package manager, not by Heronite.": "COPR-Pakete werden von deinem Paketmanager aktualisiert, nicht von Heronite.",
+  "Nix packages are updated by Nix, not by Heronite.": "Nix-Pakete werden von Nix aktualisiert, nicht von Heronite.",
   "Scoop updates this copy, not Heronite.": "Scoop aktualisiert diese Kopie, nicht Heronite.",
   "All captures are compressed": "Alle Screenshots sind komprimiert",
   "An update is installed: restart to use it": "Ein Update ist installiert: Starte neu, um es zu nutzen",
@@ -618,5 +619,7 @@
   "Restored {title}.": "{title} wiederhergestellt.",
   "Restoring…": "Wird wiederhergestellt…",
   "{n} game of a store or launcher to bring back": "{n} Spiel eines Stores oder Launchers zum Zurückholen",
-  "{n} games of a store or launcher to bring back": "{n} Spiele eines Stores oder Launchers zum Zurückholen"
+  "{n} games of a store or launcher to bring back": "{n} Spiele eines Stores oder Launchers zum Zurückholen",
+  "Data from IGDB via LizardByte GameDB. Experimental keyless PC game metadata, matched by store ID or exact title and release year when known.": "Daten von IGDB über LizardByte GameDB. Experimentelle PC-Spielmetadaten ohne API-Schlüssel, zugeordnet anhand der Store-ID oder des exakten Titels und, falls bekannt, des Erscheinungsjahrs.",
+  "Data from IGDB via LizardByte GameDB": "Daten von IGDB über LizardByte GameDB"
 }

@@ -3,7 +3,7 @@
 //! without coupling `heronite-ext` to GPUI or app internals.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -217,6 +217,10 @@ pub struct PickRequest {
     /// The dialog's title (one line, already scrubbed).
     #[serde(default)]
     pub title: Option<String>,
+    /// Choosing the file grants the folder it is in (`grant = "parent"`):
+    /// the dialog says so, whatever `title` the script gave.
+    #[serde(default)]
+    pub grant_parent: bool,
 }
 
 /// Where to save a file the script exports (`files.saveAs`).
@@ -242,6 +246,58 @@ pub struct PermissionRequest {
     pub risk: crate::permissions::RiskLevel,
 }
 
+/// What the computer is (`system.hardware`): what Settings → About shows, for
+/// an extension that compares it with what a game asks for. Nothing in it
+/// names the user: no user or computer name, no serial number, no address.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareInfo {
+    pub os: OsInfo,
+    pub cpu: CpuInfo,
+    /// The memory the system can use, in bytes (a little less than what is
+    /// installed: the firmware and integrated graphics keep a part); 0 when
+    /// unknown.
+    pub memory_bytes: u64,
+    /// The graphics cards, integrated ones included, in the system's order.
+    pub gpus: Vec<GpuInfo>,
+}
+
+/// The operating system of [`HardwareInfo`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OsInfo {
+    /// `linux`, `windows` or `macos`.
+    pub family: String,
+    /// "Arch Linux", "Windows 11 Pro 24H2".
+    pub name: String,
+    /// The kernel's release on Linux ("6.17.1-arch1-1"), the build on
+    /// Windows ("build 26100.4061"); empty when unknown.
+    pub version: String,
+}
+
+/// The processor of [`HardwareInfo`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CpuInfo {
+    /// As its maker words it ("AMD Ryzen 7 5800X 8-Core Processor"); empty
+    /// when unknown.
+    pub name: String,
+    /// The threads it runs at once (logical processors).
+    pub threads: u32,
+}
+
+/// A graphics card of [`HardwareInfo`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuInfo {
+    /// "NVIDIA", "AMD", "Intel".
+    pub vendor: String,
+    /// The model without the maker ("GeForce RTX 4070", "Radeon RX 6800 XT").
+    pub name: String,
+    /// Its own memory in bytes, when the driver tells it; `None` otherwise.
+    pub vram_bytes: Option<u64>,
+}
+
 /// Domain bridge between `heronite-ext` and the host application (`app`).
 ///
 /// Every method is called from a broker worker thread, never the UI thread;
@@ -259,8 +315,20 @@ pub trait LibraryHost: Send + Sync {
     fn game_achievements(&self, key: &str) -> Result<Vec<AchievementRecord>, String>;
     fn stats_period(&self, days: u32) -> Result<PeriodStats, String>;
     fn cover_path(&self, key: &str) -> Result<Option<PathBuf>, String>;
+    /// Keys of the games whose executable or install folder is `path` or
+    /// inside it (`games.findByPath`; hidden ones included, the broker
+    /// filters them). `path` is absolute and already confined to a handle.
+    fn find_games_by_path(&self, path: &Path) -> Result<Vec<String>, String> {
+        let _ = path;
+        Ok(Vec::new())
+    }
     fn launch_command(&self, key: &str) -> Result<(), String>;
     fn stop_command(&self, key: &str) -> Result<(), String>;
+    /// What this computer is (`system.hardware`); `None` when the host
+    /// cannot tell.
+    fn hardware(&self) -> Result<Option<HardwareInfo>, String> {
+        Ok(None)
+    }
 
     // -- Write (staged batch with cause = "ext:<id>" + UndoEntry returned) --
     fn apply_batch(&self, ext_id: &str, label: &str, changes: Vec<LibraryChange>) -> Result<UndoEntry, String>;

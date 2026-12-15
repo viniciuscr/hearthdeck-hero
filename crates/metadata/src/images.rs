@@ -24,6 +24,21 @@ pub fn remove_metadata_art(paths: &DataPaths, runner: &str, app_name: &str) {
     }
 }
 
+/// Removes the copy of the game's `kind` picture kept in `metadata-art/`
+/// (whatever its extension), so a picture the user cleared is gone. A bulk
+/// job's Undo keeps its own hard link to it.
+pub fn remove_metadata_art_of(paths: &DataPaths, runner: &str, app_name: &str, kind: ArtKind) {
+    let dir = paths.metadata_art_dir().join(folder_name(runner, app_name));
+    let Ok(entries) = fs::read_dir(&dir) else { return };
+    for path in entries.flatten().map(|e| e.path()) {
+        if path.file_stem().and_then(|s| s.to_str()) == Some(kind.file_stem()) {
+            if let Err(e) = fs::remove_file(&path) {
+                log::warn!("Could not remove metadata art {}: {e}", path.display());
+            }
+        }
+    }
+}
+
 fn dest_file(paths: &DataPaths, runner: &str, app_name: &str, kind: ArtKind, ext: &str) -> std::io::Result<PathBuf> {
     let dir = paths.metadata_art_dir().join(folder_name(runner, app_name));
     fs::create_dir_all(&dir)?;
@@ -106,7 +121,9 @@ pub fn materialize_metadata_image(
             }
             resp.body
         };
-        let ext = sniff_image_ext(&body, false).unwrap_or("jpg");
+        // What the bytes are, not what the address says: an AVIF or GIF served
+        // under `.jpg` is saved as one.
+        let ext = sniff_image_ext(&body, true).unwrap_or("jpg");
         if !ALLOWED_EXT.contains(&ext) || body.len() < 32 {
             return Ok(None);
         }
@@ -160,6 +177,10 @@ mod tests {
         let wide = materialize_metadata_image(&paths, &http, "sideload", "steam_1", ArtKind::CoverWide, src.to_str(), false).unwrap();
         assert_eq!(wide, "localart://metadata-art/sideload_steam_1/cover-wide.jpg");
         assert!(paths.metadata_art_dir().join("sideload_steam_1/cover.jpg").exists());
+        // One kind's copy goes alone.
+        remove_metadata_art_of(&paths, "sideload", "steam_1", ArtKind::Cover);
+        assert!(!paths.metadata_art_dir().join("sideload_steam_1/cover.jpg").exists());
+        assert!(paths.metadata_art_dir().join("sideload_steam_1/cover-square.jpg").exists());
         remove_metadata_art(&paths, "sideload", "steam_1");
         assert!(!paths.metadata_art_dir().join("sideload_steam_1").exists());
     }
@@ -193,5 +214,29 @@ mod tests {
         let kept = materialize_metadata_image(&paths, &http, "sideload", "b", ArtKind::Cover, Some(&marked), true).unwrap();
         assert_eq!(kept, marked);
         assert!(!paths.metadata_art_dir().join("sideload_b").exists());
+    }
+
+    #[test]
+    fn a_downloaded_picture_is_named_after_its_bytes() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let body = include_bytes!("../../images/tests/fixtures/opaque-6x4.avif");
+                let head =
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(head.as_bytes());
+                let _ = s.write_all(body);
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::at(dir.path().join("cfg"));
+        let url = format!("{base}/cover.jpg");
+        let saved = materialize_metadata_image(&paths, &Http::default(), "sideload", "a", ArtKind::Cover, Some(&url), true).unwrap();
+        assert_eq!(saved, "localart://metadata-art/sideload_a/cover.avif");
+        assert!(paths.metadata_art_dir().join("sideload_a/cover.avif").exists());
     }
 }

@@ -8,6 +8,7 @@
   "API keys are left out": "不含 API 密钥",
   "AUR packages are updated by your AUR helper, not by Heronite.": "AUR 包由你的 AUR 助手更新，而不是 Heronite。",
   "COPR packages are updated by your package manager, not by Heronite.": "COPR 包由你的包管理器更新，而不是 Heronite。",
+  "Nix packages are updated by Nix, not by Heronite.": "Nix 包由 Nix 更新，而不是 Heronite。",
   "Scoop updates this copy, not Heronite.": "Scoop 会更新此副本，而不是 Heronite。",
   "All captures are compressed": "所有截图均已压缩",
   "An update is installed: restart to use it": "更新已安装：重启后使用",
@@ -618,5 +619,7 @@
   "Restored {title}.": "已还原 {title}。",
   "Restoring…": "正在还原…",
   "{n} game of a store or launcher to bring back": "{n} 个可找回的商店或 launcher 游戏",
-  "{n} games of a store or launcher to bring back": "{n} 个可找回的商店或 launcher 游戏"
+  "{n} games of a store or launcher to bring back": "{n} 个可找回的商店或 launcher 游戏",
+  "Data from IGDB via LizardByte GameDB. Experimental keyless PC game metadata, matched by store ID or exact title and release year when known.": "数据来自 IGDB，由 LizardByte GameDB 提供。实验性 PC 游戏元数据，无需 API 密钥；通过商店 ID 或精确标题及已知的发行年份匹配。",
+  "Data from IGDB via LizardByte GameDB": "数据来自 IGDB，由 LizardByte GameDB 提供"
 }

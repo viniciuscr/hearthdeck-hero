@@ -255,7 +255,7 @@ impl Section {
             Section::WatchHome => crate::fork::watch::settings::watch_registration::HOME_KEYWORDS,
             Section::WatchRecap => crate::fork::watch::settings::watch_registration::RECAP_KEYWORDS,
             Section::Advanced => "advanced cache folders copy settings avancado pastas copiar configuracoes",
-            Section::GameDefaults => "game defaults wine proton version prefix dxvk nvapi esync fsync sync wayland wow64 gpu performance fps gamescope launch options new games padroes dos jogos versao prefixo desempenho opcoes de inicializacao novos jogos",
+            Section::GameDefaults => "game defaults wine proton version prefix dxvk nvapi esync fsync sync wayland wow64 gpu performance fps frame generation fg mako lossless scaling lsfg gamescope launch options new games geracao de quadros padroes dos jogos versao prefixo desempenho opcoes de inicializacao novos jogos",
             Section::Downloads => "downloads epic updates install atualizacoes instalar baixar",
             Section::Library => "library hidden favourites favorites recent biblioteca ocultos favoritos recentes",
             Section::Launchers => "other launchers import heroic lutris bottles faugus playnite sync bring in outros launchers importar sincronizar trazer",

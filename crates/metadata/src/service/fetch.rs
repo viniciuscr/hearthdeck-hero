@@ -31,7 +31,6 @@ use std::collections::HashSet;
 use anyhow::{bail, Result};
 use heronite_data::cover_family::CoverFamilies;
 use heronite_data::field_names::NameRules;
-use heronite_data::json_store;
 use heronite_data::library::metadata_key;
 use heronite_data::models::{CollectionGameMetadata, MetadataSettings};
 use heronite_data::settings::{ALL_FIELDS, METADATA_FIELDS};
@@ -42,7 +41,7 @@ use super::gather::{Asked, Gathered};
 use super::{MetadataService, Offline, NO_DATA};
 use crate::confidence::{judge, same_game, Guess, Verdict};
 use crate::images::materialize_metadata_image;
-use crate::merge::{clear_field, copy_field, merge_metadata, with_preferred_source, MergeArgs, MergeCandidate};
+use crate::merge::{clear_field, copy_field, merge_metadata, with_preferred_source, MergeArgs, MergeCandidate, CLEAR};
 use crate::record::{self, SourceMatch};
 use crate::review::{ReviewEntry, ReviewReason};
 use crate::sources::{is_field_on, is_on, SourceKind, SourceRegistry};
@@ -117,8 +116,17 @@ pub(super) fn decide(
     is_picture: &dyn Fn(&str) -> bool,
 ) -> Decision {
     let (pictures, details): (Vec<&MetadataCandidate>, Vec<&MetadataCandidate>) = candidates.iter().partition(|c| is_picture(&c.source));
-    let guesses: Vec<Guess<'_>> =
-        details.iter().map(|c| Guess { matched_by: c.matched_by, title: c.match_name.as_deref(), year: c.match_year }).collect();
+    let guesses: Vec<Guess<'_>> = details
+        .iter()
+        .map(|c| Guess {
+            matched_by: c.matched_by,
+            title: c.match_name.as_deref(),
+            year: c.match_year,
+            // GameDB republishes the IGDB catalogue, not independent
+            // corroboration of a fuzzy title found by both sources.
+            evidence_family: matches!(c.source.as_str(), "igdb" | crate::gamedb::ID).then_some("igdb"),
+        })
+        .collect();
     let known: Vec<SourceMatch> = current
         .map(|md| {
             record::source_matches(md)
@@ -132,8 +140,10 @@ pub(super) fn decide(
                 .collect()
         })
         .unwrap_or_default();
-    let anchors: Vec<Guess<'_>> =
-        known.iter().map(|m| Guess { matched_by: Some(MatchedBy::SourceId), title: m.title.as_deref(), year: m.year }).collect();
+    let anchors: Vec<Guess<'_>> = known
+        .iter()
+        .map(|m| Guess { matched_by: Some(MatchedBy::SourceId), title: m.title.as_deref(), year: m.year, evidence_family: None })
+        .collect();
     match judge(&guesses, &anchors) {
         Verdict::Save(used) => {
             let used: Vec<&MetadataCandidate> = used.into_iter().map(|i| details[i]).collect();
@@ -291,7 +301,13 @@ impl MetadataService {
         let preserve_manual = if has_picks { false } else { args.preserve_manual.unwrap_or(args.overwrite_existing == Some(false)) };
         let settings = self.metadata_settings();
         let priority = with_preferred_source(&self.game_orders(sources, args, current, candidates, &settings), args.source.as_deref());
-        let usable = Self::usable(&settings, candidates);
+        let mut usable = Self::usable(&settings, candidates);
+        let series_pick = args.field_picks.as_ref().and_then(|p| p.get("series"));
+        for (source, md) in &mut usable {
+            if candidates.iter().any(|c| c.source == *source && c.series_needs_review) && series_pick != Some(source) {
+                clear_field(md, "series");
+            }
+        }
         let merge_candidates: Vec<MergeCandidate<'_>> = usable.iter().map(|(source, md)| MergeCandidate { source, metadata: md }).collect();
         // A field the user picked a source for is merged, kept family or not.
         let mut fields = self.fetch_fields(args);
@@ -340,14 +356,22 @@ impl MetadataService {
         let own = std::cell::OnceCell::new();
         let own_steam = || *own.get_or_init(|| self.has_own_steam_id(sources, args));
         let linked = |source: &str| sources.get(source).is_some_and(|d| d.link_for.is_some());
+        // Any source that can be searched can be unlinked, but Steam from the game's own Steam id.
+        let unlinkable = |source: &str| sources.get(source).is_some_and(|d| d.searchable) && (source != record::STEAM || !own_steam());
         for (source, pin) in args.pins.iter().flatten() {
-            if pin.is_none() && linked(source) && !candidates.iter().any(|c| &c.source == source) && !own_steam() {
+            if pin.is_none() && linked(source) && !candidates.iter().any(|c| &c.source == source) && unlinkable(source) {
                 record::unlink(&mut proposed, source);
             }
         }
-        // A game not on a source has none of its ids: not the one another source (IGDB) reports.
+        for source in args.unlinks.iter().flatten().filter(|s| args.unlinking(s)) {
+            if unlinkable(source) {
+                record::unlink(&mut proposed, source);
+            }
+        }
+        // A game not on a source has none of its ids: not the one another source reports
+        // (IGDB's Steam id, Steam's IGDB id).
         for source in record::not_on(&proposed) {
-            if linked(&source) && !own_steam() {
+            if unlinkable(&source) {
                 record::unlink(&mut proposed, &source);
             }
         }
@@ -386,7 +410,8 @@ impl MetadataService {
         let mut args = args.clone();
         args.runner = runner;
         let Gathered { candidates, offline, asked, mut states, sources, unreachable } = self.gather(&args);
-        let decision = decide_in(&sources, &candidates, current.as_ref());
+        let anchors = without_unlinked(&args, current.as_ref());
+        let decision = decide_in(&sources, &candidates, anchors.as_ref().or(current.as_ref()));
         for state in &mut states {
             if let SourceAnswer::Found { used, .. } = &mut state.answer {
                 *used = decision.used.iter().any(|c| c.source == state.source);
@@ -498,7 +523,8 @@ impl MetadataService {
         let mut args = args.clone();
         args.runner = runner;
         let sources = self.sources();
-        let decision = decide_in(&sources, &preview.candidates, current.as_ref());
+        let anchors = without_unlinked(&args, current.as_ref());
+        let decision = decide_in(&sources, &preview.candidates, anchors.as_ref().or(current.as_ref()));
         let pinned: HashSet<&str> =
             args.pins.iter().flat_map(|p| p.iter().filter(|(_, id)| id.is_some()).map(|(s, _)| s.as_str())).collect();
         let picked: HashSet<&str> = args.field_picks.iter().flat_map(|p| p.values()).map(String::as_str).collect();
@@ -513,38 +539,23 @@ impl MetadataService {
         record::clear_no_match(&mut proposed);
         let download = args.download_images.unwrap_or(self.metadata_settings().download_images);
         let saved = upsert_game_metadata(&self.paths, self.persist_images(proposed, download))?;
+        let cleared = args.field_picks.iter().flatten().filter(|(_, pick)| *pick == CLEAR).map(|(field, _)| field.as_str());
+        self.remove_cleared_art(&saved, cleared);
         self.unqueue(&metadata_key(&args.runner, &args.app_name))?;
         Ok(saved)
     }
-
-    /// Locks or unlocks fields of a stored record (`field -> locked`),
-    /// without fetching. Creates no record.
-    pub fn set_field_locks(&self, runner: &str, app_name: &str, locks: &IndexMap<String, bool>) -> Result<Option<CollectionGameMetadata>> {
-        let key = metadata_key(as_runner(runner), app_name);
-        json_store::update::<heronite_data::models::MetadataFile, _>(&self.paths.metadata(), |file| {
-            let Some(md) = file.games.get_mut(&key) else { return Ok(None) };
-            for (field, locked) in locks {
-                record::set_locked(md, field, *locked);
-            }
-            Ok(Some(md.clone()))
-        })
-    }
 }
 
-impl MetadataService {
-    /// Takes away the links of a stored record to `sources` (the games the
-    /// user linked it to by hand), without asking any source. Creates no
-    /// record; the fields the sources gave stay.
-    pub fn unlink_sources(&self, runner: &str, app_name: &str, sources: &[String]) -> Result<Option<CollectionGameMetadata>> {
-        let key = metadata_key(as_runner(runner), app_name);
-        json_store::update::<heronite_data::models::MetadataFile, _>(&self.paths.metadata(), |file| {
-            let Some(md) = file.games.get_mut(&key) else { return Ok(None) };
-            for source in sources {
-                record::unlink(md, source);
-            }
-            Ok(Some(md.clone()))
-        })
+/// `current` without the links the arguments take away (`None` when they
+/// take none): an unlinked match does not vouch for the game.
+fn without_unlinked(args: &MetadataApplyArgs, current: Option<&CollectionGameMetadata>) -> Option<CollectionGameMetadata> {
+    let mut unlinks = args.unlinks.iter().flatten().filter(|s| args.unlinking(s)).peekable();
+    unlinks.peek()?;
+    let mut md = current?.clone();
+    for source in unlinks {
+        record::drop_link(&mut md, source);
     }
+    Some(md)
 }
 
 /// `c` for the fields picked from it alone: without its match and the ids
@@ -627,6 +638,34 @@ mod tests {
         // A lone details guess still goes to review, the picture with it.
         let d = decide_details(&[guess("lutris", "Doom 64", "1997"), picture("Doom 64", MatchedBy::ExactTitle)], None);
         assert_eq!((d.used.len(), d.review), (0, Some(ReviewReason::LoneGuess)));
+    }
+
+    #[test]
+    fn igdb_and_gamedb_guesses_need_independent_evidence() {
+        let igdb = guess("igdb", "Doom", "1993");
+        let gamedb = guess(crate::gamedb::ID, "Doom", "1993");
+        let lutris = guess("lutris", "Doom", "1993");
+        let steam = guess("steam", "Doom", "2016");
+        let launchbox = guess("launchbox", "Doom", "2016");
+        let used = |d: Decision| d.used.into_iter().map(|c| c.source).collect::<Vec<_>>();
+
+        let only_catalogue = decide_details(&[igdb.clone(), gamedb.clone()], None);
+        assert_eq!((only_catalogue.used.len(), only_catalogue.review), (0, Some(ReviewReason::LoneGuess)));
+        let corroborated = decide_details(&[igdb.clone(), gamedb.clone(), lutris.clone()], None);
+        assert_eq!(corroborated.review, None);
+        assert_eq!(used(corroborated), ["igdb", "gamedb", "lutris"]);
+
+        let tied = decide_details(&[igdb.clone(), gamedb.clone(), lutris, steam.clone(), launchbox.clone()], None);
+        assert_eq!((tied.used.len(), tied.review), (0, Some(ReviewReason::SourcesDisagree)));
+        let independent_majority = decide_details(&[igdb.clone(), gamedb.clone(), steam, launchbox], None);
+        assert_eq!(independent_majority.review, None);
+        assert_eq!(used(independent_majority), ["steam", "launchbox"]);
+
+        let mut verified = gamedb;
+        verified.matched_by = Some(MatchedBy::SteamId);
+        let native = decide_details(&[igdb, verified], None);
+        assert_eq!(native.review, None);
+        assert_eq!(used(native), ["igdb", "gamedb"]);
     }
 
     #[test]

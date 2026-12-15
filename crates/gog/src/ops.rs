@@ -50,6 +50,8 @@ struct Transfer<'a> {
     language: &'a str,
     dlcs: &'a [String],
     max_workers: u32,
+    /// `--build`: an older build instead of the latest.
+    build: Option<&'a str>,
 }
 
 impl Transfer<'_> {
@@ -67,6 +69,9 @@ impl Transfer<'_> {
             self.language.into(),
         ];
         args.extend(dlc_args(self.dlcs));
+        if let Some(build) = self.build {
+            args.extend(["--build".into(), build.into()]);
+        }
         if self.max_workers > 0 {
             args.extend(["--max-workers".into(), self.max_workers.to_string()]);
         }
@@ -116,7 +121,8 @@ impl GogJob {
         let p = &el.params;
         let platform = os_name(&p.platform_to_install);
         let language = if p.install_language.is_empty() { DEFAULT_LANGUAGE } else { p.install_language.as_str() };
-        let details = info::install_info(&self.paths, &self.gogdl, &p.app_name, platform)?;
+        let build = p.build.as_deref().filter(|b| !b.is_empty());
+        let details = info::install_info_of(&self.paths, &self.gogdl, &p.app_name, platform, build)?;
         let folder = details.install_folder(&p.app_name);
 
         // A manifest left by an earlier install would turn this download into an update.
@@ -131,6 +137,7 @@ impl GogJob {
             language,
             dlcs: &p.install_dlcs,
             max_workers: DownloadSettings::load(&self.paths).max_workers,
+            build,
         }
         .args();
         if !self.run_transfer(&args, cancel, on_progress)? {
@@ -148,6 +155,8 @@ impl GogJob {
         entry.installed_dlcs = p.install_dlcs.clone();
         entry.version_etag = details.version_etag.clone();
         entry.build_id = details.build_id.clone();
+        // An older build stays: the update check skips it.
+        entry.pinned_version = build.is_some();
         installed::upsert(&self.paths, &entry)?;
         heronite_data::install_origins::forget(&self.paths, "gog", &p.app_name);
         updates::forget(&self.paths, &p.app_name);
@@ -172,11 +181,14 @@ impl GogJob {
             language: &language,
             dlcs: &entry.installed_dlcs,
             max_workers: DownloadSettings::load(&self.paths).max_workers,
+            build: None,
         }
         .args();
         if !self.run_transfer(&args, cancel, on_progress)? {
             return Ok(false);
         }
+        // Updated to the latest build: no longer kept on an older one.
+        entry.pinned_version = false;
 
         match info::install_info_fresh(&self.paths, &self.gogdl, app, &entry.platform) {
             Ok(details) => {
@@ -229,6 +241,7 @@ pub fn repair(paths: &DataPaths, gogdl: &Gogdl, app_name: &str, cancel: &Cancel,
         language: &language,
         dlcs: &entry.installed_dlcs,
         max_workers: DownloadSettings::load(paths).max_workers,
+        build: None,
     }
     .args();
     if !entry.build_id.is_empty() {
@@ -415,6 +428,33 @@ mod tests {
     }
 
     #[test]
+    fn installing_an_older_build_pins_it_and_an_update_unpins_it() {
+        let (dir, paths) = setup();
+        let base = dir.path().join("Games");
+        library_with_game(&paths);
+        let old = r#"{"size":{"*":{"download_size":10,"disk_size":20}},"dlcs":[],"buildId":"500","languages":["en-US"],"folder_name":"The Game","versionEtag":"\"tag0\"","versionName":"1.0"}"#;
+        let tool = fake_tool(dir.path())
+            .on(&["info", "42", "--os", "windows", "--build", "500"], Reply::new().out(old))
+            .on(&["info"], Reply::new().out(INFO))
+            .otherwise(Reply::new().write_file(base.join("The Game").join("a.bin"), "data\n"));
+        let job = job(&tool, &paths);
+        let mut el = element(ElementKind::Install, &base, &[]);
+        el.params.build = Some("500".into());
+        assert_eq!(job.run(&el, &Cancel::new(), &mut |_| {}).status, DmStatus::Done);
+        let calls = calls_of(&tool);
+        assert_eq!(calls[0], "info 42 --os windows --build 500");
+        assert!(calls[1].starts_with("download 42 ") && calls[1].contains(" --skip-dlcs --build 500"), "{}", calls[1]);
+        let entry = installed::get(&paths, "42").unwrap();
+        assert_eq!((entry.build_id.as_str(), entry.version.as_str(), entry.pinned_version), ("500", "1.0", true));
+
+        // "Update to the latest version" takes the newest build and lets updates come again.
+        assert_eq!(job.run(&element(ElementKind::Update, &base, &[]), &Cancel::new(), &mut |_| {}).status, DmStatus::Done);
+        assert!(!calls_of(&tool)[2].contains("--build"), "{}", calls_of(&tool)[2]);
+        let entry = installed::get(&paths, "42").unwrap();
+        assert_eq!((entry.build_id.as_str(), entry.version.as_str(), entry.pinned_version), ("900", "1.5", false));
+    }
+
+    #[test]
     fn install_without_dlcs_skips_them_and_passes_the_worker_limit() {
         let (dir, paths) = setup();
         std::fs::create_dir_all(paths.global_config().parent().unwrap()).unwrap();
@@ -542,6 +582,7 @@ mod tests {
     #[test]
     fn uninstall_removes_files_records_and_the_install_state() {
         let (dir, paths) = setup();
+        sign_in(&paths);
         library_with_game(&paths);
         let game_dir = dir.path().join("Games").join("The Game");
         std::fs::create_dir_all(&game_dir).unwrap();
@@ -592,6 +633,74 @@ mod tests {
         forget(&paths, "2").unwrap();
         assert!(installed::get(&paths, "2").is_none());
         assert!(kept.join("save.dat").exists());
+    }
+
+    /// The library file's games, by app name.
+    fn listed(paths: &DataPaths) -> Vec<String> {
+        let doc = json_store::read_value(&paths.gog_library()).unwrap();
+        doc.get("games").and_then(Value::as_array).into_iter().flatten().filter_map(|g| g["app_name"].as_str().map(String::from)).collect()
+    }
+
+    #[test]
+    fn signed_out_forgetting_keeps_only_the_games_still_installed() {
+        let (dir, paths) = setup();
+        for app in ["1", "2"] {
+            let mut e = Installed::new(app);
+            e.install_path = dir.path().join(format!("gone-{app}")).display().to_string();
+            installed::upsert(&paths, &e).unwrap();
+        }
+        let games: Vec<Value> = ["1", "2"].iter().map(|a| json!({"app_name": a, "is_installed": true})).collect();
+        CacheStore::new(&paths, "gog_library", None).set("games", json!(games)).unwrap();
+
+        forget(&paths, "1").unwrap();
+        assert_eq!(listed(&paths), ["2"]);
+        assert_eq!(library::game_info(&paths, "2").unwrap()["is_installed"], true);
+        assert!(installed::get(&paths, "1").is_none() && installed::get(&paths, "2").is_some());
+        uninstall(&paths, "2").unwrap();
+        assert_eq!(json_store::read_value(&paths.gog_library()).unwrap(), json!({}));
+        assert!(installed::load(&paths).is_empty());
+    }
+
+    #[test]
+    fn signed_out_forgetting_keeps_the_owned_games_and_moves_follow() {
+        let (dir, paths) = setup();
+        for app in ["1", "2"] {
+            let mut e = Installed::new(app);
+            e.install_path = dir.path().join(format!("gone-{app}")).display().to_string();
+            installed::upsert(&paths, &e).unwrap();
+        }
+        // Kept from a sign-in that expired: owned, not installed.
+        let games = json!([
+            {"app_name": "1", "is_installed": true},
+            {"app_name": "3", "title": "Owned", "is_installed": false},
+            {"app_name": "2", "title": "Two", "is_installed": true}
+        ]);
+        CacheStore::new(&paths, "gog_library", None).set("games", games).unwrap();
+
+        // Only the game forgotten leaves; the others are synced with installed.json.
+        let mut two = installed::get(&paths, "2").unwrap();
+        two.install_path = "/moved/Two".into();
+        installed::upsert(&paths, &two).unwrap();
+        forget(&paths, "1").unwrap();
+        assert_eq!(listed(&paths), ["3", "2"]);
+        let doc = json_store::read_value(&paths.gog_library()).unwrap();
+        assert_eq!(doc["games"][0]["is_installed"], false);
+        assert_eq!(doc["games"][1]["install"]["install_path"], "/moved/Two");
+        assert_eq!(doc["games"][1]["title"], "Two");
+    }
+
+    #[test]
+    fn signed_in_forgetting_keeps_the_game_listed_as_not_installed() {
+        let (dir, paths) = setup();
+        sign_in(&paths);
+        library_with_game(&paths);
+        let mut e = Installed::new("42");
+        e.install_path = dir.path().join("gone").display().to_string();
+        installed::upsert(&paths, &e).unwrap();
+        library::sync_install_state(&paths, "42", None);
+        forget(&paths, "42").unwrap();
+        assert_eq!(listed(&paths), ["42"]);
+        assert_eq!(library::game_info(&paths, "42").unwrap()["is_installed"], false);
     }
 
     #[test]

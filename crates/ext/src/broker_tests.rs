@@ -5,7 +5,8 @@ use serde_json::json;
 use super::*;
 use crate::fs_broker::DEFAULT_GESTURE_TTL;
 use crate::library_host::{
-    AchievementRecord, GameQuery, GridPolicyPatch, NamedItem, NoopLibraryHost, PeriodStats, SessionRecord, WebLoginRequest,
+    AchievementRecord, CpuInfo, GameQuery, GpuInfo, GridPolicyPatch, HardwareInfo, NamedItem, NoopLibraryHost, OsInfo, PeriodStats,
+    SessionRecord, WebLoginRequest,
 };
 use crate::manifest::parse;
 use crate::net_broker::MemorySecretBackend;
@@ -24,11 +25,19 @@ struct Fake {
     picks: Mutex<Vec<PickRequest>>,
     pick_answer: Mutex<Option<PathBuf>>,
     save_answer: Mutex<Option<PathBuf>>,
+    /// The games `get_game` knows.
+    games: Mutex<Vec<GameRecord>>,
+    /// What `find_games_by_path` answers, and the paths it was asked.
+    by_path: Mutex<Vec<String>>,
+    paths_asked: Mutex<Vec<PathBuf>>,
+    added: Mutex<Vec<SideloadSpec>>,
+    /// What `hardware` answers.
+    hardware: Mutex<Option<HardwareInfo>>,
 }
 
 impl LibraryHost for Fake {
     fn get_game(&self, key: &str) -> Result<Option<GameRecord>, String> {
-        self.noop.get_game(key)
+        Ok(self.games.lock().iter().find(|g| g.key == key).cloned())
     }
     fn query_games(&self, q: &GameQuery) -> Result<Vec<GameRecord>, String> {
         self.noop.query_games(q)
@@ -54,6 +63,10 @@ impl LibraryHost for Fake {
     fn cover_path(&self, _: &str) -> Result<Option<PathBuf>, String> {
         Ok(None)
     }
+    fn find_games_by_path(&self, path: &Path) -> Result<Vec<String>, String> {
+        self.paths_asked.lock().push(path.to_path_buf());
+        Ok(self.by_path.lock().clone())
+    }
     fn launch_command(&self, key: &str) -> Result<(), String> {
         self.started.lock().push(key.to_owned());
         Ok(())
@@ -61,14 +74,18 @@ impl LibraryHost for Fake {
     fn stop_command(&self, _: &str) -> Result<(), String> {
         Ok(())
     }
+    fn hardware(&self) -> Result<Option<HardwareInfo>, String> {
+        Ok(self.hardware.lock().clone())
+    }
     fn apply_batch(&self, e: &str, l: &str, c: Vec<LibraryChange>) -> Result<UndoEntry, String> {
         self.noop.apply_batch(e, l, c)
     }
     fn undo_batch(&self, e: &str, u: &UndoEntry) -> Result<(), String> {
         self.noop.undo_batch(e, u)
     }
-    fn add_local_game(&self, e: &str, s: SideloadSpec) -> Result<String, String> {
-        self.noop.add_local_game(e, s)
+    fn add_local_game(&self, _: &str, s: SideloadSpec) -> Result<String, String> {
+        self.added.lock().push(s);
+        Ok("sideload_new".into())
     }
     fn sync_store_games(&self, e: &str, s: &str, g: Vec<StoreGameEntry>) -> Result<StoreSyncReport, String> {
         self.noop.sync_store_games(e, s, g)
@@ -330,6 +347,32 @@ fn files_pick_grants_a_handle_of_the_right_kind() {
 }
 
 #[test]
+fn a_parent_pick_grants_the_files_folder_and_says_where_the_file_is() {
+    let r = rig(r#"
+[permissions.files]
+pick = [{ id = "exe", kind = "file", access = "read", grant = "parent", purpose = "The game's executable" }]
+"#);
+    r.with_gesture(1);
+    let game = r.dir.path().join("Games/Hades");
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::write(game.join("Hades.exe"), "MZ").unwrap();
+    std::fs::write(game.join("data.pak"), "pak").unwrap();
+    *r.host.pick_answer.lock() = Some(game.join("Hades.exe"));
+    let got = r.call("files.pick", json!({ "pickId": "exe", "title": "Pick it" }), 1).unwrap();
+    assert_eq!((got["kind"].as_str(), got["rel"].as_str(), got["name"].as_str()), (Some("folder"), Some("Hades.exe"), Some("Hades")));
+    assert_eq!(got["access"], "read");
+    let seen = r.host.picks.lock().last().cloned().unwrap();
+    assert!(seen.grant_parent && seen.kind == PickKind::File, "the dialog is told the folder is shared");
+    // The whole folder is reachable through the handle, the file by `rel`.
+    let handle = got["handle"].clone();
+    assert_eq!(r.call("files.readText", json!({ "handle": handle, "rel": "data.pak" }), 1).unwrap(), json!("pak"));
+    assert_eq!(r.call("files.readText", json!({ "handle": handle, "rel": got["rel"] }), 1).unwrap(), json!("MZ"));
+    // A folder chosen for it is still refused.
+    *r.host.pick_answer.lock() = Some(game.clone());
+    assert!(r.call("files.pick", json!({ "pickId": "exe" }), 1).unwrap_err().contains("is for a file"));
+}
+
+#[test]
 fn save_as_needs_export_and_writes_where_the_user_chose() {
     let r = rig(PICK);
     r.with_gesture(1);
@@ -464,6 +507,53 @@ fn synced_data_survives_a_restart_and_takes_what_arrives() {
     assert_eq!(snap.get_global("gate-demo", "local_only"), None, "only sync keys come back");
 }
 
+fn a_computer() -> HardwareInfo {
+    HardwareInfo {
+        os: OsInfo { family: "linux".into(), name: "Arch Linux".into(), version: "6.17.1".into() },
+        cpu: CpuInfo { name: "AMD Ryzen 7 5800X 8-Core Processor".into(), threads: 16 },
+        memory_bytes: 32 << 30,
+        gpus: vec![GpuInfo { vendor: "NVIDIA".into(), name: "GeForce RTX 4070".into(), vram_bytes: None }],
+    }
+}
+
+#[test]
+fn system_hardware_needs_its_permission() {
+    let r = rig("");
+    *r.host.hardware.lock() = Some(a_computer());
+    let err = r.call("system.hardware", Value::Null, 0).unwrap_err();
+    assert!(err.contains("system"), "{err}");
+
+    let r = rig("[permissions.system]\nhardware = true\n");
+    // A host that cannot tell answers null.
+    assert_eq!(r.call("system.hardware", Value::Null, 0).unwrap(), Value::Null);
+    *r.host.hardware.lock() = Some(a_computer());
+    let v = r.call("system.hardware", Value::Null, 0).unwrap();
+    assert_eq!(v["os"], json!({ "family": "linux", "name": "Arch Linux", "version": "6.17.1" }));
+    assert_eq!(v["cpu"], json!({ "name": "AMD Ryzen 7 5800X 8-Core Processor", "threads": 16 }));
+    assert_eq!(v["memoryBytes"], json!(32u64 << 30));
+    assert_eq!(v["gpus"], json!([{ "vendor": "NVIDIA", "name": "GeForce RTX 4070", "vramBytes": null }]));
+}
+
+#[test]
+fn system_hardware_as_an_optional_permission_is_asked_first() {
+    let r = rig("[permissions.system]\nhardware = true\n[permissions.optional]\nlist = [\"system.hardware\"]\n");
+    *r.host.hardware.lock() = Some(a_computer());
+    // Asked only after something the user did.
+    let e = r.call("system.hardware", Value::Null, 0).unwrap_err();
+    assert!(e.contains("optional permission"), "{e}");
+    assert!(r.host.asked.lock().is_empty());
+    r.with_gesture(1);
+    let e = r.call("system.hardware", Value::Null, 1).unwrap_err();
+    assert!(e.contains("did not allow"), "{e}");
+    assert_eq!(*r.host.asked.lock(), ["system.hardware"]);
+    // Allowed (the refusal is remembered for a while: forget it as time would).
+    r.host.allow.store(1, Ordering::SeqCst);
+    r.broker.denied.lock().clear();
+    assert_eq!(r.call("system.hardware", Value::Null, 1).unwrap()["cpu"]["threads"], json!(16));
+    // Kept: later calls need no gesture.
+    assert_eq!(r.call("system.hardware", Value::Null, 0).unwrap()["memoryBytes"], json!(32u64 << 30));
+}
+
 #[test]
 fn a_bad_method_on_a_module_is_refused_by_the_call_table() {
     // The broker answers only what the table lists.
@@ -475,4 +565,96 @@ fn a_bad_method_on_a_module_is_refused_by_the_call_table() {
             assert!(!e.contains("unknown host operation"), "{op} is listed but not answered");
         }
     }
+}
+
+const LOCAL: &str = r#"
+[permissions.library]
+read = ["games"]
+create = ["sideload"]
+
+[permissions.files]
+pick = [{ id = "work", kind = "folder", access = "read", purpose = "Test" }]
+"#;
+
+/// A rig with `extra` in the manifest and a handle on a granted `work` folder.
+fn rig_with_folder(extra: &str) -> (Rig, PathBuf, String) {
+    let r = rig(extra);
+    let folder = r.dir.path().join("work");
+    std::fs::create_dir_all(folder.join("Game/bin")).unwrap();
+    std::fs::write(folder.join("Game/bin/game.exe"), b"MZ").unwrap();
+    std::fs::create_dir_all(r.dir.path().join("outside")).unwrap();
+    *r.host.pick_answer.lock() = Some(folder.clone());
+    r.with_gesture(1);
+    let handle = r.call("files.pick", json!({ "pickId": "work" }), 1).unwrap()["handle"].as_str().unwrap().to_owned();
+    (r, std::fs::canonicalize(folder).unwrap(), handle)
+}
+
+#[test]
+fn add_local_resolves_work_dir_inside_the_handle() {
+    let (r, folder, handle) = rig_with_folder(LOCAL);
+    let spec = |work_dir: Value| json!({ "title": "Game", "exePath": "Game/bin/game.exe", "workDir": work_dir, "handleId": handle });
+    assert_eq!(r.call("games.addLocal", spec(json!("Game")), 1).unwrap(), json!({ "key": "sideload_new" }));
+    let added = r.host.added.lock().last().cloned().unwrap();
+    assert_eq!(PathBuf::from(&added.exe_path), folder.join("Game/bin/game.exe"));
+    assert_eq!(added.work_dir.map(PathBuf::from), Some(folder.join("Game")));
+    // Empty or left out: no working folder.
+    r.call("games.addLocal", spec(json!("")), 1).unwrap();
+    assert_eq!(r.host.added.lock().last().unwrap().work_dir.as_deref(), Some(""));
+    r.call("games.addLocal", spec(Value::Null), 1).unwrap();
+    assert_eq!(r.host.added.lock().last().unwrap().work_dir, None);
+    // Outside the handle, absolute, missing or a file: refused before the library hears of it.
+    let before = r.host.added.lock().len();
+    for bad in ["../outside", "/tmp", r.dir.path().join("outside").to_str().unwrap(), "Game/nope", "Game/bin/game.exe"] {
+        let e = r.call("games.addLocal", spec(json!(bad)), 1).unwrap_err();
+        assert!(!e.is_empty(), "{bad}");
+    }
+    assert!(r.call("games.addLocal", spec(json!("Game/bin/game.exe")), 1).unwrap_err().contains("must be a folder"));
+    assert_eq!(r.host.added.lock().len(), before);
+}
+
+#[test]
+fn find_by_path_needs_games_and_keeps_hidden_games_hidden() {
+    let (r, folder, handle) = rig_with_folder(LOCAL);
+    r.host.games.lock().extend([
+        GameRecord { key: "shown".into(), ..Default::default() },
+        GameRecord { key: "secret".into(), hidden: true, ..Default::default() },
+    ]);
+    *r.host.by_path.lock() = vec!["shown".into(), "secret".into()];
+    let found = r.call("games.findByPath", json!({ "handle": handle, "rel": "Game" }), 1).unwrap();
+    assert_eq!(found, json!(["shown"]), "a hidden game is not told without library.read.hidden");
+    assert_eq!(r.host.paths_asked.lock().last(), Some(&folder.join("Game")));
+    // No rel: the handle's root; a path out of it is refused before the library is asked.
+    r.call("library.findByPath", json!({ "handle": handle }), 1).unwrap();
+    assert_eq!(r.host.paths_asked.lock().last(), Some(&folder));
+    let asked = r.host.paths_asked.lock().len();
+    assert!(r.call("games.findByPath", json!({ "handle": handle, "rel": "../outside" }), 1).is_err());
+    assert!(r.call("games.findByPath", json!({ "handle": "nope" }), 1).is_err());
+    assert_eq!(r.host.paths_asked.lock().len(), asked);
+
+    let (r, _, handle) = rig_with_folder(&LOCAL.replace(r#"read = ["games"]"#, r#"read = ["games", "hidden"]"#));
+    r.host.games.lock().push(GameRecord { key: "secret".into(), hidden: true, ..Default::default() });
+    *r.host.by_path.lock() = vec!["secret".into()];
+    assert_eq!(r.call("games.findByPath", json!({ "handle": handle }), 1).unwrap(), json!(["secret"]));
+
+    let (r, _, handle) = rig_with_folder(&LOCAL.replace(r#"read = ["games"]"#, "read = []"));
+    let e = r.call("games.findByPath", json!({ "handle": handle }), 1).unwrap_err();
+    assert!(e.contains("library.read.games"), "{e}");
+}
+
+#[test]
+fn files_space_and_find_programs_take_their_limits() {
+    let (r, _, handle) = rig_with_folder(LOCAL);
+    let space = r.call("files.space", json!({ "handle": handle }), 1).unwrap();
+    assert!(space["total"].as_u64().unwrap() > 0 && space["free"].as_u64().is_some(), "{space}");
+    assert_eq!(r.call("fs.space", json!({ "handle": handle }), 1).unwrap()["total"], space["total"]);
+    assert!(r.call("files.space", json!({ "handle": "nope" }), 1).is_err());
+    for i in 0..3 {
+        std::fs::write(r.dir.path().join(format!("work/Tool{i}.exe")), b"MZ").unwrap();
+    }
+    let all = r.call("files.findPrograms", json!({ "handle": handle }), 1).unwrap();
+    assert_eq!(all.as_array().unwrap().len(), 4);
+    let two = r.call("fs.findPrograms", json!({ "handle": handle, "max": 2 }), 1).unwrap();
+    assert_eq!(two.as_array().unwrap().len(), 2);
+    let shallow = r.call("files.findPrograms", json!({ "handle": handle, "depth": 1 }), 1).unwrap();
+    assert_eq!(shallow.as_array().unwrap().len(), 3, "game.exe is two folders down");
 }

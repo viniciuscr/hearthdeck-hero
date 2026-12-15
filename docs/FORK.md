@@ -158,7 +158,7 @@ implementation rules live in `docs/WATCH.md`.
 | F-017 | `crates/backup/src/catalog.rs` (one rule in `classify_config`) | Watch's provider credentials (`<provider>-auth.json`) are `Part::Logins` instead of `Settings`: a backup may exclude them, and the cloud sync never uploads logins. Watch's history, shelves and settings stay `Settings`, so a restore keeps them | active |
 | F-016 | `app/src/console/theme_rows/{,commands,host}.rs`, `app/src/console/themes.rs`, `app/src/collection/console/{mod,sources}.rs`, `app/src/collection/console/layouts/{cinema,carousel,dashboard,grid,xbox,spotlight}`, `app/src/collection/console/{hero.rs,game/{mod,hero,sheet,tabs}.rs}`, `app/src/pages/settings/{console_mode/{editors.rs,preview/layouts.rs},controls/mod.rs}`, `crates/i18n/locales/*` | themes are **presented per space**: `space_theme::validate` runs on every load and change (removes only what a space cannot draw) and `present` runs when a theme is taken (adds the tabs and rails Watch needs, never renames, and keeps one tab of everything — a preset's second one is the games' Library grid, which does not follow it into Watch). Watch edits its own tabs, shelves and hero — the sources, shelf kinds and hero lines are the space's — and the desktop editor only ever writes the Games prefs (`File: app/src/console/theme_rows/host.rs`, `ThemeState::new`) | active |
 | F-019 | `app/src/collection/{vm,data,card,list_row}.rs`, `app/src/collection/console/{tile.rs,layouts/carousel.rs,layouts/spotlight/row.rs}` | a Watch title **no source here can play** is dimmed **whatever the theme's "grey uninstalled" says**: one `CardVm.imported` field (+4 lines with its test fixture), its assignment (one line in `data.rs`, calling `app/src/fork/watch/sources.rs::dimmed` — a placeholder, or a film whose stream probe came back empty — like every other read of the projection), and **five** grey conditions that all call one rule, `sources::greyed(theme_switch, installed, dimmed)` = the theme's switch only decides the *not installed* reason, so the fork's dim is ORed outside it (`card.rs`, `list_row.rs`, `console/tile.rs`, `console/layouts/carousel.rs`, `console/layouts/spotlight/row.rs`). A title with no art at all fades (opacity 0.55) instead of greying a picture it has not got. Seven files, +12/−6 lines before the rule; 2026-11-27 fixed the AND that had kept every grey off | active |
-| F-020 | `crates/i18n/src/lib.rs` (`Lang::COMPLETE`), `crates/i18n/tests/coverage.rs` | `zh-CN` is **partial**: upstream v2.0.0 added it with its own copy, and the fork's strings are not translated into it yet. It stays selectable in Settings and falls back to English key by key; the completeness gate checks the four languages that are complete | active |
+| F-020 | `crates/i18n/src/lib.rs` (`Lang::COMPLETE`), `crates/i18n/tests/coverage.rs` | `zh-CN`, `ru` and `tr` are **partial**: upstream v2.0.0 added `zh-CN` and v2.2.0 added `ru` and `tr` with their own copy, and the fork's strings are not translated into them yet. They stay selectable in Settings and fall back to English key by key; the completeness gate checks the four languages that are complete (`pt-BR`, `es`, `de`, `fr`) | active |
 | F-021 | `app/src/collection/{data,actions}.rs`, `app/src/collection/console/{mod.rs,tile.rs,layouts/{grid,spotlight/parts,dashboard,wheel}.rs}` | the cover's caption, the "New" badge and the console facts are the **space's**, not the games': Watch shows the watched time or its state instead of "Not Played" (`build_groups` takes the space; one line at the call site), a release from the last week instead of the added date (`tile_is_new`, one line where the badge was computed), and the length instead of How Long To Beat, which is not asked for a film — named for what the sources give (a film's **Runtime**, a show's **Episode runtime**) with **Time to binge** for a series, every episode it lists at that length. The focused title's merged metadata is asked once it rests (debounced with the background art in `console_focus_game`, the page's own week-long cache), so the cards print its genres and length when the answer arrives and the projection's values until then. The rules live in `app/src/fork/watch/sources.rs` and `watch_playback.rs`; the files are already registered (F-016, F-019), this row is the new behaviour | active |
 | F-023 | `app/src/collection/console/activity.rs` (`console_notify`, `push_toast`, `message_tone`), `app/src/images.rs` (the terminal cover failure and the empty chain), `crates/images/src/{lib,error,tests}.rs` (`ImageError::AllFailed` says whether the picture is **missing** or could not be loaded) | the Watch space speaks through **upstream's own console notification** — the top-right card a background task's toast uses, with its queue of three and its tones — instead of the desktop toast it had inherited, and a cover that never loads reaches the log (every image failure was `debug`, which a shipped run does not keep): a load that **failed** at `warn`, a picture that is **not there** (404, a page where an image should be) at `info`, because a source without art answers that. One rule decides the grey (`sources::greyed`), so the theme's switch only covers the *not installed* reason | active |
 | F-022 | `app/src/main.rs` (`mod fork;`), `app/src/collection/focus_left.rs`, `app/src/collection/context_menu.rs` | the fork module root, and the two desktop surfaces that gate their game-only rows on `Space::capabilities()`: no install, settings or playtime row in the focus panel for a film, and no install or manage verbs in its context menu. Registered late — these lines had been edited since F-010 without a row | active |
@@ -463,6 +463,33 @@ date, upstream commit, files, and resolution.
     version line and the Sunshine notes (F-005). The general-extension copy
     upstream added (`crates/ext`, the manager dialogs, the settings page) is not
     branded yet — recorded in F-005.
+
+- **2026-12-15, upstream `98c02f33`** (100 commits, v2.2.0: Playnite import
+  options and Game Activity sessions, the Windows tray's own menu with game
+  pictures and favourites, the gamescope section with HDR and sharpness, MAKO
+  frame generation, the Nix flake, focus-only playtime, unified Steam discovery
+  and live install/uninstall, the 4K background freeze fix, Heroic store
+  installs, metadata unlink/clear and the opt-in LizardByte GameDB source,
+  the whole Ubisoft Connect library, installed/not-installed grouping,
+  extensions' `system.hardware` and `default_anchor`, the quick launcher's own
+  title and disable-while-running option, and Russian and Turkish). Five files
+  conflicted:
+  - `app/src/pages/settings/updates.rs`: upstream's `Package::Nix` row kept,
+    with the fork's branding on all four package-manager lines.
+  - `app/src/quick_launch/window.rs`: upstream's own quick-launcher title
+    (`#504`) kept and rebranded to "Hearthdeck Hero - Quick launcher" (F-005).
+  - `app/src/services/update/mod.rs`: upstream's `manager_update` doc comment
+    mentioning Nix, rebranded.
+  - `crates/i18n/src/lib.rs` and `crates/i18n/tests/coverage.rs`: upstream's
+    `TRANSLATED` grows to seven languages (adding `ru` and `tr`), while the
+    fork's `COMPLETE` stays the four that have the fork's strings (`pt-BR`,
+    `es`, `de`, `fr`) — F-020 updated for `ru` and `tr`.
+  - Rebranded outside the conflicts (F-005), in non-`tr` copy: the new Windows
+    tray menu's window title (`app/src/system/tray/menu_window.rs`) and the
+    quick-launcher hotkey description (`app/src/quick_launch/hotkey.rs`).
+    Upstream's new `tr!` copy and locale keys are branded at runtime and the
+    coverage test passes unchanged.
+  - No new seam: `app/src/fork/seams.rs` is unchanged, and its guards pass.
 
 ## Releases
 

@@ -336,6 +336,18 @@ impl FileAccess {
     }
 }
 
+/// What picking a file grants: the file itself, or the folder it is in
+/// (`grant = "parent"`, for a file that comes with others beside it, such
+/// as a game's executable).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileGrantTarget {
+    #[default]
+    #[serde(rename = "self")]
+    Self_,
+    Parent,
+}
+
 /// One `[permissions.files] pick` entry: a folder or file the user will be
 /// asked to choose, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,6 +357,19 @@ pub struct FilePick {
     pub kind: PickKind,
     pub access: FileAccess,
     pub purpose: String,
+    /// Only on a `file` pick (checked when the manifest is read).
+    #[serde(default)]
+    pub grant: FileGrantTarget,
+}
+
+impl FilePick {
+    /// What the handle it grants is: the folder for a `grant = "parent"` pick.
+    pub fn granted_kind(&self) -> PickKind {
+        match self.grant {
+            FileGrantTarget::Parent => PickKind::Folder,
+            FileGrantTarget::Self_ => self.kind,
+        }
+    }
 }
 
 /// `[permissions.files]`.
@@ -492,6 +517,16 @@ pub struct UiPermission {
     pub layout: bool,
 }
 
+/// `[permissions.system]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SystemPermission {
+    /// `system.hardware`: what the computer is (its processor, memory,
+    /// graphics cards and operating system), nothing that names the user.
+    #[serde(default)]
+    pub hardware: bool,
+}
+
 /// `[permissions]`, checked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Permissions {
@@ -503,6 +538,7 @@ pub struct Permissions {
     pub images: ImagesPermission,
     pub background: Option<BackgroundPermission>,
     pub ui: UiPermission,
+    pub system: SystemPermission,
     /// Permissions asked at run time, when the user uses the feature
     /// (`auth.web_login.<id>`, `files.pick.<id>`, `network.local`...).
     pub optional: Vec<String>,
@@ -546,6 +582,7 @@ impl Permissions {
             (self.background.is_some(), "background"),
             (self.background.is_some_and(|b| b.while_playing), "background.while_playing"),
             (self.ui.layout, "ui.layout"),
+            (self.system.hardware, "system.hardware"),
         ] {
             if on {
                 keys.push(name.to_owned());
@@ -978,6 +1015,8 @@ struct RawPermissions {
     #[serde(default)]
     ui: Option<UiPermission>,
     #[serde(default)]
+    system: Option<SystemPermission>,
+    #[serde(default)]
     optional: Option<RawOptional>,
 }
 
@@ -1249,11 +1288,18 @@ fn permissions(raw: RawPermissions) -> Result<Permissions, ExtError> {
             }
             let mut pick = Vec::new();
             for p in f.pick {
+                if p.grant == FileGrantTarget::Parent && p.kind != PickKind::File {
+                    return Err(err(format!(
+                        "permissions.files.pick \"{}\": grant = \"parent\" is only for kind = \"file\"",
+                        shown(p.id.trim())
+                    )));
+                }
                 pick.push(FilePick {
                     id: local_id("permissions.files.pick.id", p.id.trim())?,
                     kind: p.kind,
                     access: p.access,
                     purpose: line("permissions.files.pick.purpose", &p.purpose, 120)?,
+                    grant: p.grant,
                 });
             }
             unique("permissions.files.pick", pick.iter().map(|p| p.id.as_str()))?;
@@ -1323,6 +1369,7 @@ fn permissions(raw: RawPermissions) -> Result<Permissions, ExtError> {
         images: raw.images.unwrap_or_default(),
         background,
         ui: raw.ui.unwrap_or_default(),
+        system: raw.system.unwrap_or_default(),
         optional: Vec::new(),
     };
     if permissions.launch.veto && !permissions.launch.hook {

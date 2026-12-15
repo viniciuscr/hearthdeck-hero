@@ -380,7 +380,7 @@ pub(super) fn run_process(shared: &Shared, log: &Arc<GameLog>, req: &LaunchReque
         }
     }
     // The session ends here; saving to the cloud is not playtime.
-    let elapsed = control.played().saturating_sub(unseen);
+    let elapsed = control.stop_clock().saturating_sub(unseen);
     if !aborted {
         if let Some(script) = &plan.after_script {
             run_script(shared, control, &*services.probe, script, log, &status);
@@ -513,6 +513,7 @@ fn follow_handoff(shared: &Shared, control: &Control, handoff: &crate::plan::Han
             pids.sort_unstable();
             pids.dedup();
         }
+        control.set_found_pids(&pids);
         if control.kill.load(Ordering::SeqCst) {
             let sig = match terminated_at {
                 None => {
@@ -602,7 +603,14 @@ pub(super) fn finish_aborted(shared: &Shared, log: &GameLog, req: &LaunchRequest
     log.close();
     // Stopped before the game even started: nothing was played.
     shared.sessions.lock().unwrap().remove(&req.app_name);
-    shared.send(LaunchEvent::Exited { app_name: req.app_name.clone(), elapsed: Duration::ZERO, exit: None, stopped: true, record: None });
+    shared.send(LaunchEvent::Exited {
+        app_name: req.app_name.clone(),
+        elapsed: Duration::ZERO,
+        away: Duration::ZERO,
+        exit: None,
+        stopped: true,
+        record: None,
+    });
 }
 
 fn describe_exit(info: ExitInfo) -> String {
@@ -661,6 +669,7 @@ mod tests {
             steam: SteamWaitConfig::default(),
             record: false,
             handoff: Default::default(),
+            focus: Default::default(),
         };
         let launcher = Launcher::new(paths.clone(), steam, spawner.clone(), procs, cfg, tx);
         let net = Arc::new(FakeNet::online().with_file(&fake_epic::download_url(), body.to_vec()));

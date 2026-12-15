@@ -127,6 +127,13 @@ pub struct MetadataCandidate {
     /// ([`MetadataCandidate::drop_adult`]) so the next source fills them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub adult_pictures: Vec<String>,
+    /// Documented series labels; only a unique, supported choice is merged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub series_options: Vec<String>,
+    /// A proposed series may be selected explicitly, but never saved by an
+    /// unattended refresh without corroboration.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub series_needs_review: bool,
 }
 
 impl MetadataCandidate {
@@ -142,6 +149,8 @@ impl MetadataCandidate {
             match_id: None,
             metadata,
             adult_pictures: Vec::new(),
+            series_options: Vec::new(),
+            series_needs_review: false,
         }
     }
 
@@ -314,7 +323,7 @@ pub struct MetadataApplyArgs {
     /// A source id or `"auto"`.
     #[serde(default)]
     pub source: Option<String>,
-    /// field -> source id | `"keep"`.
+    /// field -> source id | `"keep"` | `"clear"` ([`crate::merge::CLEAR`]).
     #[serde(default)]
     pub field_picks: Option<IndexMap<String, String>>,
     #[serde(default)]
@@ -342,11 +351,26 @@ pub struct MetadataApplyArgs {
     /// automatically. Sources left out keep what the record has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pins: Option<IndexMap<String, Option<String>>>,
+    /// The sources the user unlinked the game from: not asked, their match
+    /// and ids forgotten and the game saved as not on them
+    /// ([`crate::record::unlink`]) until one of their games is pinned. Steam
+    /// stays for a game with its own Steam id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlinks: Option<Vec<String>>,
     /// field -> locked after saving. A field named here takes the merge's
     /// value (the user's pick) before the lock is set; a locked field not
     /// named keeps its value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locks: Option<IndexMap<String, bool>>,
+}
+
+impl MetadataApplyArgs {
+    /// Whether the arguments unlink the game from `source` ([`Self::unlinks`]);
+    /// a game of it pinned here wins.
+    pub fn unlinking(&self, source: &str) -> bool {
+        let pinned = self.pins.as_ref().is_some_and(|p| p.get(source).is_some_and(Option::is_some));
+        !pinned && self.unlinks.as_ref().is_some_and(|u| u.iter().any(|s| s == source))
+    }
 }
 
 /// `CollectionMetadataSearchHit`.
