@@ -39,7 +39,7 @@ use engine::{focused_episode, mark_at, mark_route, marks_len, rail_press, rail_r
 mod sections;
 use sections::details::{detail_lines, facts_line, title_status, watched_line};
 use sections::episode::{episode_card, episode_row};
-use sections::extensions::ext_data_sections;
+use sections::extensions::Slot;
 
 mod style;
 
@@ -401,6 +401,7 @@ impl CollectionView {
         // fit the details.
         let body = match tab {
             DetailTab::Details => {
+                let mut extensions = self.watch_ext_sections(&g.key, cx);
                 let mut about = div()
                     .id("console-watch-about")
                     .flex()
@@ -408,6 +409,7 @@ impl CollectionView {
                     .gap(u(20.))
                     .overflow_y_scroll()
                     .track_scroll(self.console.game.about.handle());
+                about = about.children(extensions.take(Slot::Before));
                 if let Some(episode) = picked.as_ref() {
                     about = about.child(episode_card(episode, still, locale));
                 }
@@ -416,21 +418,24 @@ impl CollectionView {
                         kit::body_text(overview).max_w(u(980.)).text_size(u(16.)).line_height(u(25.)).text_color(theme::text_primary()),
                     );
                 }
+                about = about.children(extensions.take(Slot::AfterOverview));
                 // One to three stills sit here, under the overview; four or more
                 // are the Images card (`DetailTab::tabs`).
                 if !images.is_empty() {
                     about = about.child(self.watch_gallery_row(images, window));
                 }
+                about = about.children(extensions.take(Slot::AfterImages));
                 if !lines.is_empty() {
                     let table: Vec<(SharedString, String)> = lines.iter().map(|line| (line.label.clone(), line.value.clone())).collect();
                     about = about.child(div().h(px(1.)).flex_none().bg(kit::ink(0.08))).child(facts_table(&table, columns));
                 }
+                about = about.children(extensions.take(Slot::AfterFacts));
                 if failed {
                     about = about.child(div().text_size(u(14.)).text_color(theme::text_dim()).child(tr!("Details unavailable right now.")));
                 }
-                // The extensions' data for this title (F-025): a small block per
-                // extension that published a value for it.
-                about = about.children(ext_data_sections(&g.key));
+                // The extensions' Focus widgets and data (F-025), by the
+                // person's placement or each widget's `default_anchor`.
+                about = about.children(extensions.take(Slot::End));
                 about.into_any_element()
             }
             DetailTab::Streams => {
