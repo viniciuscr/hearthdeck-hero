@@ -14,9 +14,9 @@
 //! theme without a Grid, the results grid is not open then, so its Show
 //! also moves the Carousel's pill, and the pill moves it back.
 //!
-//! In Watch the panel is the fork's (`fork/watch`, F-008): a catalogue tab
-//! lists the provider's catalogs, orders and filters, every other tab the
-//! media type, the sort, the genre and the provider.
+//! In Watch the same panel carries the fork's rows (`watch_panel`, F-008): a
+//! catalogue tab lists the provider's catalogs, orders and filters, every
+//! other tab the media type, the sort, the genre and the provider.
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -117,7 +117,6 @@ impl CollectionView {
     /// Opens the panel with the search field focused.
     pub(super) fn open_console_filters(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.console.filters = Some(FiltersNav::default());
-        super::watch_panel::filter_panel_opened();
         cx.notify();
     }
 
@@ -388,23 +387,11 @@ impl CollectionView {
     }
 
     pub(super) fn render_console_filters(&mut self) -> Option<AnyElement> {
-        // Fork-Seam: F-008 — a Watch tab draws the fork's panel.
-        if self.space == Space::Watch {
-            return self.render_watch_filters();
-        }
         let focus = self.focused_filter()?;
         let lib = self.lib.clone()?;
         let (target, spec) = self.filters_target();
-        // What each "Show" choice lists: a game with copies once, by a copy it keeps.
-        let games = self.console_copies(&spec.source);
-        let count = |f: &dyn Fn(&CollectionGame) -> bool| {
-            self.collapse_copies(&lib, games.iter().map(|g| g.as_ref()).filter(|g| f(g)).collect::<Vec<&CollectionGame>>()).len()
-        };
-        let counts = [count(&|_| true), count(&|g| g.installed), count(&|g| !g.installed)];
-        let shown = self.grid_keys(target, &spec).len();
-        let f = self.tab_nav(target).grid.filters.clone();
+        let items = self.filter_items();
         let search = self.console.search.clone();
-
         let tint = |on: bool| -> Hsla {
             if on {
                 theme::console_on_focus().into()
@@ -412,89 +399,101 @@ impl CollectionView {
                 theme::text_muted().into()
             }
         };
-        let items = self.filter_items();
-        // A click on an item: ↑ ↓ to it, then `then`.
         let at = items.iter().position(|i| *i == focus).unwrap_or(0);
-        let to = |item: Item, then: &[Pad]| -> Vec<Pad> {
-            let Some(j) = items.iter().position(|i| *i == item) else { return Vec::new() };
-            let mut pads = pointer::along(at, j, Pad::Up, Pad::Down);
-            pads.extend_from_slice(then);
-            pads
-        };
-        let field =
-            kit::row_base(focus == Item::Search)
-                .on_hover_pads(to(Item::Search, &[]))
-                .on_pads(to(Item::Search, &[Pad::A]))
-                .when(focus != Item::Search, |d| d.bg(kit::ink(0.07)))
-                .child(div().relative().child(icon(Icon::FaSearch, u(18.), tint(focus == Item::Search))))
-                .child(
-                    div().relative().flex_1().min_w_0().truncate().text_size(u(17.)).when(search.is_empty(), |d| d.opacity(0.6)).child(
-                        if search.is_empty() { SharedString::from(tr!("Search games")) } else { format!("{search}\u{2502}").into() },
-                    ),
-                );
-        let show: Vec<(SharedString, Option<usize>)> =
-            SHOW_LABELS.iter().zip(counts).map(|(l, n)| (SharedString::from(heronite_i18n::tr(l)), Some(n))).collect();
-        let row = |item: Item, label: &str, ic: Icon, value: AnyElement| {
-            let on = focus == item;
-            kit::row_base(on)
-                .on_hover_pads(to(item, &[]))
-                .on_pads(to(item, &[Pad::A]))
-                .child(div().relative().child(icon(ic, u(20.), tint(on))))
-                .child(div().relative().flex_1().min_w_0().truncate().text_size(u(17.)).child(label.to_string()))
-                .child(div().relative().child(value))
-                .into_any_element()
-        };
-        // A filter with a list: `‹ value ›`, faded while it lets every game through.
-        let pick_row = |p: Pick| {
-            let item = Item::Pick(p);
-            let on = focus == item;
-            let values = self.pick_values(p, &spec.source);
-            let i = self.pick_index(p, &f, &values);
-            let value = kit::choice_clickable(
-                self.pick_text(p, &f, &values),
-                on,
-                // A name picked that the games no longer have: ◀ clears it.
-                i > 0 || p.active(&f),
-                i + 1 < values.len(),
-                120.,
-                to(item, &[Pad::Left]),
-                to(item, &[Pad::Right]),
-            )
-            .when(!on && p != Pick::Sort && !p.active(&f), |d| d.opacity(0.6));
-            row(item, p.label(), p.icon(), value.into_any_element())
-        };
+        let placeholder = if self.space == Space::Watch { tr!("Search titles") } else { tr!("Search games") };
+        let field = kit::row_base(focus == Item::Search)
+            .on_hover_pads(clicks(&items, at, Item::Search, &[]))
+            .on_pads(clicks(&items, at, Item::Search, &[Pad::A]))
+            .when(focus != Item::Search, |d| d.bg(kit::ink(0.07)))
+            .child(div().relative().child(icon(Icon::FaSearch, u(18.), tint(focus == Item::Search))))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(u(17.))
+                    .when(search.is_empty(), |d| d.opacity(0.6))
+                    .child(if search.is_empty() { SharedString::from(placeholder) } else { format!("{search}\u{2502}").into() }),
+            );
+        let (children, places, count): (Vec<AnyElement>, Vec<(Item, usize)>, SharedString) = if self.space == Space::Watch {
+            self.watch_filters_body(focus, &items, target, &spec, field.into_any_element())
+        } else {
+            let to = |item: Item, then: &[Pad]| -> Vec<Pad> { clicks(&items, at, item, then) };
+            // What each "Show" choice lists: a game with copies once, by a copy it keeps.
+            let games = self.console_copies(&spec.source);
+            let count = |f: &dyn Fn(&CollectionGame) -> bool| {
+                self.collapse_copies(&lib, games.iter().map(|g| g.as_ref()).filter(|g| f(g)).collect::<Vec<&CollectionGame>>()).len()
+            };
+            let counts = [count(&|_| true), count(&|g| g.installed), count(&|g| !g.installed)];
+            let shown = self.grid_keys(target, &spec).len();
+            let f = self.tab_nav(target).grid.filters.clone();
+            let show: Vec<(SharedString, Option<usize>)> =
+                SHOW_LABELS.iter().zip(counts).map(|(l, n)| (SharedString::from(heronite_i18n::tr(l)), Some(n))).collect();
+            let row = |item: Item, label: &str, ic: Icon, value: AnyElement| {
+                let on = focus == item;
+                kit::row_base(on)
+                    .on_hover_pads(to(item, &[]))
+                    .on_pads(to(item, &[Pad::A]))
+                    .child(div().relative().child(icon(ic, u(20.), tint(on))))
+                    .child(div().relative().flex_1().min_w_0().truncate().text_size(u(17.)).child(label.to_string()))
+                    .child(div().relative().child(value))
+                    .into_any_element()
+            };
+            // A filter with a list: `‹ value ›`, faded while it lets every game through.
+            let pick_row = |p: Pick| {
+                let item = Item::Pick(p);
+                let on = focus == item;
+                let values = self.pick_values(p, &spec.source);
+                let i = self.pick_index(p, &f, &values);
+                let value = kit::choice_clickable(
+                    self.pick_text(p, &f, &values),
+                    on,
+                    // A name picked that the games no longer have: ◀ clears it.
+                    i > 0 || p.active(&f),
+                    i + 1 < values.len(),
+                    120.,
+                    to(item, &[Pad::Left]),
+                    to(item, &[Pad::Right]),
+                )
+                .when(!on && p != Pick::Sort && !p.active(&f), |d| d.opacity(0.6));
+                row(item, p.label(), p.icon(), value.into_any_element())
+            };
 
-        // The body's children, and where each item is among them (for the scroll).
-        let mut children: Vec<AnyElement> = vec![field.into_any_element()];
-        let mut places: Vec<(Item, usize)> = vec![(Item::Search, 0)];
-        places.push((Item::Show, children.len()));
-        children.push(kit::caption(tr!("Show")).into_any_element());
-        children.push(
-            segments(&show, f.show, focus == Item::Show, |k| to(Item::Show, &pointer::along(f.show, k, Pad::Left, Pad::Right)))
-                .on_hover_pads(to(Item::Show, &[]))
-                .into_any_element(),
-        );
-        places.push((Item::Favourites, children.len()));
-        children.push(row(
-            Item::Favourites,
-            tr!("Favourites only"),
-            Icon::Star,
-            kit::toggle_pill(f.favourites, focus == Item::Favourites).into_any_element(),
-        ));
-        places.push((Item::Pick(Pick::Sort), children.len()));
-        children.push(pick_row(Pick::Sort));
-        let filters: Vec<Pick> = items.iter().filter_map(|i| if let Item::Pick(p) = i { Some(*p) } else { None }).skip(1).collect();
-        if !filters.is_empty() {
-            // The first filter brings its caption into view with it.
-            places.push((Item::Pick(filters[0]), children.len()));
-            children.push(kit::caption(tr!("Filter by")).into_any_element());
-        }
-        for p in filters.iter().copied() {
-            if places.iter().all(|(i, _)| *i != Item::Pick(p)) {
-                places.push((Item::Pick(p), children.len()));
+            // The body's children, and where each item is among them (for the scroll).
+            let mut children: Vec<AnyElement> = vec![field.into_any_element()];
+            let mut places: Vec<(Item, usize)> = vec![(Item::Search, 0)];
+            places.push((Item::Show, children.len()));
+            children.push(kit::caption(tr!("Show")).into_any_element());
+            children.push(
+                segments(&show, f.show, focus == Item::Show, |k| to(Item::Show, &pointer::along(f.show, k, Pad::Left, Pad::Right)))
+                    .on_hover_pads(to(Item::Show, &[]))
+                    .into_any_element(),
+            );
+            places.push((Item::Favourites, children.len()));
+            children.push(row(
+                Item::Favourites,
+                tr!("Favourites only"),
+                Icon::Star,
+                kit::toggle_pill(f.favourites, focus == Item::Favourites).into_any_element(),
+            ));
+            places.push((Item::Pick(Pick::Sort), children.len()));
+            children.push(pick_row(Pick::Sort));
+            let filters: Vec<Pick> = items.iter().filter_map(|i| if let Item::Pick(p) = i { Some(*p) } else { None }).skip(1).collect();
+            if !filters.is_empty() {
+                // The first filter brings its caption into view with it.
+                places.push((Item::Pick(filters[0]), children.len()));
+                children.push(kit::caption(tr!("Filter by")).into_any_element());
             }
-            children.push(pick_row(p));
-        }
+            for p in filters.iter().copied() {
+                if places.iter().all(|(i, _)| *i != Item::Pick(p)) {
+                    places.push((Item::Pick(p), children.len()));
+                }
+                children.push(pick_row(p));
+            }
+            let count = tr!("{shown} of {total} games", shown, total = counts[0]).into();
+            (children, places, count)
+        };
         let nav = self.console.filters.as_mut()?;
         if std::mem::take(&mut nav.reveal) {
             if let Some((_, child)) = places.iter().find(|(i, _)| *i == focus) {
@@ -513,14 +512,15 @@ impl CollectionView {
             // Room for the focus pill's edge and glow, which the scroll clips.
             .p(u(4.))
             .children(children);
-        let head =
-            div().flex().flex_none().items_end().justify_between().gap(u(12.)).px(u(12.)).child(kit::title(tr!("Filters"), 30.)).child(
-                div().pb(u(3.)).flex_none().text_size(u(15.)).text_color(theme::text_muted()).child(tr!(
-                    "{shown} of {total} games",
-                    shown,
-                    total = counts[0]
-                )),
-            );
+        let head = div()
+            .flex()
+            .flex_none()
+            .items_end()
+            .justify_between()
+            .gap(u(12.))
+            .px(u(12.))
+            .child(kit::title(tr!("Filters"), 30.))
+            .child(div().pb(u(3.)).flex_none().text_size(u(15.)).text_color(theme::text_muted()).child(count));
         let panel = div()
             .absolute()
             .top_0()
@@ -551,6 +551,15 @@ impl CollectionView {
                 .into_any_element(),
         )
     }
+}
+
+/// The presses a click on one panel row makes: ↑ ↓ to it from the focused row,
+/// then `then`.
+pub(super) fn clicks(items: &[Item], at: usize, item: Item, then: &[Pad]) -> Vec<Pad> {
+    let Some(j) = items.iter().position(|i| *i == item) else { return Vec::new() };
+    let mut pads = pointer::along(at, j, Pad::Up, Pad::Down);
+    pads.extend_from_slice(then);
+    pads
 }
 
 /// One choice among a few side by side (Show), with an optional count each;

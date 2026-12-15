@@ -1,16 +1,17 @@
-//! The Watch Filters panel: Type, Sort, Genre and Provider, with search on
-//! top. This is fork-owned; the upstream console only dispatches here.
+//! The Watch Filters panel's rows: Type, Sort, Genre and Provider, and a
+//! catalogue's catalogs, orders and key filters, with search on top. This is
+//! fork-owned; upstream's `filters.rs` draws the panel around these rows.
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use heronite_data::console_theme::TabSpec;
 use heronite_i18n::{tr, trc};
 use heronite_watch::catalog::{CatalogDescriptor, CatalogSort};
 
-use super::filters::{segments, Item};
+use super::filters::{clicks, segments, Item};
 use super::layouts::WATCH_SORT;
 use crate::collection::CollectionView;
 use crate::console::kit::{self, u};
-use crate::console::motion;
 use crate::console::picker::{Choice, Picked, Picker};
 use crate::console::pointer::{self, Clickable};
 use crate::console::Pad;
@@ -19,33 +20,23 @@ use crate::icons::Icon;
 use crate::theme;
 use crate::ui::icon;
 
-thread_local! {
-    /// The panel's scroll, kept between renders: a handle made per frame cannot
-    /// remember where it was, so the list would jump back to the top.
-    static FILTER_SCROLL: ScrollHandle = ScrollHandle::new();
-    /// The item the panel's focus was on last frame. The list scrolls to the
-    /// focused row when the pad moves it, and only then — a wheel scroll must
-    /// not be undone by the next frame.
-    static FILTER_FOCUS: std::cell::Cell<Option<Item>> = const { std::cell::Cell::new(None) };
-}
-
-/// The panel is opening: the first frame's focus is what the list scrolls to,
-/// even when it is the search field it last rested on.
-pub(super) fn filter_panel_opened() {
-    FILTER_FOCUS.with(|last| last.set(None));
-}
-
 impl CollectionView {
-    pub(super) fn render_watch_filters(&mut self) -> Option<AnyElement> {
-        let focus = self.focused_filter()?;
-        self.lib.as_ref()?;
-        let (target, spec) = self.filters_target();
+    /// The Watch rows in the Filters panel's body, in draw order, with where
+    /// each focusable item sits among them (for the scroll) and the head's
+    /// count line. `field` is the search row the shared panel built.
+    pub(super) fn watch_filters_body(
+        &mut self,
+        focus: Item,
+        items: &[Item],
+        target: usize,
+        spec: &TabSpec,
+        field: AnyElement,
+    ) -> (Vec<AnyElement>, Vec<(Item, usize)>, SharedString) {
         let games = self.console_games(&spec.source);
         let genres = watch_sources::genres(&games);
         let providers = watch_sources::providers(&games);
-        let shown = self.grid_keys(target, &spec).len();
+        let shown = self.grid_keys(target, spec).len();
         let f = self.tab_nav(target).grid.filters.clone();
-        let search = self.console.search.clone();
 
         let tint = |on: bool| -> Hsla {
             if on {
@@ -54,25 +45,8 @@ impl CollectionView {
                 theme::text_muted().into()
             }
         };
-        let items = self.filter_items();
         let at = items.iter().position(|i| *i == focus).unwrap_or(0);
-        let to = |item: Item, then: &[Pad]| -> Vec<Pad> {
-            let Some(j) = items.iter().position(|i| *i == item) else { return Vec::new() };
-            let mut pads = pointer::along(at, j, Pad::Up, Pad::Down);
-            pads.extend_from_slice(then);
-            pads
-        };
-        let field =
-            kit::row_base(focus == Item::Search)
-                .on_hover_pads(to(Item::Search, &[]))
-                .on_pads(to(Item::Search, &[Pad::A]))
-                .when(focus != Item::Search, |d| d.bg(kit::ink(0.07)))
-                .child(div().relative().child(icon(Icon::FaSearch, u(18.), tint(focus == Item::Search))))
-                .child(
-                    div().relative().flex_1().min_w_0().truncate().text_size(u(17.)).when(search.is_empty(), |d| d.opacity(0.6)).child(
-                        if search.is_empty() { SharedString::from(tr!("Search titles")) } else { format!("{search}\u{2502}").into() },
-                    ),
-                );
+        let to = |item: Item, then: &[Pad]| -> Vec<Pad> { clicks(items, at, item, then) };
         let kinds: Vec<(SharedString, Option<usize>)> = (0..3).map(|kind| (watch_kind_label(kind), None)).collect();
         let sorts: Vec<(SharedString, Option<usize>)> = super::layouts::WATCH_SORT.iter().map(|label| (tr(label).into(), None)).collect();
         let genre = f.genre.clone().unwrap_or_else(|| tr!("Any genre").to_string());
@@ -86,20 +60,17 @@ impl CollectionView {
                 .child(div().relative().flex_1().min_w_0().truncate().text_size(u(17.)).child(label))
                 .child(div().relative().child(value))
         };
-        let scroll = FILTER_SCROLL.with(Clone::clone);
-        // The panel's rows in the order it draws them, each with the item it
-        // focuses (a caption focuses nothing). A row's place in this list is its
-        // child index, which is what the list scrolls to.
-        let mut rows: Vec<(Option<Item>, AnyElement)> = vec![(Some(Item::Search), field.into_any_element())];
+        let mut children: Vec<AnyElement> = vec![field];
+        let mut places: Vec<(Item, usize)> = vec![(Item::Search, 0)];
         // Every row below is one `filter_items()` entry, so the panel draws what
         // the chip bar over the covers draws, in the same order.
         if items.contains(&Item::Kind) {
-            rows.push((None, kit::caption(tr!("Media type")).into_any_element()));
-            rows.push((
-                Some(Item::Kind),
+            places.push((Item::Kind, children.len()));
+            children.push(kit::caption(tr!("Media type")).into_any_element());
+            children.push(
                 segments(&kinds, f.kind, focus == Item::Kind, |k| to(Item::Kind, &pointer::along(f.kind, k, Pad::Left, Pad::Right)))
                     .into_any_element(),
-            ));
+            );
         }
         // A catalog tab is browsed by what the provider declares: its catalogs,
         // the orders it can page by (hidden when there is only one) and its own
@@ -111,24 +82,24 @@ impl CollectionView {
             let chosen = self.watch_feed_catalog(kind);
             let at = catalogs.iter().position(|(id, catalog)| *id == source && catalog.id == chosen).unwrap_or(0);
             let labels: Vec<(SharedString, Option<usize>)> = self.catalog_labels(&catalogs).into_iter().map(|name| (name, None)).collect();
-            rows.push((None, kit::caption(tr!("Catalog")).into_any_element()));
-            rows.push((
-                Some(Item::Catalog),
+            places.push((Item::Catalog, children.len()));
+            children.push(kit::caption(tr!("Catalog")).into_any_element());
+            children.push(
                 segments(&labels, at, focus == Item::Catalog, |k| to(Item::Catalog, &pointer::along(at, k, Pad::Left, Pad::Right)))
                     .into_any_element(),
-            ));
+            );
             if let Some((_, descriptor)) = self.watch_descriptor(kind) {
                 if items.contains(&Item::Sort) {
                     let order = self.watch_feed_sort(kind);
                     let at = descriptor.sorts.iter().position(|sort| *sort == order).unwrap_or(0);
                     let options: Vec<(SharedString, Option<usize>)> =
                         descriptor.sorts.iter().map(|sort| (sort_name(*sort), None)).collect();
-                    rows.push((None, kit::caption(tr!("Sort")).into_any_element()));
-                    rows.push((
-                        Some(Item::Sort),
+                    places.push((Item::Sort, children.len()));
+                    children.push(kit::caption(tr!("Sort")).into_any_element());
+                    children.push(
                         segments(&options, at, focus == Item::Sort, |k| to(Item::Sort, &pointer::along(at, k, Pad::Left, Pad::Right)))
                             .into_any_element(),
-                    ));
+                    );
                 }
                 for item in items.iter().copied() {
                     let Item::Filter(index) = item else { continue };
@@ -143,140 +114,83 @@ impl CollectionView {
                     let text: SharedString = value.map(|value| filter_value(&filter.id, value)).unwrap_or_else(|| tr!("All").into());
                     let (can_left, can_right) = if filter.required { (total > 1, total > 1) } else { (at > 0, at < filter.values.len()) };
                     let on = focus == Item::Filter(index);
-                    rows.push((
-                        Some(Item::Filter(index)),
-                        row(
-                            Item::Filter(index),
-                            filter_label(&filter.id, &filter.label).to_string(),
-                            Icon::GridView,
-                            kit::choice_clickable(
-                                text,
-                                on,
-                                can_left,
-                                can_right,
-                                140.,
-                                to(Item::Filter(index), &[Pad::Left]),
-                                to(Item::Filter(index), &[Pad::Right]),
-                            )
-                            .into_any_element(),
+                    let element = row(
+                        Item::Filter(index),
+                        filter_label(&filter.id, &filter.label).to_string(),
+                        Icon::GridView,
+                        kit::choice_clickable(
+                            text,
+                            on,
+                            can_left,
+                            can_right,
+                            140.,
+                            to(Item::Filter(index), &[Pad::Left]),
+                            to(Item::Filter(index), &[Pad::Right]),
                         )
                         .into_any_element(),
-                    ));
+                    )
+                    .into_any_element();
+                    places.push((item, children.len()));
+                    children.push(element);
                 }
             }
         } else if catalog_kind.is_none() {
             // Not a catalog tab: the local filters and sorts are the ones to show.
             if items.contains(&Item::Sort) {
-                rows.push((None, kit::caption(tr!("Sort")).into_any_element()));
-                rows.push((
-                    Some(Item::Sort),
+                places.push((Item::Sort, children.len()));
+                children.push(kit::caption(tr!("Sort")).into_any_element());
+                children.push(
                     segments(&sorts, f.sort, focus == Item::Sort, |k| to(Item::Sort, &pointer::along(f.sort, k, Pad::Left, Pad::Right)))
                         .into_any_element(),
-                ));
+                );
             }
             if items.contains(&Item::Genre) && !genres.is_empty() {
                 let at = f.genre.as_ref().and_then(|chosen| genres.iter().position(|genre| genre == chosen));
                 let on = focus == Item::Genre;
-                rows.push((
-                    Some(Item::Genre),
-                    row(
-                        Item::Genre,
-                        tr!("Genre").to_string(),
-                        Icon::GridView,
-                        kit::choice_clickable(
-                            genre,
-                            on,
-                            at.is_some(),
-                            at.is_none_or(|i| i + 1 < genres.len()),
-                            140.,
-                            to(Item::Genre, &[Pad::Left]),
-                            to(Item::Genre, &[Pad::Right]),
-                        )
-                        .into_any_element(),
+                let element = row(
+                    Item::Genre,
+                    tr!("Genre").to_string(),
+                    Icon::GridView,
+                    kit::choice_clickable(
+                        genre,
+                        on,
+                        at.is_some(),
+                        at.is_none_or(|i| i + 1 < genres.len()),
+                        140.,
+                        to(Item::Genre, &[Pad::Left]),
+                        to(Item::Genre, &[Pad::Right]),
                     )
                     .into_any_element(),
-                ));
+                )
+                .into_any_element();
+                places.push((Item::Genre, children.len()));
+                children.push(element);
             }
             if items.contains(&Item::Provider) && !providers.is_empty() {
                 let at = f.provider.as_ref().and_then(|chosen| providers.iter().position(|provider| provider == chosen));
                 let on = focus == Item::Provider;
-                rows.push((
-                    Some(Item::Provider),
-                    row(
-                        Item::Provider,
-                        tr!("Provider").to_string(),
-                        Icon::Storefront,
-                        kit::choice_clickable(
-                            provider,
-                            on,
-                            at.is_some(),
-                            at.is_none_or(|i| i + 1 < providers.len()),
-                            140.,
-                            to(Item::Provider, &[Pad::Left]),
-                            to(Item::Provider, &[Pad::Right]),
-                        )
-                        .into_any_element(),
+                let element = row(
+                    Item::Provider,
+                    tr!("Provider").to_string(),
+                    Icon::Storefront,
+                    kit::choice_clickable(
+                        provider,
+                        on,
+                        at.is_some(),
+                        at.is_none_or(|i| i + 1 < providers.len()),
+                        140.,
+                        to(Item::Provider, &[Pad::Left]),
+                        to(Item::Provider, &[Pad::Right]),
                     )
                     .into_any_element(),
-                ));
+                )
+                .into_any_element();
+                places.push((Item::Provider, children.len()));
+                children.push(element);
             }
         }
-        // Keep the focused row in sight when the pad moves. Only then: a wheel
-        // scroll is not undone by the next frame's render.
-        if FILTER_FOCUS.with(|last| last.replace(Some(focus)) != Some(focus)) {
-            if let Some(index) = rows.iter().position(|(item, _)| *item == Some(focus)) {
-                scroll.scroll_to_item(index);
-            }
-        }
-        let body = div()
-            .id("console-watch-filters-list")
-            .flex()
-            .flex_col()
-            .gap(u(6.))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .children(rows.into_iter().map(|(_, row)| row));
-        let footer = div()
-            .flex()
-            .items_center()
-            .px(u(8.))
-            .pt(u(12.))
-            .border_t_1()
-            .border_color(kit::ink(0.08))
-            .text_size(u(15.))
-            .text_color(theme::text_muted())
-            .child(tr!("{shown} of {total} titles", shown, total = games.len()));
-        let panel = div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .right_0()
-            .w(u(470.))
-            .flex()
-            .flex_col()
-            .gap(u(14.))
-            .px(u(18.))
-            .pt(u(26.))
-            .pb(u(70.))
-            .bg(theme::console_sidebar())
-            .border_l_1()
-            .border_color(kit::ink(0.08))
-            .shadow(kit::shadow(0.5, 0., 40.))
-            .eats_clicks()
-            .child(div().px(u(8.)).child(kit::title(tr!("Filters"), 30.)))
-            .child(body)
-            .child(footer);
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .on_pads([Pad::B])
-                .child(motion::enter("console-watch-filters", panel, 280, 40., 0.))
-                .into_any_element(),
-        )
+        let count = tr!("{shown} of {total} titles", shown, total = games.len()).into();
+        (children, places, count)
     }
 
     /// The catalogs a Watch tab browses, named as the panel names them: a
