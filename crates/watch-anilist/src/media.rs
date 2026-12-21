@@ -11,6 +11,12 @@ pub(crate) const FIELDS: &str = "id idMal title{romaji english native userPrefer
 startDate{year month day} coverImage{extraLarge large} bannerImage description(asHtml:false) genres averageScore \
 studios(isMain:true){nodes{name}} nextAiringEpisode{episode airingAt} isAdult";
 
+/// The fields a related card asks: enough to draw it, open it and ask for its
+/// streams, and not the whole `FIELDS` selection (a recommendation list would
+/// otherwise carry studios, airing schedules and descriptions for every card).
+pub(crate) const CARD_FIELDS: &str =
+    "id type title{romaji english userPreferred} format seasonYear startDate{year} coverImage{extraLarge large} bannerImage isAdult";
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct Media {
@@ -21,6 +27,9 @@ pub(crate) struct Media {
     pub format: Option<String>,
     pub status: Option<String>,
     pub episodes: Option<u32>,
+    /// Minutes one episode runs (AniList's `duration`).
+    pub duration: Option<u32>,
+    pub season: Option<String>,
     #[serde(rename = "seasonYear")]
     pub season_year: Option<i32>,
     #[serde(rename = "startDate")]
@@ -38,6 +47,71 @@ pub(crate) struct Media {
     pub next: Option<Next>,
     #[serde(rename = "isAdult")]
     pub adult: bool,
+    /// The source material (`ORIGINAL`, `MANGA`, `LIGHT_NOVEL`, …).
+    pub source: Option<String>,
+    /// The one trailer AniList names (usually YouTube) and its still.
+    pub trailer: Option<MediaTrailer>,
+    /// Community recommendations, best rated first; the page's Community rail.
+    pub recommendations: Option<Recommendations>,
+    /// Related anime: sequels, prequels, side stories, spin-offs; the page's
+    /// Similar rail for an anime.
+    pub relations: Option<Relations>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Recommendations {
+    pub nodes: Vec<Recommendation>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Recommendation {
+    /// How many people recommend it; negative when downvoted more than upvoted.
+    pub rating: Option<i32>,
+    #[serde(rename = "mediaRecommendation")]
+    pub media: Option<RelatedMedia>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Relations {
+    pub edges: Vec<RelationEdge>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct RelationEdge {
+    pub node: Option<RelatedMedia>,
+}
+
+/// One media of a recommendation or relation, as a card needs it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct RelatedMedia {
+    pub id: u64,
+    #[serde(rename = "type")]
+    pub media_type: Option<String>,
+    pub title: Names,
+    pub format: Option<String>,
+    #[serde(rename = "seasonYear")]
+    pub season_year: Option<i32>,
+    #[serde(rename = "startDate")]
+    pub start_date: Date,
+    #[serde(rename = "coverImage")]
+    pub cover: Cover,
+    #[serde(rename = "bannerImage")]
+    pub banner: Option<String>,
+    #[serde(rename = "isAdult")]
+    pub adult: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct MediaTrailer {
+    pub id: Option<String>,
+    pub site: Option<String>,
+    pub thumbnail: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -88,25 +162,16 @@ impl Media {
     /// `movie` for a film, `series` for everything else (TV, OVA, ONA, specials
     /// are all watched episode by episode).
     pub fn kind(&self) -> &'static str {
-        if self.format.as_deref() == Some("MOVIE") {
-            "movie"
-        } else {
-            "series"
-        }
+        kind_of(self.format.as_deref())
     }
 
     /// The English title, else AniList's own preferred one, else the romaji.
     pub fn name(&self) -> Option<String> {
-        [&self.title.english, &self.title.preferred, &self.title.romaji]
-            .into_iter()
-            .flatten()
-            .map(|name| name.trim())
-            .find(|name| !name.is_empty())
-            .map(str::to_owned)
+        picked_name(&self.title)
     }
 
     pub fn year(&self) -> Option<String> {
-        self.season_year.or(self.start_date.year).map(|year| year.to_string())
+        year_of(self.season_year, self.start_date.year)
     }
 
     /// The first airing day (`2026-01-09`), only when AniList knows all of it.
@@ -116,7 +181,7 @@ impl Media {
     }
 
     pub fn poster(&self) -> Option<String> {
-        non_blank(self.cover.extra_large.as_deref()).or_else(|| non_blank(self.cover.large.as_deref()))
+        poster_of(&self.cover)
     }
 
     pub fn background(&self) -> Option<String> {
@@ -131,6 +196,66 @@ impl Media {
     pub fn genre_list(&self) -> Vec<String> {
         self.genres.iter().flatten().map(|genre| genre.trim().to_owned()).filter(|genre| !genre.is_empty()).collect()
     }
+
+    /// `24 min`, or nothing when AniList has no length.
+    pub fn runtime(&self) -> Option<String> {
+        self.duration.filter(|minutes| *minutes > 0).map(|minutes| format!("{minutes} min"))
+    }
+}
+
+impl RelatedMedia {
+    /// Whether this card is an anime, not a manga/novel entry a relation or a
+    /// recommendation can point at. A record that says nothing keeps it.
+    pub fn is_anime(&self) -> bool {
+        !self.media_type.as_deref().is_some_and(|kind| kind.eq_ignore_ascii_case("MANGA") || kind.eq_ignore_ascii_case("NOVEL"))
+    }
+
+    pub fn kind(&self) -> &'static str {
+        kind_of(self.format.as_deref())
+    }
+
+    pub fn name(&self) -> Option<String> {
+        picked_name(&self.title)
+    }
+
+    pub fn year(&self) -> Option<String> {
+        year_of(self.season_year, self.start_date.year)
+    }
+
+    pub fn poster(&self) -> Option<String> {
+        poster_of(&self.cover)
+    }
+
+    pub fn background(&self) -> Option<String> {
+        non_blank(self.banner.as_deref())
+    }
+}
+
+/// `movie` for a film, `series` for everything else.
+fn kind_of(format: Option<&str>) -> &'static str {
+    if format == Some("MOVIE") {
+        "movie"
+    } else {
+        "series"
+    }
+}
+
+/// The English title, else AniList's own preferred one, else the romaji.
+fn picked_name(title: &Names) -> Option<String> {
+    [&title.english, &title.preferred, &title.romaji]
+        .into_iter()
+        .flatten()
+        .map(|name| name.trim())
+        .find(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
+fn year_of(season_year: Option<i32>, start_year: Option<i32>) -> Option<String> {
+    season_year.or(start_year).map(|year| year.to_string())
+}
+
+fn poster_of(cover: &Cover) -> Option<String> {
+    non_blank(cover.extra_large.as_deref()).or_else(|| non_blank(cover.large.as_deref()))
 }
 
 fn non_blank(text: Option<&str>) -> Option<String> {

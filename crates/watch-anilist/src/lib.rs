@@ -8,8 +8,9 @@
 //!   season's anime, paged and searchable, as titles Stremio can play (the Kitsu
 //!   metadata addon resolves `anilist:N` ids to episodes);
 //! - a **metadata** source ([`meta`]) — what an `anilist:N` title is: synopsis,
-//!   studio, score, the next airing episode. It lists no episodes, the Kitsu
-//!   source does;
+//!   studio, score, runtime, trailer, the next airing episode, and the page's two
+//!   rails (its community `recommendations` and its related anime `relations`).
+//!   It lists no episodes, the Kitsu source does;
 //! - a **tracker** ([`tracker`]) — the person's progress, written to their AniList
 //!   list with the `SaveMediaListEntry` mutation.
 //!

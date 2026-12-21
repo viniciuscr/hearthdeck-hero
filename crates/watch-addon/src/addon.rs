@@ -10,7 +10,7 @@ use serde_json::Value;
 use url::Url;
 
 use heronite_watch_core::http::{http_status, redacted, Transport};
-use heronite_watch_core::metadata::{Episode, TitleDetails};
+use heronite_watch_core::metadata::{Episode, TitleDetails, Trailer};
 use heronite_watch_core::title::{Art, ProviderId, Title, TitleKey};
 use heronite_watch_core::types::StreamChoice;
 
@@ -113,6 +113,17 @@ impl MetaPreview {
     }
 }
 
+/// One `trailers` entry of a meta: a YouTube id (`source`) or an https page, and
+/// the source's word for what it is (`Trailer`, `Teaser`, `Clip`).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetaTrailer {
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(rename = "type", default)]
+    pub kind: Option<String>,
+}
+
 /// One `videos` entry of a series' meta: an episode and what its row and the
 /// stream request for it need.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -191,6 +202,11 @@ pub struct MetaDetails {
     pub status: Option<Value>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub videos: Vec<MetaVideo>,
+    /// Trailers, teasers and clips: the page a person opens and a still for the
+    /// card. Standard Stremio protocol (`trailers: [{ source, type }]`), which
+    /// Anime Kitsu and Cinemeta send.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub trailers: Vec<MetaTrailer>,
     #[serde(default)]
     pub poster: Option<String>,
     #[serde(default)]
@@ -232,14 +248,44 @@ impl MetaDetails {
             // The addon protocol's meta carries one backdrop, not a gallery.
             images: Vec::new(),
             // The addon protocol's meta carries none of the open facts (a
-            // source's own tagline, budget, networks), its `trailers` are not
-            // read here yet, and it knows no recommendations.
-            trailers: Vec::new(),
+            // source's own tagline, budget, networks); its trailers are read
+            // when the addon names one, and it knows no recommendations.
+            trailers: trailers_of(&self.trailers),
             extras: Vec::new(),
             similar: Vec::new(),
             recommended: Vec::new(),
         })
     }
+}
+
+/// The addon's trailers as the page opens them: a YouTube id becomes its page
+/// and wide stills, an https address stands as it is, and anything else (an
+/// insecure address, a foreign id) is no trailer this build will open.
+fn trailers_of(trailers: &[MetaTrailer]) -> Vec<Trailer> {
+    trailers
+        .iter()
+        .filter_map(|trailer| {
+            let source = trailer.source.as_deref().map(str::trim).filter(|source| !source.is_empty())?;
+            let kind = trailer.kind.as_deref().map(str::trim).unwrap_or_default().to_ascii_lowercase();
+            let (url, stills) = if source.contains("://") {
+                let url = Url::parse(source).ok()?;
+                if url.scheme() != "https" {
+                    return None;
+                }
+                (url.to_string(), Vec::new())
+            } else {
+                if !source.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+                    return None;
+                }
+                let stills = ["maxresdefault", "hq720", "mqdefault"]
+                    .iter()
+                    .map(|size| format!("https://i.ytimg.com/vi/{source}/{size}.jpg"))
+                    .collect();
+                (format!("https://www.youtube.com/watch?v={source}"), stills)
+            };
+            Some(Trailer { name: String::new(), kind, url, stills })
+        })
+        .collect()
 }
 
 /// The `videos` list as episodes, in season order. Season 0 holds the specials
@@ -714,5 +760,28 @@ mod tests {
         let transport = Stub(Answer::Status(500));
         let error = client(&transport).details("movie", "tt1").unwrap_err();
         assert_eq!(http_status(&error), Some(500));
+    }
+
+    #[test]
+    fn the_meta_trailers_become_youtube_pages_and_https_addresses() {
+        let body = r#"{"meta":{"id":"kitsu:12","type":"series","name":"One Piece","trailers":[
+            {"source":"CmTeYj2FmRc","type":"Trailer"},
+            {"source":"https://example.invalid/clip.mp4","type":"Teaser"},
+            {"source":"http://example.invalid/insecure.mp4","type":"Clip"},
+            {"source":"bad id!","type":"Trailer"},
+            {"source":"","type":"Trailer"}
+        ]}}"#;
+        let transport = Stub(Answer::Body(body));
+        let details = details(&transport, "series", "kitsu:12").expect("the meta answers");
+        assert_eq!(details.trailers.len(), 2, "the insecure address and the two empty/bad ids are left out");
+        let first = &details.trailers[0];
+        assert_eq!(first.url, "https://www.youtube.com/watch?v=CmTeYj2FmRc");
+        assert_eq!(first.kind, "trailer");
+        assert_eq!(first.stills.len(), 3);
+        assert!(first.stills[0].ends_with("/maxresdefault.jpg"));
+        let second = &details.trailers[1];
+        assert_eq!(second.url, "https://example.invalid/clip.mp4");
+        assert_eq!(second.kind, "teaser");
+        assert!(second.stills.is_empty());
     }
 }

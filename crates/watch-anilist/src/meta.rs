@@ -8,20 +8,28 @@
 //! is no answer and costs nothing.
 //! It lists no episodes: the Kitsu source provides them, with the ids the stream
 //! addons are asked for. What this adds is what AniList knows best: the synopsis,
-//! the score, the studio and when the next episode airs.
+//! the score, the studio, the next episode, the trailer and the two rails the
+//! page draws — its `recommendations` (Community, with the count of people) and
+//! its `relations` (Similar: sequels, prequels, side stories and spin-offs).
 
 use anyhow::Result;
 use chrono::DateTime;
 use serde_json::json;
 
 use heronite_watch_animeids::arm;
-use heronite_watch_core::metadata::{Fact, MetaCtx, MetaDescriptor, TitleDetails, TitleRef, WatchMetadataSource};
+use heronite_watch_core::metadata::{Fact, MetaCtx, MetaDescriptor, Related, TitleDetails, TitleRef, Trailer, WatchMetadataSource};
 use heronite_watch_core::tracker::AnimeIds;
 
 use crate::client::{graphql, refused, Refused};
-use crate::media::{Media, FIELDS};
+use crate::media::{Media, RelatedMedia, CARD_FIELDS, FIELDS};
 
 const DESCRIPTOR: MetaDescriptor = MetaDescriptor { id: "anilist", name: "AniList", applies_to: &[] };
+
+/// How many cards one rail keeps: enough for a rail page, one request, never
+/// the whole database (AniList's terms forbid hoarding). AniList's
+/// `recommendations` takes it as `perPage`; `relations` has no paging argument,
+/// so [`similar_of`] stops at it.
+const RAIL_SIZE: u32 = 12;
 
 /// AniList as a metadata source. Stateless: the details cache keeps its answers.
 #[derive(Clone, Copy, Debug, Default)]
@@ -64,8 +72,28 @@ enum Wanted {
 }
 
 /// The `Media` query looking one anime up by `argument` (`id:$id` or `idMal:$id`).
+///
+/// The fields are the catalogue's plus the metadata-only ones: the length, the
+/// trailer, the community's recommendations and the related anime, each card
+/// through [`CARD_FIELDS`] rather than the whole selection.
 fn by(argument: &str) -> String {
-    format!("query($id:Int){{Media({argument},type:ANIME){{{FIELDS}}}}}")
+    let per_page = RAIL_SIZE.to_string();
+    [
+        "query($id:Int){Media(",
+        argument,
+        ",type:ANIME){",
+        FIELDS,
+        " duration source season trailer{id site thumbnail} ",
+        "recommendations(page:1,perPage:",
+        per_page.as_str(),
+        ",sort:RATING_DESC){nodes{rating mediaRecommendation{",
+        CARD_FIELDS,
+        "}}} ",
+        "relations{edges{node{",
+        CARD_FIELDS,
+        "}}}}}",
+    ]
+    .concat()
 }
 
 /// What an `anilist:N`, `mal:N`, `kitsu:N` or `anidb:N` title id asks for, and
@@ -91,12 +119,16 @@ fn details_of(media: &Media, title: &TitleRef) -> Option<TitleDetails> {
         name,
         year: media.year(),
         released: media.released(),
+        runtime: media.runtime(),
         rating: media.score.filter(|score| *score > 0).map(|score| format!("{:.1}", f64::from(score) / 10.0)),
         description: media.text(),
         genres: media.genre_list(),
         series_status: series.then(|| status_of(media.status.as_deref())).flatten(),
         poster: media.poster(),
         background: media.background(),
+        trailers: trailer_of(media),
+        similar: similar_of(media),
+        recommended: recommended_of(media),
         ..TitleDetails::default()
     };
     let studios: Vec<&str> = media.studios.nodes.iter().map(|studio| studio.name.trim()).filter(|name| !name.is_empty()).collect();
@@ -104,10 +136,13 @@ fn details_of(media: &Media, title: &TitleRef) -> Option<TitleDetails> {
         let day = DateTime::from_timestamp(next.airing_at, 0)?.format("%Y-%m-%d");
         Some(format!("Episode {} \u{b7} {day}", next.episode))
     });
+    let season = media.season.as_deref().map(format_season).zip(media.season_year).map(|(season, year)| format!("{season} {year}"));
     let facts = [
         ("studio", "Studio", (!studios.is_empty()).then(|| studios.join(", "))),
         ("format", "Format", media.format.as_deref().map(format_name)),
+        ("season", "Season", season),
         ("episodes", "Episodes", media.episodes.filter(|count| *count > 0).map(|count| count.to_string())),
+        ("source", "Source", media.source.as_deref().map(source_name)),
         ("next_episode", "Next episode", next),
     ];
     details.extras = facts
@@ -115,6 +150,87 @@ fn details_of(media: &Media, title: &TitleRef) -> Option<TitleDetails> {
         .filter_map(|(id, label, value)| Some(Fact { id: id.into(), label: label.into(), value: value?, source: DESCRIPTOR.id.into() }))
         .collect();
     Some(details)
+}
+
+/// AniList's one trailer: a YouTube page, with the stills the player and the
+/// thumbnail card read. A site this build cannot open is left out.
+fn trailer_of(media: &Media) -> Vec<Trailer> {
+    let Some(trailer) = media.trailer.as_ref() else { return Vec::new() };
+    let Some(id) = trailer.id.as_deref().map(str::trim).filter(|id| !id.is_empty()) else { return Vec::new() };
+    let site = trailer.site.as_deref().map(str::trim).unwrap_or_default();
+    if !site.is_empty() && !site.eq_ignore_ascii_case("youtube") {
+        return Vec::new();
+    }
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+        return Vec::new();
+    }
+    let mut stills: Vec<String> = Vec::new();
+    if let Some(thumbnail) = trailer.thumbnail.as_deref().map(str::trim).filter(|url| url.starts_with("https://")) {
+        stills.push(thumbnail.to_owned());
+    }
+    stills.extend(["maxresdefault", "hq720", "mqdefault"].iter().map(|size| format!("https://i.ytimg.com/vi/{id}/{size}.jpg")));
+    vec![Trailer { name: String::new(), kind: "trailer".into(), url: format!("https://www.youtube.com/watch?v={id}"), stills }]
+}
+
+/// The titles people recommend alongside this one, best rated first (AniList's
+/// `recommendations`), as the Community rail.
+fn recommended_of(media: &Media) -> Vec<Related> {
+    let nodes = media.recommendations.as_ref().map(|recommendations| recommendations.nodes.as_slice()).unwrap_or_default();
+    let mut rail = Vec::new();
+    for recommendation in nodes {
+        // A negative rating is the community downvoting it: not a recommendation
+        // to show beside the title.
+        if recommendation.rating.is_some_and(|rating| rating < 0) {
+            continue;
+        }
+        let Some(node) = recommendation.media.as_ref() else { continue };
+        let related = related_of(node, media.id, recommendation.rating.and_then(|rating| u32::try_from(rating).ok()));
+        push_related(&mut rail, related);
+    }
+    rail
+}
+
+/// The related anime (AniList's `relations`): sequels, prequels, side stories,
+/// spin-offs and the rest, as the Similar rail. Manga and novel entries are left
+/// out: this app plays anime, and a card is a thing to open.
+fn similar_of(media: &Media) -> Vec<Related> {
+    let edges = media.relations.as_ref().map(|relations| relations.edges.as_slice()).unwrap_or_default();
+    let mut rail = Vec::new();
+    for edge in edges {
+        if rail.len() >= RAIL_SIZE as usize {
+            break;
+        }
+        let Some(node) = edge.node.as_ref() else { continue };
+        push_related(&mut rail, related_of(node, media.id, None));
+    }
+    rail
+}
+
+/// One related media as a card, or `None` when it cannot be opened here: no id,
+/// no name, an adult title, a non-anime entry, or the title itself.
+fn related_of(node: &RelatedMedia, own: u64, users: Option<u32>) -> Option<Related> {
+    if node.id == 0 || node.id == own || node.adult || !node.is_anime() {
+        return None;
+    }
+    let name = node.name()?;
+    Some(Related {
+        id: format!("anilist:{}", node.id),
+        kind: node.kind().to_owned(),
+        name,
+        year: node.year(),
+        poster: node.poster(),
+        background: node.background(),
+        users: users.filter(|users| *users > 0),
+        source: Some(DESCRIPTOR.id.into()),
+    })
+}
+
+fn push_related(rail: &mut Vec<Related>, related: Option<Related>) {
+    if let Some(related) = related {
+        if !rail.iter().any(|kept| kept.id == related.id) {
+            rail.push(related);
+        }
+    }
 }
 
 /// What the series page calls the airing state: a finished or cancelled show is
@@ -132,6 +248,33 @@ fn format_name(format: &str) -> String {
         "TV_SHORT" => "TV Short".into(),
         "MOVIE" => "Movie".into(),
         other => other.to_owned(),
+    }
+}
+
+/// AniList's source material (`LIGHT_NOVEL`, `ORIGINAL`, …) as the details row
+/// prints it.
+fn source_name(source: &str) -> String {
+    match source {
+        "LIGHT_NOVEL" => "Light novel".into(),
+        "VISUAL_NOVEL" => "Visual novel".into(),
+        "VIDEO_GAME" => "Video game".into(),
+        "WEB_NOVEL" => "Web novel".into(),
+        "ONE_SHOT" => "One shot".into(),
+        other => capitalised(other),
+    }
+}
+
+fn format_season(season: &str) -> String {
+    capitalised(season)
+}
+
+/// `fall` → `Fall`; the rest of the word keeps its lower case.
+fn capitalised(raw: &str) -> String {
+    let lowered = raw.to_ascii_lowercase();
+    let mut chars = lowered.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 
@@ -236,5 +379,71 @@ mod tests {
         assert!(ask(&fake, "anilist:1").is_none());
         let error = AnilistMeta.details(&MetaCtx::new(&fake), &TitleRef::new("stremio", "anilist:2", "series")).unwrap_err();
         assert!(matches!(refused(&error), Some(Refused::RateLimited { .. })));
+    }
+
+    #[test]
+    fn the_rails_runtime_and_trailer_come_from_anilist() {
+        let body = r#"{"data":{"Media":{"id":21,"title":{"english":"One Piece"},"format":"TV","status":"RELEASING",
+            "duration":24,"season":"FALL","seasonYear":1999,"source":"MANGA",
+            "trailer":{"id":"abc_123","site":"youtube","thumbnail":"https://img.example/t.jpg"},
+            "recommendations":{"nodes":[
+                {"rating":120,"mediaRecommendation":{"id":300,"type":"ANIME","title":{"romaji":"Naruto"},"format":"TV",
+                    "seasonYear":2002,"coverImage":{"large":"https://p/300.jpg"},"bannerImage":"https://b/300.jpg","isAdult":false}},
+                {"rating":80,"mediaRecommendation":{"id":300,"type":"ANIME","title":{"romaji":"Naruto"},"format":"TV"}},
+                {"rating":-3,"mediaRecommendation":{"id":301,"type":"ANIME","title":{"romaji":"Downvoted"},"format":"TV"}},
+                {"rating":4,"mediaRecommendation":{"id":302,"type":"MANGA","title":{"romaji":"A Manga"},"format":"MANGA"}},
+                {"rating":5,"mediaRecommendation":{"id":303,"type":"ANIME","title":{"romaji":"Adult"},"format":"TV","isAdult":true}},
+                {"rating":0,"mediaRecommendation":{"id":304,"type":"ANIME","title":{"romaji":"Film"},"format":"MOVIE",
+                    "seasonYear":2020,"coverImage":{"extraLarge":"https://p/304.jpg"}}}
+            ]},
+            "relations":{"edges":[
+                {"node":{"id":305,"type":"ANIME","title":{"romaji":"Sequel"},"format":"TV","seasonYear":2005,
+                    "coverImage":{"large":"https://p/305.jpg"}}},
+                {"node":{"id":21,"type":"ANIME","title":{"romaji":"Self"},"format":"TV"}},
+                {"node":{"id":306,"type":"MANGA","title":{"romaji":"Manga"},"format":"MANGA"}}
+            ]}}}}"#;
+        let fake = Fake::new(vec![Reply::ok(body)]);
+        let details = ask(&fake, "anilist:21").expect("an answer");
+        let query = fake.query(0);
+        assert!(
+            query.contains("recommendations(page:1,perPage:12,sort:RATING_DESC)")
+                && query.contains("relations{edges{node{")
+                && query.contains("duration")
+                && query.contains("trailer{id site thumbnail}"),
+            "{query}"
+        );
+        assert_eq!(details.runtime.as_deref(), Some("24 min"));
+        let fact = |id: &str| details.extras.iter().find(|fact| fact.id == id).map(|fact| fact.value.clone());
+        assert_eq!(fact("season").as_deref(), Some("Fall 1999"));
+        assert_eq!(fact("source").as_deref(), Some("Manga"));
+
+        assert_eq!(details.trailers.len(), 1);
+        let trailer = &details.trailers[0];
+        assert_eq!(trailer.url, "https://www.youtube.com/watch?v=abc_123");
+        assert_eq!(trailer.kind, "trailer");
+        assert_eq!(trailer.stills[0], "https://img.example/t.jpg");
+        assert!(trailer.stills.iter().any(|still| still.contains("maxresdefault")));
+
+        let recommended: Vec<(&str, &str, Option<u32>, Option<&str>)> = details
+            .recommended
+            .iter()
+            .map(|related| (related.id.as_str(), related.kind.as_str(), related.users, related.year.as_deref()))
+            .collect();
+        assert_eq!(
+            recommended,
+            [("anilist:300", "series", Some(120), Some("2002")), ("anilist:304", "movie", None, Some("2020"))],
+            "community recommendations: downvoted, adult, manga and duplicate cards left out; a zero count is no count"
+        );
+        assert_eq!(details.recommended[0].name, "Naruto");
+        assert_eq!(details.recommended[0].poster.as_deref(), Some("https://p/300.jpg"));
+        assert_eq!(details.recommended[0].source.as_deref(), Some("anilist"));
+        assert_eq!(details.recommended[1].name, "Film");
+
+        let similar: Vec<(&str, &str, Option<&str>)> =
+            details.similar.iter().map(|related| (related.id.as_str(), related.kind.as_str(), related.year.as_deref())).collect();
+        assert_eq!(similar, [("anilist:305", "series", Some("2005"))], "relations: the anime entries alone, never the title itself");
+        assert_eq!(details.similar[0].name, "Sequel");
+        assert_eq!(details.similar[0].poster.as_deref(), Some("https://p/305.jpg"));
+        assert_eq!(details.similar[0].users, None, "a relation has no vote count");
     }
 }

@@ -633,7 +633,7 @@ impl CollectionView {
         let items = details.map_or(&[][..], |details| details.rail(rail));
         if items.is_empty() {
             let (title, hint) = match rail {
-                Rail::Similar => (tr!("Nothing similar yet"), tr!("Simkl knows nothing alike for this title.")),
+                Rail::Similar => (tr!("Nothing similar yet"), tr!("No source knows anything similar for this title.")),
                 Rail::Community => (tr!("No recommendations yet"), tr!("Nobody has recommended a title beside this one.")),
             };
             return kit::empty(Icon::GridView, title, hint).into_any_element();
@@ -641,7 +641,8 @@ impl CollectionView {
         // A rail's cards are library tiles: until the reload brings their titles
         // in there is no tile to draw, and an empty box is not a card.
         if self.watch_rails_failed() {
-            return kit::empty(Icon::Warning, tr!("Simkl's lists could not be loaded."), tr!("The app's log says why.")).into_any_element();
+            return kit::empty(Icon::Warning, tr!("The related lists could not be loaded."), tr!("The app's log says why."))
+                .into_any_element();
         }
         let missing = items.iter().filter(|related| self.rail_key(related).is_none()).count();
         if missing > 0 {
@@ -651,7 +652,8 @@ impl CollectionView {
                 log::debug!(target: "heronite_app", "watch rails: {missing} of {} titles have no library key yet", items.len());
                 self.watch_rails_say();
             }
-            return kit::empty(Icon::GridView, tr!("Loading titles…"), tr!("Asking Simkl for its lists.")).into_any_element();
+            return kit::empty(Icon::GridView, tr!("Loading titles…"), tr!("Asking the metadata sources for related titles."))
+                .into_any_element();
         }
         let (tile_w, tile_h) = self.console_tile_size();
         let room = super::tile::label_room();
@@ -725,7 +727,7 @@ impl CollectionView {
     }
 
     /// A rail's card was pressed: the title becomes a library title of its own
-    /// (`simkl/opened`) and the page turns to it.
+    /// (`{source}/opened`) and the page turns to it.
     ///
     /// The adoption is what keeps the title alive: until it happens the title is
     /// the **page's** scratch feed, and the next page's rails would take it away —
@@ -733,10 +735,9 @@ impl CollectionView {
     /// page ("This title is gone"). A press that beats the keep still works: the
     /// title is written (adopted) and the page turns when the load lands.
     fn watch_open_related(&mut self, related: &Related, cx: &mut Context<Self>) {
-        let title = heronite_watch::metadata::related_title(related);
         if let Some(key) = self.rail_key(related) {
             log::info!(target: "heronite_app", "watch rails: opening {} ({}) at {key}", related.name, related.id);
-            self.watch_adopt_related(title, false, cx);
+            self.watch_adopt_related(related.clone(), false, cx);
             self.open_game_page(key, cx);
             return;
         }
@@ -747,15 +748,15 @@ impl CollectionView {
             related.id
         );
         self.watch_open_soon(&related.id);
-        self.watch_adopt_related(title, true, cx);
+        self.watch_adopt_related(related.clone(), true, cx);
     }
 
-    /// Writes `title` as a title the person opened (`simkl/opened`), and reloads
-    /// when the page is waiting for it to exist before it can turn to it.
-    fn watch_adopt_related(&mut self, title: heronite_watch::types::Title, reload: bool, cx: &mut Context<Self>) {
+    /// Writes `related` as a title the person opened (`{source}/opened`), and
+    /// reloads when the page is waiting for it to exist before it can turn to it.
+    fn watch_adopt_related(&mut self, related: Related, reload: bool, cx: &mut Context<Self>) {
         let app = self.app_paths.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { heronite_watch::catalog::adopt_related(&app, title) }).await;
+            let result = cx.background_spawn(async move { heronite_watch::catalog::adopt_related(&app, &related) }).await;
             this.update(cx, |this, cx| match result {
                 Ok(_) => {
                     if reload {

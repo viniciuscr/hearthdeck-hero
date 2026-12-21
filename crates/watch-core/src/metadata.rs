@@ -170,12 +170,14 @@ pub struct TitleDetails {
     /// more adds more rows without the page changing.
     #[serde(default)]
     pub extras: Vec<Fact>,
-    /// Titles the sources say are alike (Simkl's `similar`), as the rail the page
-    /// draws. A source that knows none leaves it empty and the rail with it.
+    /// Titles the sources say are alike (Simkl's `similar`, AniList's related
+    /// anime), as the rail the page draws. A source that knows none leaves it
+    /// empty and the rail with it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub similar: Vec<Related>,
-    /// Titles people recommend alongside this one (Simkl's community list). Its
-    /// entries carry how many people did, which the rail says.
+    /// Titles people recommend alongside this one (Simkl's community list,
+    /// AniList's recommendations). Its entries carry how many people did, which
+    /// the rail says.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recommended: Vec<Related>,
 }
@@ -183,12 +185,14 @@ pub struct TitleDetails {
 /// A title a source points at, with just what it takes to draw its card and open
 /// it afterwards.
 ///
-/// Keyed by IMDb id — the space every other title here is keyed by — so the page
-/// can turn one into a library title and open it like any other. A source's own
-/// id would need a lookup first, which is the thing a rail cannot afford.
+/// Keyed by the id Watch resolves the title by — an IMDb id for a film or series
+/// from the film catalogues, an anime database id (`anilist:21`, `kitsu:12`) for
+/// one from an anime source — so the page can turn one into a library title and
+/// open it like any other. A source's own id would need a lookup first, which is
+/// the thing a rail cannot afford.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Related {
-    /// The IMDb id (`tt0944947`).
+    /// The id Watch keys the title by (`tt0944947`, `anilist:21`).
     pub id: String,
     /// `movie` or `series`.
     #[serde(default)]
@@ -204,6 +208,11 @@ pub struct Related {
     /// not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub users: Option<u32>,
+    /// The metadata source that gave the card (`simkl`, `anilist`), which is
+    /// what its tile says it came from. Absent on an answer from before the
+    /// field, or one a test built by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// One display-only fact: a label and its value, and the source that gave it.

@@ -234,7 +234,8 @@ fn anime_set_in(memo: &Mutex<Memo>, http: &dyn Transport, dir: &Path) -> Option<
     set
 }
 
-/// Where a kept title says it came from: Simkl's two lists on a film's page.
+/// Where a kept title says it came from when the card names no source: Simkl's
+/// two lists on a film's page. An AniList card carries `anilist` of its own.
 pub const RELATED_SOURCE: &str = "simkl";
 /// The key a title opened from those lists wears: not a catalogue's, not the
 /// page's scratch feed — a title the person chose, which nothing replaces.
@@ -258,14 +259,16 @@ pub fn related_prefix() -> String {
 /// rail* named it (`heronite_watch_state::collection::refresh` drops a title no
 /// mark names, since "no mark" means "what the sources answered just now"), and a
 /// catalogue page's replacement removes the feed keys of its own kind. A title
-/// kept here therefore wears `related:{page}` under Simkl's name — which is also
+/// kept here therefore wears `related:{page}` under the source that gave it
+/// (`simkl` for the film lists, `anilist` for an anime's rails) — which is also
 /// what its card says it came from — and survives both, while the next page's
 /// keep takes it away.
-pub fn keep_related(app: &AppPaths, page: &str, titles: Vec<heronite_watch_core::title::Title>) -> Result<usize> {
+pub fn keep_related(app: &AppPaths, page: &str, related: Vec<heronite_watch_core::metadata::Related>) -> Result<usize> {
     use heronite_watch_core::title::RailMark;
 
     let catalog = format!("{RELATED_CATALOG}:{page}");
-    let marked: Vec<_> = titles.into_iter().map(|title| title.listed(RailMark::feed(RELATED_SOURCE, &catalog))).collect();
+    let marked: Vec<_> =
+        related.iter().map(|card| crate::metadata::related_title(card).listed(RailMark::feed(card_source(card), &catalog))).collect();
     let root = app.cache.join(collection::ROOT);
     // The page being looked at is never taken away, even when it is itself one of
     // the last page's recommendations: that is the title on screen.
@@ -274,6 +277,12 @@ pub fn keep_related(app: &AppPaths, page: &str, titles: Vec<heronite_watch_core:
     // "the rails are empty" needs.
     log::info!("watch rails: {added} of {} titles kept for {page} under {catalog} (projection {})", marked.len(), root.display());
     Ok(added)
+}
+
+/// What a rail card's tile says it came from: the metadata source that gave it
+/// (`simkl`, `anilist`), or Simkl for an answer from before the field existed.
+fn card_source(card: &heronite_watch_core::metadata::Related) -> &str {
+    card.source.as_deref().map(str::trim).filter(|source| !source.is_empty()).unwrap_or(RELATED_SOURCE)
 }
 
 /// The ids the projection holds, **whatever the screens show**: a title the person
@@ -287,15 +296,16 @@ pub fn kept_ids(app: &AppPaths) -> std::collections::HashSet<String> {
 }
 
 /// A title the person opened from a page's rails: it stops being scratch. Its
-/// mark becomes `simkl/opened`, which no replacement owns — not the page's feed
-/// (the next page takes that away) and not a catalogue's (a tab's replacement
-/// removes its own kind). Opening a recommendation is how it joins the library,
-/// so nothing the person actually opened disappears under them.
-pub fn adopt_related(app: &AppPaths, title: heronite_watch_core::title::Title) -> Result<bool> {
+/// mark becomes `{source}/opened`, which no replacement owns — not the page's
+/// feed (the next page takes that away) and not a catalogue's (a tab's
+/// replacement removes its own kind). Opening a recommendation is how it joins
+/// the library, so nothing the person actually opened disappears under them.
+pub fn adopt_related(app: &AppPaths, card: &heronite_watch_core::metadata::Related) -> Result<bool> {
     use heronite_watch_core::title::RailMark;
 
+    let title = crate::metadata::related_title(card);
     let root = app.cache.join(collection::ROOT);
-    let adopted = collection::adopt(&root, &title, RailMark::feed(RELATED_SOURCE, OPENED_CATALOG))?;
+    let adopted = collection::adopt(&root, &title, RailMark::feed(card_source(card), OPENED_CATALOG))?;
     log::info!(
         "watch rails: {} ({}) adopted as an opened title ({})",
         title.name,
@@ -620,7 +630,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let app = app(dir.path());
         let titles = |app: &AppPaths| heronite_watch_state::collection::titles(&app.cache.join(collection::ROOT));
-        let rails = || vec![crate::metadata::related_title(&related("tt400")), crate::metadata::related_title(&related("tt401"))];
+        let rails = || vec![related("tt400"), related("tt401")];
 
         assert_eq!(keep_related(&app, "tt4", rails()).unwrap(), 2);
         // The app keeps the **whole** set every time, because a keep replaces the
@@ -643,21 +653,16 @@ mod tests {
         let root = app.cache.join(collection::ROOT);
         let titles = |app: &AppPaths| heronite_watch_state::collection::titles(&app.cache.join(collection::ROOT));
 
-        let kept = keep_related(
-            &app,
-            "tt1",
-            vec![crate::metadata::related_title(&related("tt200")), crate::metadata::related_title(&related("tt201"))],
-        )
-        .unwrap();
+        let kept = keep_related(&app, "tt1", vec![related("tt200"), related("tt201")]).unwrap();
         assert_eq!(kept, 2);
         let marks: Vec<String> = titles(&app)
             .iter()
             .map(|title| title.rails.first().map(heronite_watch_core::title::RailMark::as_wire).unwrap_or_default())
             .collect();
-        assert_eq!(marks, ["related:tt1", "related:tt1"], "one feed per page, under Simkl's name");
+        assert_eq!(marks, ["related:tt1", "related:tt1"], "one feed per page, under the rail's source");
 
         // Another page's keep takes them away: the library holds one page at a time.
-        keep_related(&app, "tt2", vec![crate::metadata::related_title(&related("tt300"))]).unwrap();
+        keep_related(&app, "tt2", vec![related("tt300")]).unwrap();
         let ids: Vec<String> = titles(&app).iter().map(|title| title.key.id.as_str().to_owned()).collect();
         assert_eq!(ids, ["tt300"], "the previous page's rails are replaced, not piled up");
         assert!(root.exists(), "the projection is what was written");
@@ -672,6 +677,34 @@ mod tests {
             .filter_map(|game| game.game.extra.as_ref()?.get("watchId")?.as_str().map(str::to_owned))
             .collect::<Vec<_>>();
         assert_eq!(kept, ["tt300"], "the kept title is a game the page can draw and open: {kept:?}");
+    }
+
+    #[test]
+    fn an_anime_rails_card_keeps_its_anilist_id_and_source() {
+        use heronite_watch_core::metadata::Related;
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        let root = app.cache.join(collection::ROOT);
+        let card = Related {
+            id: "anilist:21".into(),
+            kind: "series".into(),
+            name: "ONE PIECE".into(),
+            source: Some("anilist".into()),
+            ..Related::default()
+        };
+        assert_eq!(keep_related(&app, "anilist:16498", vec![card.clone()]).unwrap(), 1);
+        let titles = heronite_watch_state::collection::titles(&root);
+        assert_eq!(titles[0].key.id.as_str(), "anilist:21");
+        assert_eq!(
+            titles[0].rails.as_slice(),
+            [heronite_watch_core::title::RailMark::feed("anilist", "related:anilist:16498")],
+            "the card's origin reads AniList, not Simkl"
+        );
+        // The card opens by its own id, which is the id the anime tab keys by.
+        assert!(adopt_related(&app, &card).unwrap());
+        let adopted = heronite_watch_state::collection::titles(&root);
+        assert_eq!(adopted[0].rails.as_slice(), [heronite_watch_core::title::RailMark::feed("anilist", "opened")]);
     }
 
     #[test]

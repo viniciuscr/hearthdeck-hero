@@ -10,7 +10,8 @@
 //! Simkl (its client id; off until the person turns it on in Settings → Watch
 //! → Providers, because a tracker is asked for its catalog only deliberately) and
 //! Anime Kitsu (the `meta` addon for `kitsu:`, `anilist:`, `mal:` and `anidb:`
-//! ids) and AniList (score, studio and airing for `anilist:` ids).
+//! ids, episodes and trailers) and AniList (score, studio, airing, runtime,
+//! trailer and the Community / Similar rails for anime ids).
 //!
 //! [`WatchProvider`]: heronite_watch_core::provider::WatchProvider
 

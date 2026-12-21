@@ -4,6 +4,27 @@ Status: specification for Phases 0–5. `docs/FORK.md` owns the fork's
 change-control rules; this document owns the Watch feature's definitions and
 the rules that apply while building it.
 
+> **Revision 2026-12-20 — the anime tab's details gain their two rails and the
+> anime sources' metadata.**
+> An anime page's **Community** and **Similar** cards were empty: AniList, the
+> anime tab's main metadata source, did not read its `recommendations` or
+> `relations`, and an anime page only asked AniList when a separate Metadata
+> switch was on. AniList's one-title request now also asks `recommendations`
+> (up to twelve, best rated first; its `rating` is the user count and a negative
+> one is dropped) and `relations`; recommendations fill **Community** and the
+> anime entries of relations — sequels, prequels, side stories, spin-offs — fill
+> **Similar**. Cards are keyed `anilist:N` (the id the Anime tab keys by) and
+> carry the source that gave them; the rail's library mark and its opened mark
+> read `anilist`, not `simkl`. The same answer adds the episode length
+> (`duration`) as runtime, the trailer as the L3 trailer, and the season and
+> source as facts. An anime page always asks Kitsu then AniList (in that order
+> when the settings list neither), the same exception Kitsu already had for
+> episodes, so an anime catalogue's page is never left with empty rails. The
+> addon protocol's `trailers` are now read too (Anime Kitsu's trailer reaches the
+> page; an https address stands, a YouTube id becomes its page and wide stills,
+> anything else is ignored). Details cache shape 6 refetches old answers once.
+> Simkl's film rails are unchanged; the rail copy no longer names Simkl.
+>
 > **Revision 2026-11-29 — a screen keeps the order it was drawn in while pages
 > land.**
 > A catalogue tab asks for a page whenever the person nears the end of what is
@@ -1350,20 +1371,24 @@ Envelope, source `stremio-core`:
   `MetaCtx`'s credentials; Cinemeta is given none.
 - A detail answer also carries two **rails**: `similar` (what a source calls
   alike) and `recommended` (what people recommend alongside it), each a
-  `Vec<Related>` — the IMDb id, the kind, the name, the year, the poster and the
-  fanart, plus `users` on a community list. They merge one card per title in
-  source order (`merge_related`), and the film page draws them as the
-  **Community** and **Similar** cards (`console/watch_page.rs`). Simkl is the
-  source that fills them today, from `/movies/{id}` and `/tv/{id}`
-  (`users_count`, measured live, is 0 on every entry it sends, and nothing is
-  drawn from it); Cinemeta's addon protocol has no such lists and leaves them
-  empty. A page's rails are kept in the library the first time a rail is shown
-  (`catalog::keep_related`), because the cards are the console's own tiles and a
-  tile is drawn — and opened — by a library key. They carry the `simkl` /
-  `related:{imdb}` mark: the refresh keeps them for it, a catalogue replacement
-  leaves them for it, the card's origin reads Simkl because of it, and the next
-  page's keep replaces them for it (`collection::replace_scoped`, which keeps a
-  title another feed also names).
+  `Vec<Related>` — the id Watch keys the title by (an IMDb id for a film or
+  series, `anilist:N` for an anime), the kind, the name, the year, the poster and
+  the fanart, plus `users` on a community list and `source` for the card's
+  origin. They merge one card per title in source order (`merge_related`), and
+  the film page draws them as the **Community** and **Similar** cards
+  (`console/watch_page.rs`). Simkl fills a film's from `/movies/{id}` and
+  `/tv/{id}` (`users_count`, measured live, is 0 on every entry it sends, and
+  nothing is drawn from it); AniList fills an anime's from its `recommendations`
+  (`rating` as the count) and its related anime (`relations`) in the same
+  one-title request (`watch-anilist`); Cinemeta's addon protocol has no such
+  lists and leaves them empty. A page's rails are kept in the library the first
+  time a rail is shown (`catalog::keep_related`), because the cards are the
+  console's own tiles and a tile is drawn — and opened — by a library key. They
+  carry the source that gave them (`simkl` for the film lists, `anilist` for
+  anime) / `related:{id}` mark: the refresh keeps them for it, a catalogue
+  replacement leaves them for it, the card's origin reads that source because of
+  it, and the next page's keep replaces them for it
+  (`collection::replace_scoped`, which keeps a title another feed also names).
 - A 404 is "this source does not know the title" (`None`), not a fault: the next
   source is asked. A timeout, a 5xx or a body that is not JSON is an error; the
   registry keeps it aside, asks the next source, and when none answers the page

@@ -251,8 +251,8 @@ pub(super) struct Selection {
 }
 
 /// The cards the film page shows beside the list: what the title is, where it
-/// plays, its pictures, what people recommend beside it and what Simkl calls
-/// alike.
+/// plays, its pictures, what people recommend beside it and what its sources
+/// call alike.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum DetailTab {
     #[default]
@@ -261,9 +261,11 @@ pub(super) enum DetailTab {
     /// The source's stills. A card of its own only when there are more than
     /// [`INLINE_IMAGES`]: one to three fit in the details, under the overview.
     Images,
-    /// Titles people recommend alongside this one (Simkl's community list).
+    /// Titles people recommend alongside this one (Simkl's community list,
+    /// AniList's recommendations).
     Community,
-    /// Titles the sources say are alike (Simkl's `similar`).
+    /// Titles the sources say are alike (Simkl's `similar`, AniList's related
+    /// anime).
     Similar,
 }
 
@@ -510,8 +512,8 @@ impl CollectionView {
         .detach();
     }
 
-    /// The IMDb id of the title the page is open on: the page a keep belongs to,
-    /// and the only one whose rails the library keeps (`related:{imdb}`).
+    /// The id of the title the page is open on: the page a keep belongs to, and
+    /// the only one whose rails the library keeps (`related:{id}`).
     pub(super) fn watch_page_id(&self) -> Option<String> {
         let key = SharedString::from(self.watch.playback.info.item.clone()?);
         let game = self.lib.as_ref()?.get(&key)?;
@@ -556,8 +558,7 @@ impl CollectionView {
         // The **whole** set, never only what looks missing: the keep replaces the
         // page's scoped feed, so handing it a subset deletes the rest — which came
         // back as "missing" on the next reload, and that is a loop.
-        let titles: Vec<heronite_watch::types::Title> =
-            details.similar.iter().chain(details.recommended.iter()).map(heronite_watch::metadata::related_title).collect();
+        let cards: Vec<heronite_watch::metadata::Related> = details.similar.iter().chain(details.recommended.iter()).cloned().collect();
         let missing =
             details.similar.iter().chain(details.recommended.iter()).filter(|related| !known.contains(related.id.as_str())).count();
         match self.watch.playback.rails.step(missing) {
@@ -589,7 +590,7 @@ impl CollectionView {
                 self.watch.playback.rails.began();
                 let asking = page.clone();
                 cx.spawn(async move |this, cx| {
-                    let result = cx.background_spawn(async move { heronite_watch::catalog::keep_related(&app, &asking, titles) }).await;
+                    let result = cx.background_spawn(async move { heronite_watch::catalog::keep_related(&app, &asking, cards) }).await;
                     this.update(cx, |this, cx| {
                         match result {
                             Ok(added) => {

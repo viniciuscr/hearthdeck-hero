@@ -223,6 +223,7 @@ fn related_of(item: &RelatedRecord, community: bool) -> Option<Related> {
         // Only the community list says how many people; a similar list has no
         // count to show.
         users: community.then_some(item.users_count).flatten().filter(|users| *users > 0),
+        source: Some(DESCRIPTOR.id.into()),
     })
 }
 
@@ -768,6 +769,7 @@ mod tests {
         );
         assert_eq!(details.recommended[1].kind, "series", "Simkl's `anime` is Watch's series");
         assert_eq!(details.recommended[0].kind, "movie");
+        assert_eq!(details.similar[0].source.as_deref(), Some("simkl"), "the card's tile says where it came from");
     }
 
     #[test]

@@ -20,10 +20,11 @@ pub use heronite_watch_core::metadata::{
 
 /// The library title a rail's card is, ready to be kept and opened.
 ///
-/// The card already names the IMDb id, the kind, the year and the art, which is
-/// everything a title needs; the provider that plays it is the one a catalogue
-/// stamps on its titles (Stremio), because a rail is a list of things to open
-/// here and nothing else here can play them.
+/// The card already names the id Watch keys the title by — an IMDb id for a
+/// film or series, an anime id (`anilist:21`) for anime — the kind, the year and
+/// the art, which is everything a title needs; the provider that plays it is the
+/// one a catalogue stamps on its titles (Stremio), because a rail is a list of
+/// things to open here and nothing else here can play them.
 pub fn related_title(related: &Related) -> heronite_watch_core::title::Title {
     use heronite_watch_core::title::{Art, ProviderId, Title, TitleKey};
 
@@ -49,23 +50,32 @@ pub fn enabled(ids: &[String]) -> Vec<&'static dyn WatchMetadataSource> {
 }
 
 /// The sources asked for `title`: the ones the settings turn on, and for an
-/// anime (`kitsu:`, `anilist:`, `mal:`, `anidb:`) the Anime Kitsu source last
-/// when it is not on. It is the one source that lists an anime's episodes, and
-/// the episodes are what the page plays: a person who turned on an anime
-/// catalogue must not land on a page that cannot play what it listed. Last, so
-/// the person's own order still leads; the cache key stays the configured set
-/// ([`sources_key`]), which the library's art fold asks with too.
+/// anime (`kitsu:`, `anilist:`, `mal:`, `anidb:`) the Anime Kitsu source (its
+/// episodes, with the `kitsu:ID:EP` ids the stream addons are asked for) and
+/// AniList (the synopsis, studio, score, trailer and the Similar / Community
+/// rails) last when they are not on. A person who turned on an anime catalogue
+/// must not land on a page that cannot play what it listed or leaves the anime
+/// sources' own lists empty. Last, so the person's own order still leads; the
+/// cache key stays the configured set ([`sources_key`]), which the library's
+/// art fold asks with too.
 fn sources_for(ids: &[String], title: &TitleRef) -> Vec<&'static dyn WatchMetadataSource> {
     let mut sources = enabled(ids);
-    let anime = heronite_watch_core::tracker::AnimeIds::of_id(&title.id).is_some();
-    if anime && !sources.iter().any(|source| source.descriptor().id == ANIME_EPISODES) {
-        sources.extend(heronite_watch_metadata::sources().iter().copied().find(|source| source.descriptor().id == ANIME_EPISODES));
+    if heronite_watch_core::tracker::AnimeIds::of_id(&title.id).is_some() {
+        for wanted in ANIME_SOURCES {
+            if !sources.iter().any(|source| source.descriptor().id == wanted) {
+                if let Some(source) = heronite_watch_metadata::sources().iter().copied().find(|source| source.descriptor().id == wanted) {
+                    sources.push(source);
+                }
+            }
+        }
     }
     sources
 }
 
-/// The metadata source that lists an anime's episodes.
-const ANIME_EPISODES: &str = "kitsu";
+/// The metadata sources an anime page always asks, in order when the person's
+/// list leaves them out: Kitsu (its episodes) then AniList (what the anime is,
+/// and its two rails).
+const ANIME_SOURCES: [&str; 2] = ["kitsu", "anilist"];
 
 /// The details of `title`, from the cache or the sources.
 pub fn details(app: &AppPaths, title: &TitleRef) -> Result<Option<TitleDetails>> {
@@ -140,13 +150,14 @@ mod tests {
     use heronite_watch_core::title::{ProviderId, TitleKey};
 
     #[test]
-    fn an_anime_is_always_described_by_the_source_that_lists_its_episodes() {
+    fn an_anime_is_always_described_by_the_sources_that_list_its_episodes_and_rails() {
         let ids = |sources: Vec<&'static dyn WatchMetadataSource>| sources.iter().map(|source| source.descriptor().id).collect::<Vec<_>>();
         let anime = TitleRef::new("stremio", "anilist:21", "series");
         let film = TitleRef::new("stremio", "tt0133093", "movie");
-        assert_eq!(ids(sources_for(&[], &anime)), ["kitsu"], "nothing on, still its episodes");
+        assert_eq!(ids(sources_for(&[], &anime)), ["kitsu", "anilist"], "nothing on, still its episodes and rails");
         assert_eq!(ids(sources_for(&["tmdb".into(), "anilist".into()], &anime)), ["tmdb", "anilist", "kitsu"], "the person's order leads");
-        assert_eq!(ids(sources_for(&["kitsu".into(), "tmdb".into()], &anime)), ["kitsu", "tmdb"], "already on: not asked twice");
+        assert_eq!(ids(sources_for(&["tmdb".into()], &anime)), ["tmdb", "kitsu", "anilist"], "the missing two join last");
+        assert_eq!(ids(sources_for(&["kitsu".into(), "tmdb".into()], &anime)), ["kitsu", "tmdb", "anilist"], "already on: not asked twice");
         assert_eq!(ids(sources_for(&["tmdb".into()], &film)), ["tmdb"], "a film is the settings' alone");
     }
 

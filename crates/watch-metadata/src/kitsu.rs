@@ -91,6 +91,9 @@ mod tests {
         assert_eq!((first.id.as_str(), first.season, first.number), ("kitsu:12:1", 1, 1));
         assert_eq!(first.name, "I'm Luffy! The Man Who's Gonna Be King of the Pirates!", "Kitsu says `title`, not `name`");
         assert_eq!(first.released.as_deref(), Some("1999-10-20"));
+        assert_eq!(details.trailers.len(), 1, "the addon's trailers are read now");
+        assert_eq!(details.trailers[0].url, "https://www.youtube.com/watch?v=CmTeYj2FmRc");
+        assert_eq!(details.trailers[0].kind, "trailer");
     }
 
     #[test]
