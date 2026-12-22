@@ -119,12 +119,13 @@ impl CollectionView {
     fn xbox_row(&mut self, tab: usize, spec: &TabSpec) -> (Vec<Arc<CollectionGame>>, Vec<SharedString>) {
         let games = self.console_games(&spec.source);
         let fresh: Vec<SharedString> = top_recent(&games, RECENT).into_iter().map(|g| SharedString::from(g.key.clone())).collect();
+        let space = self.space;
         let nav = &mut self.tab_nav(tab).xbox;
         if nav.row_for.as_deref() != Some(spec.source.as_str()) {
             nav.row_order.reset();
             nav.row_for = Some(spec.source.clone());
         }
-        let recent = nav.row_order.arrange(fresh);
+        let recent = nav.row_order.arrange(space, fresh);
         (games, recent)
     }
 

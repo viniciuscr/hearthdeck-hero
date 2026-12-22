@@ -381,7 +381,7 @@ impl CollectionView {
     fn drawn_shelf(&self, source: &str, kind: &str, fresh: Vec<SharedString>) -> Vec<SharedString> {
         let mut cache = self.console.sources.borrow_mut();
         let key = format!("{:?}|{source}|{kind}", self.space);
-        cache.shelf_orders.entry(key).or_default().arrange(fresh)
+        cache.shelf_orders.entry(key).or_default().arrange(self.space, fresh)
     }
 
     /// The Watch space's first page, in the settings' order: a media provider's

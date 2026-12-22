@@ -7,3 +7,6 @@ __pycache__/
 
 # Local-only reference copies for agent reviews (not shipped, not committed)
 .cache/
+
+# A person's own film list, written by scripts/filmow-dump.py.
+/filmow-dump*.json

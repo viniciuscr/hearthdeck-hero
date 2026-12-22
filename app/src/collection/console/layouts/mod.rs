@@ -20,7 +20,7 @@ use heronite_i18n::tr;
 pub(super) use grid::{category_options, status_options, Filters, SHOW, SORT, WATCH_SORT};
 pub(super) use spotlight::{Host as SpotHost, Nav as SpotNav};
 
-use super::super::CollectionView;
+use super::super::{CollectionView, Space};
 use super::backdrop::Scrim;
 use super::sources::Shelf;
 use crate::console::kit::{self, u};
@@ -104,8 +104,15 @@ impl DrawnOrder {
         self.sorted.clear();
     }
 
-    /// The order to draw `fresh` (the newly sorted keys) in.
-    pub(crate) fn arrange(&mut self, fresh: Vec<SharedString>) -> Vec<SharedString> {
+    /// The order to draw `fresh` (the newly sorted keys) in. Only Watch holds a
+    /// drawn order: its catalogues page in while the person scrolls. A game that
+    /// arrives was just played, added or found, and belongs where the sort puts it
+    /// — first in "Continue playing", under its letter in an A–Z grid.
+    pub(crate) fn arrange(&mut self, space: Space, fresh: Vec<SharedString>) -> Vec<SharedString> {
+        if space != Space::Watch {
+            self.reset();
+            return fresh;
+        }
         if self.keys.is_empty() {
             self.keys = fresh.clone();
             self.sorted = fresh.clone();
@@ -548,7 +555,7 @@ impl CollectionView {
 mod tests {
     use gpui_kit::SharedString;
 
-    use super::{columns, step, DrawnOrder, FocusAnchor, Shelf, ShelfLines};
+    use super::{columns, step, DrawnOrder, FocusAnchor, Shelf, ShelfLines, Space};
 
     fn shelf(shown: usize, total: usize) -> Shelf {
         Shelf {
@@ -589,31 +596,39 @@ mod tests {
     /// catalogue tab cannot re-sort itself while the person scrolls it (the
     /// library is reloaded once per page).
     #[test]
+    fn a_game_that_arrives_goes_where_the_sort_puts_it() {
+        let keys = |ids: &[&str]| ids.iter().map(|id| SharedString::from(id.to_string())).collect::<Vec<_>>();
+        let mut order = DrawnOrder::default();
+        assert_eq!(order.arrange(Space::Games, keys(&["a", "b"])), keys(&["a", "b"]));
+        assert_eq!(order.arrange(Space::Games, keys(&["new", "a", "b"])), keys(&["new", "a", "b"]), "just played: first, not last");
+    }
+
+    #[test]
     fn a_reload_appends_titles_and_never_re_sorts_the_drawn_list() {
         let keys = |ids: &[&str]| ids.iter().map(|id| SharedString::from(*id)).collect::<Vec<_>>();
         let mut order = DrawnOrder::default();
-        assert_eq!(order.arrange(keys(&["tt1", "tt3", "tt5"])), keys(&["tt1", "tt3", "tt5"]));
+        assert_eq!(order.arrange(Space::Watch, keys(&["tt1", "tt3", "tt5"])), keys(&["tt1", "tt3", "tt5"]));
 
         // Twenty titles arrived sorted between the drawn ones: they join at the
         // end instead of pushing every cover down a place.
         assert_eq!(
-            order.arrange(keys(&["tt1", "tt2", "tt3", "tt4", "tt5"])),
+            order.arrange(Space::Watch, keys(&["tt1", "tt2", "tt3", "tt4", "tt5"])),
             keys(&["tt1", "tt3", "tt5", "tt2", "tt4"]),
             "a page landing never re-sorts what the person is scrolling"
         );
         // Asking again with the same library changes nothing.
-        assert_eq!(order.arrange(keys(&["tt1", "tt2", "tt3", "tt4", "tt5"])), keys(&["tt1", "tt3", "tt5", "tt2", "tt4"]));
+        assert_eq!(order.arrange(Space::Watch, keys(&["tt1", "tt2", "tt3", "tt4", "tt5"])), keys(&["tt1", "tt3", "tt5", "tt2", "tt4"]));
 
         // A title left: the rest keep their place.
-        assert_eq!(order.arrange(keys(&["tt1", "tt2", "tt3", "tt4"])), keys(&["tt1", "tt3", "tt2", "tt4"]));
+        assert_eq!(order.arrange(Space::Watch, keys(&["tt1", "tt2", "tt3", "tt4"])), keys(&["tt1", "tt3", "tt2", "tt4"]));
 
         // A kept title was played and its sort value moved it: the sort applies
         // anew, once, instead of leaving half the list behind.
-        assert_eq!(order.arrange(keys(&["tt4", "tt1", "tt2", "tt3"])), keys(&["tt4", "tt1", "tt2", "tt3"]));
+        assert_eq!(order.arrange(Space::Watch, keys(&["tt4", "tt1", "tt2", "tt3"])), keys(&["tt4", "tt1", "tt2", "tt3"]));
 
         // The person changes the sort or a filter: a new list, sorted in full.
         order.reset();
-        assert_eq!(order.arrange(keys(&["tt2", "tt1"])), keys(&["tt2", "tt1"]));
+        assert_eq!(order.arrange(Space::Watch, keys(&["tt2", "tt1"])), keys(&["tt2", "tt1"]));
     }
 
     /// The focus follows the **title** a reload rebuilds the list under, never

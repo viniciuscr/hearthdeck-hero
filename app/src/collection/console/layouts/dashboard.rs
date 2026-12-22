@@ -316,13 +316,14 @@ impl CollectionView {
         // The mosaic keeps the order it was drawn in while the library
         // reloads: a page landing appends to it instead of re-sorting the
         // tiles under the person.
+        let space = self.space;
         let recent: Vec<SharedString> = {
             let nav = &mut self.tab_nav(tab).dashboard;
             if nav.recent_for.as_deref() != Some(spec.source.as_str()) {
                 nav.recent_order.reset();
                 nav.recent_for = Some(spec.source.clone());
             }
-            nav.recent_order.arrange(fresh.iter().map(|g| SharedString::from(g.key.clone())).collect())
+            nav.recent_order.arrange(space, fresh.iter().map(|g| SharedString::from(g.key.clone())).collect())
         };
         let shown: std::collections::HashSet<&str> = recent.iter().map(|key| &**key).collect();
         let note = self.tab_nav(tab).dashboard.digest.as_ref().and_then(|d| d.note.as_ref()).map(|n| n.key.clone());

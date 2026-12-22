@@ -540,13 +540,14 @@ impl CollectionView {
             })
             .collect();
         let fresh = keys(by_title(self.collapse_copies(lib, picked)));
+        let space = self.space;
         let nav = &mut self.tab_nav(tab).carousel;
         let wanted = (spec.source.clone(), filter);
         if nav.order_for.as_ref() != Some(&wanted) {
             nav.order.reset();
             nav.order_for = Some(wanted);
         }
-        nav.order.arrange(fresh)
+        nav.order.arrange(space, fresh)
     }
 
     /// The rail letter of `key`'s game (`#` for digits and symbols).

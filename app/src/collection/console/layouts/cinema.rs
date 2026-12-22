@@ -206,12 +206,13 @@ fn order(source: &str, games: &[std::sync::Arc<CollectionGame>]) -> Vec<SharedSt
 impl CollectionView {
     fn cinema_keys(&mut self, tab: usize, spec: &TabSpec) -> Vec<SharedString> {
         let fresh = order(&spec.source, &self.console_games(&spec.source));
+        let space = self.space;
         let nav = &mut self.tab_nav(tab).cinema;
         if nav.order_source.as_deref() != Some(spec.source.as_str()) {
             nav.order.reset();
             nav.order_source = Some(spec.source.clone());
         }
-        nav.order.arrange(fresh)
+        nav.order.arrange(space, fresh)
     }
 
     fn cinema_facts(&self, g: &CollectionGame) -> Div {

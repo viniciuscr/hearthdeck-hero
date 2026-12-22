@@ -358,13 +358,14 @@ impl CollectionView {
         // title already drawn keeps its place and what arrived joins at the end,
         // so the grid cannot re-sort itself under the person scrolling. A new
         // search or filter set is a new list and sorts in full (`DrawnOrder`).
+        let space = self.space;
         let nav = &mut self.tab_nav(tab).grid;
         let wanted = (search, nav.filters.clone());
         if nav.order_for.as_ref() != Some(&wanted) {
             nav.order.reset();
             nav.order_for = Some(wanted);
         }
-        nav.order.arrange(fresh)
+        nav.order.arrange(space, fresh)
     }
 
     fn grid_letters(&self, tab: usize) -> bool {

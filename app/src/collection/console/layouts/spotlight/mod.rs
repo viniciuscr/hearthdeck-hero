@@ -292,12 +292,13 @@ impl CollectionView {
     /// catalogue page landing cannot re-sort the icons under the person.
     fn spotlight_row_keys(&mut self, tab: usize, spec: &TabSpec) -> Vec<SharedString> {
         let fresh = self.spotlight_keys(spec);
+        let space = self.space;
         let nav = &mut self.tab_nav(tab).spotlight;
         if nav.order_for.as_deref() != Some(spec.source.as_str()) {
             nav.order.reset();
             nav.order_for = Some(spec.source.clone());
         }
-        let keys = nav.order.arrange(fresh);
+        let keys = nav.order.arrange(space, fresh);
         nav.drawn.clone_from(&keys);
         keys
     }

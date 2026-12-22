@@ -79,6 +79,25 @@ fn take_preload(data_paths: &DataPaths, include_hidden: bool) -> Option<Task<any
     (p.root == data_paths.root && p.include_hidden == include_hidden).then_some(p.task)
 }
 
+/// What to do with a load that just landed.
+#[derive(Debug, PartialEq, Eq)]
+enum Landing {
+    Apply,
+    /// The space changed while it ran. `reload`: the new space's load was put off
+    /// until this one ended; otherwise it is already running.
+    Drop {
+        reload: bool,
+    },
+}
+
+fn landing(loaded: Space, shown: Space, waiting: bool) -> Landing {
+    if loaded == shown {
+        Landing::Apply
+    } else {
+        Landing::Drop { reload: waiting }
+    }
+}
+
 impl CollectionView {
     pub(super) fn spawn_load(&self, cx: &mut Context<Self>) {
         let data_paths = self.active_data_paths();
@@ -93,15 +112,24 @@ impl CollectionView {
                 None => cx.background_spawn(async move { load_all(&data_paths, &app, &cache, include_hidden, space) }).await,
             };
             this.update(cx, |this, cx| {
+                // Fork (F-008): the space changed while this ran: its library,
+                // categories and groups are the other space's, and applying them
+                // would prune this one's saved filters.
+                if let Landing::Drop { reload } = landing(space, this.space, this.reload_again) {
+                    log::debug!("a load of {space:?} landed in {:?}; dropped", this.space);
+                    if reload {
+                        this.refreshing = false;
+                        this.reload_again = false;
+                        this.reload(cx);
+                    }
+                    return;
+                }
                 this.refreshing = false;
                 match loaded {
                     Ok(l) => {
                         this.welcome.load_error = None;
                         this.apply_loaded(l, cx);
                         this.nav_library_loaded(cx);
-                        if std::mem::take(&mut this.reload_again) {
-                            this.reload(cx);
-                        }
                     }
                     Err(err) => {
                         log::error!("loading library: {err:#}");
@@ -113,6 +141,10 @@ impl CollectionView {
                             this.welcome.load_error = Some(format!("{err:#}"));
                         }
                     }
+                }
+                // Asked for while this one ran, whether it worked or not.
+                if std::mem::take(&mut this.reload_again) {
+                    this.reload(cx);
                 }
                 cx.notify();
             })
@@ -274,5 +306,18 @@ impl CollectionView {
             self.maybe_open_onboarding(cx);
         }
         crate::trim_heap_later();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{landing, Landing, Space};
+
+    #[test]
+    fn a_load_is_only_applied_to_the_space_it_read() {
+        assert_eq!(landing(Space::Games, Space::Games, false), Landing::Apply);
+        assert_eq!(landing(Space::Games, Space::Games, true), Landing::Apply, "applied, then loaded again");
+        assert_eq!(landing(Space::Watch, Space::Games, true), Landing::Drop { reload: true }, "Games was waiting for it");
+        assert_eq!(landing(Space::Games, Space::Watch, false), Landing::Drop { reload: false }, "Watch loads already");
     }
 }
