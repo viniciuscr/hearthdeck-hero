@@ -118,19 +118,25 @@ pub fn set_watched(app: &AppPaths, mark: &Mark<'_>, watched: bool) -> Result<()>
                 // whose length nobody knows is still watched, because `finished`
                 // says so.
                 progress.finished = watched;
+                // The person's veto: an import must not tick it again. A show marked
+                // as a whole has no such veto — it would hold back every episode.
+                progress.unwatched = !watched && mark.kind != "series";
                 progress.position_ms = if watched { progress.duration_ms.max(progress.position_ms) } else { 0 };
                 progress.video_id = progress.video_id.clone().or_else(|| Some(mark.id.to_owned()));
             }
             MarkTarget::Episode { video_id, season, number } => {
                 let duration_ms = progress.episodes.get(video_id).map_or(progress.duration_ms, |episode| episode.duration_ms);
+                let extra = progress.episodes.get(video_id).map(|episode| episode.extra.clone()).unwrap_or_default();
                 let entry = EpisodeProgress {
                     // Where to resume a rewatch: the beginning, unless it is watched.
                     position_ms: if watched { duration_ms } else { 0 },
                     duration_ms,
                     updated_at: at,
                     finished: watched,
+                    unwatched: !watched,
                     season: Some(season),
                     number: Some(number),
+                    extra,
                     ..Default::default()
                 };
                 progress.episodes.insert(video_id.to_owned(), entry);

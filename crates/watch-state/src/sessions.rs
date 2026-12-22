@@ -11,11 +11,12 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use heronite_data::json_store;
 use heronite_data::paths::AppPaths;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 /// The file, under the app's config folder, like `movies.json`.
 pub const FILE: &str = "watch-sessions.json";
@@ -88,6 +89,9 @@ impl WatchSession {
 pub struct SessionsFile {
     #[serde(default)]
     pub sessions: Vec<WatchSession>,
+    /// Fields a newer build wrote; kept so a downgrade cannot drop them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 pub fn path(app: &AppPaths) -> PathBuf {
@@ -97,15 +101,42 @@ pub fn path(app: &AppPaths) -> PathBuf {
 /// Every session recorded, oldest first. A file that does not parse reads as
 /// empty: a recap is never worth failing a start for.
 pub fn read(app: &AppPaths) -> SessionsFile {
-    json_store::read_value(&path(app)).ok().and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default()
+    let path = path(app);
+    json_store::read(&path).unwrap_or_else(|error| {
+        log::warn!("{}: {error:#}; the recap starts empty", path.display());
+        SessionsFile::default()
+    })
 }
 
 /// Appends one session, dropping a title's oldest past [`MAX_PER_TITLE`].
+///
+/// Under the file's lock, so a playback ending during an import loses neither
+/// side's sessions. A file that does not parse is set aside before a new one is
+/// started; one that cannot be *read* is an error, never an empty history.
 pub fn append(app: &AppPaths, session: WatchSession) -> Result<()> {
-    let mut file = read(app);
-    file.sessions.push(session);
-    cap(&mut file);
-    write(&path(app), &file)
+    let path = path(app);
+    set_aside_unreadable(&path)?;
+    json_store::update(&path, |file: &mut SessionsFile| {
+        file.sessions.push(session);
+        cap(file);
+        Ok(())
+    })
+}
+
+/// Moves a history that does not parse to a name of its own (`….json.bad-<time>`).
+fn set_aside_unreadable(path: &Path) -> Result<()> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+    };
+    if json_store::read::<SessionsFile>(path).is_ok() || bytes.is_empty() {
+        return Ok(());
+    }
+    let aside = path.with_extension(format!("json.bad-{}", Utc::now().timestamp_millis()));
+    std::fs::rename(path, &aside).with_context(|| format!("setting {} aside", path.display()))?;
+    log::warn!("{}: it does not parse; kept as {} and a new history started", path.display(), aside.display());
+    Ok(())
 }
 
 /// Keeps each title's newest sessions within the cap.
@@ -128,10 +159,6 @@ fn cap(file: &mut SessionsFile) {
         kept.push(session.clone());
     }
     file.sessions = kept;
-}
-
-fn write(path: &Path, file: &SessionsFile) -> Result<()> {
-    json_store::write(path, file)
 }
 
 #[cfg(test)]
@@ -185,6 +212,32 @@ mod tests {
         std::fs::create_dir_all(&app.config).unwrap();
         std::fs::write(path(&app), b"{ not json").unwrap();
         assert!(read(&app).sessions.is_empty(), "a broken file is not a start-up fault");
+    }
+
+    #[test]
+    fn a_broken_history_is_set_aside_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        std::fs::create_dir_all(&app.config).unwrap();
+        std::fs::write(path(&app), b"{ years of history, one missing brace").unwrap();
+        append(&app, session("tt1", 1_700_000_000, 3_600.)).unwrap();
+        assert_eq!(read(&app).sessions.len(), 1, "the new session is recorded");
+        let kept = std::fs::read_dir(&app.config).unwrap().flatten().find(|entry| entry.file_name().to_string_lossy().contains(".bad-"));
+        let kept = std::fs::read_to_string(kept.expect("the old file is still there").path()).unwrap();
+        assert!(kept.starts_with("{ years of history"), "{kept}");
+    }
+
+    #[test]
+    fn sessions_written_at_the_same_time_are_all_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let app = &app;
+                scope.spawn(move || append(app, session(&format!("tt{i}"), 1_700_000_000, 600.)).unwrap());
+            }
+        });
+        assert_eq!(read(&app).sessions.len(), 8);
     }
 
     #[test]

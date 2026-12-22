@@ -56,6 +56,21 @@ pub struct PlaybackOutcome {
     pub duration_ms: u64,
 }
 
+/// What a run that ended amounts to. A stream that never showed a position is not
+/// a playback: the start position is only what mpv was *asked* for, and reporting
+/// it would save a dead link as if it had been watched. mpv says a file could not
+/// be played with a failing status; one the person closed while it was loading is
+/// an empty outcome, which nothing records.
+fn settle(observed: bool, success: bool, stopped: bool, outcome: PlaybackOutcome) -> Result<PlaybackOutcome> {
+    if observed {
+        return Ok(outcome);
+    }
+    if success || stopped {
+        return Ok(PlaybackOutcome::default());
+    }
+    bail!("the player could not open this stream. Try another one.")
+}
+
 /// `--` ends option parsing; the URL must fit its origin (https remotely, a
 /// loopback service locally).
 pub fn mpv_arguments(request: &PlayRequest, ipc_socket: &Path) -> Result<Vec<String>> {
@@ -105,7 +120,7 @@ mod unix {
     use anyhow::{Context, Result};
     use serde_json::Value;
 
-    use super::{mpv_arguments, PlayRequest, PlaybackOutcome};
+    use super::{mpv_arguments, settle, PlayRequest, PlaybackOutcome};
 
     /// `mpv` on `PATH`.
     pub fn find_mpv() -> Option<PathBuf> {
@@ -133,6 +148,8 @@ mod unix {
         _dir: tempfile::TempDir,
         position_ms: u64,
         duration_ms: u64,
+        /// mpv reported a position: something really played.
+        observed: bool,
     }
 
     impl MpvSession {
@@ -151,7 +168,7 @@ mod unix {
             heronite_data::proc::guard(&mut cmd);
             let child = heronite_data::proc::spawn(&mut cmd).with_context(|| format!("starting {}", mpv.display()))?;
             let ipc = MpvIpc::connect_retry(&socket).ok();
-            Ok(Self { child, ipc, _dir: dir, position_ms: request.start_ms.unwrap_or(0), duration_ms: 0 })
+            Ok(Self { child, ipc, _dir: dir, position_ms: request.start_ms.unwrap_or(0), duration_ms: 0, observed: false })
         }
 
         /// Waits for mpv to exit, keeping the last position and duration.
@@ -163,13 +180,13 @@ mod unix {
         pub fn wait_until(&mut self, stop: &std::sync::atomic::AtomicBool) -> Result<PlaybackOutcome> {
             use std::sync::atomic::Ordering;
             let mut stop_sent = None;
-            loop {
+            let status = loop {
                 if stop.load(Ordering::Relaxed) && stop_sent.is_none() {
                     self.stop();
                     stop_sent = Some(Instant::now());
                 }
-                if self.child.try_wait()?.is_some() {
-                    break;
+                if let Some(status) = self.child.try_wait()? {
+                    break status;
                 }
                 // A player that ignored the IPC quit still ends within a wait.
                 if stop_sent.is_some_and(|since| since.elapsed() > Duration::from_secs(5)) {
@@ -178,14 +195,16 @@ mod unix {
                 if let Some(ipc) = &mut self.ipc {
                     if let Some(position) = ipc.property("time-pos") {
                         self.position_ms = (position.max(0.) * 1000.) as u64;
+                        self.observed = true;
                     }
                     if let Some(duration) = ipc.property("duration") {
                         self.duration_ms = (duration.max(0.) * 1000.) as u64;
                     }
                 }
                 std::thread::sleep(Duration::from_millis(700));
-            }
-            Ok(PlaybackOutcome { position_ms: self.position_ms, duration_ms: self.duration_ms })
+            };
+            let outcome = PlaybackOutcome { position_ms: self.position_ms, duration_ms: self.duration_ms };
+            settle(self.observed, status.success(), stop_sent.is_some(), outcome)
         }
 
         pub fn stop(&mut self) {
@@ -273,6 +292,17 @@ pub use unix::{find_mpv, gamepad_supported, MpvSession};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stream_that_never_played_is_an_error_not_a_position() {
+        // A resumed title starts from what was asked for, forty minutes in.
+        let asked = PlaybackOutcome { position_ms: 2_400_000, duration_ms: 0 };
+        assert!(settle(false, false, false, asked.clone()).is_err(), "a dead link is said, not recorded");
+        assert_eq!(settle(false, true, false, asked.clone()).unwrap(), PlaybackOutcome::default(), "closed while loading");
+        assert_eq!(settle(false, false, true, asked).unwrap(), PlaybackOutcome::default(), "stopped from the app while loading");
+        let played = PlaybackOutcome { position_ms: 2_460_000, duration_ms: 6_000_000 };
+        assert_eq!(settle(true, false, false, played.clone()).unwrap(), played, "a link that died midway still played");
+    }
 
     #[test]
     fn the_url_comes_after_the_option_terminator() {

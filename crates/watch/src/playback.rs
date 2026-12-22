@@ -15,7 +15,7 @@ use heronite_data::paths::AppPaths;
 use heronite_watch_core::http::{Transport, UreqTransport};
 use heronite_watch_core::progress::finished;
 use heronite_watch_core::provider::{Ctx, ResolvedStream, WatchProvider};
-use heronite_watch_core::types::{MovieProgress, StreamChoice};
+use heronite_watch_core::types::{MovieProgress, Origin, StreamChoice};
 use heronite_watch_player::player::PlaybackOutcome;
 #[cfg(unix)]
 use heronite_watch_player::player::{MpvSession, PlayRequest};
@@ -227,54 +227,66 @@ fn record(
     }
     let finished = finished(outcome.position_ms, outcome.duration_ms);
     let at = Utc::now();
-    let mut episodes = previous.map(|progress| progress.episodes.clone()).unwrap_or_default();
-    // A series keeps each episode's state: finishing one does not erase the one
-    // before it, and moving on does not un-watch what ended.
-    if let Some(episode) = video_id {
-        episodes.insert(
-            episode.to_owned(),
-            heronite_watch_core::types::EpisodeProgress {
-                position_ms: outcome.position_ms,
-                duration_ms: outcome.duration_ms,
-                updated_at: at,
-                finished,
-                season: request.season,
-                number: request.number,
-                ..Default::default()
-            },
-        );
-    }
-    let progress = MovieProgress {
-        provider: provider.id().to_owned(),
-        id: id.to_owned(),
-        position_ms: outcome.position_ms,
-        duration_ms: outcome.duration_ms,
-        updated_at: at,
+    // The film ran for hours: a mark or an import may have written this record
+    // since `previous` was read. Only what played is changed, on the record as it
+    // is **now**; `previous` is the base only when there is no local one yet.
+    let saved = store::update_movies(app, |movies| {
+        let mut progress = store::progress_for(movies, provider.id(), id).or(previous).cloned().unwrap_or_default();
+        progress.provider = provider.id().to_owned();
+        progress.id = id.to_owned();
+        progress.position_ms = outcome.position_ms;
+        // A player that never learnt the length must not erase the one we know.
+        if outcome.duration_ms > 0 {
+            progress.duration_ms = outcome.duration_ms;
+        }
+        progress.updated_at = at;
+        progress.origin = Origin::Local;
+        progress.imported_from = None;
+        progress.imported_at = None;
+        progress.remote_updated_at = None;
         // A film's own state; a series is finished episode by episode, so the
         // title-level flag says nothing about it.
-        finished: video_id.is_none() && finished,
-        // The episode just played; without one, the pointer the record already
-        // had (a series), else the film's own id.
-        video_id: video_id
-            .map(str::to_owned)
-            .or_else(|| previous.and_then(|progress| progress.video_id.clone()))
-            .or_else(|| Some(id.to_owned())),
-        // An IMDb id, from the caller, a previous record, or the title's own id when
-        // it is one: a record with no imdb is a title nobody can match later.
-        imdb: imdb
-            .map(str::to_owned)
-            .or_else(|| previous.and_then(|progress| progress.imdb.clone()))
-            .or_else(|| id.starts_with("tt").then(|| id.to_owned())),
-        episodes,
-        ..Default::default()
-    };
-    if let Err(error) = store::update_movies(app, |movies| {
+        progress.finished = video_id.is_none() && finished;
+        match video_id {
+            // A series keeps each episode's state: finishing one does not erase the
+            // one before it, and moving on does not un-watch what ended.
+            Some(video) => {
+                let episode = progress.episodes.entry(video.to_owned()).or_default();
+                episode.position_ms = outcome.position_ms;
+                if outcome.duration_ms > 0 {
+                    episode.duration_ms = outcome.duration_ms;
+                }
+                episode.updated_at = at;
+                episode.finished = finished;
+                episode.season = request.season.or(episode.season);
+                episode.number = request.number.or(episode.number);
+                episode.origin = Origin::Local;
+                episode.imported_from = None;
+                episode.imported_at = None;
+                episode.remote_updated_at = None;
+                // Watched to the end after all: an import may agree again.
+                episode.unwatched &= !finished;
+                progress.video_id = Some(video.to_owned());
+            }
+            None => {
+                progress.unwatched &= !finished;
+                // The pointer the record already had (a series), else the film's id.
+                progress.video_id.get_or_insert_with(|| id.to_owned());
+            }
+        }
+        // An IMDb id, from the caller, the record, or the title's own id when it is
+        // one: a record with no imdb is a title nobody can match later.
+        progress.imdb = imdb.map(str::to_owned).or_else(|| progress.imdb.take()).or_else(|| id.starts_with("tt").then(|| id.to_owned()));
         store::upsert_progress(movies, progress.clone());
-        Ok(())
-    }) {
-        log::warn!("saving watch progress: {error:#}");
-        return;
-    }
+        Ok(progress)
+    });
+    let progress = match saved {
+        Ok(progress) => progress,
+        Err(error) => {
+            log::warn!("saving watch progress: {error:#}");
+            return;
+        }
+    };
     if let Err(error) = provider.write_progress(ctx, &progress, &request.name) {
         log::warn!("writing watch progress to {}: {error:#}", provider.name());
     }
@@ -453,6 +465,36 @@ mod tests {
         assert_eq!(title.video_id.as_deref(), Some("tt1:1:2"), "the pointer moved to where playback resumes");
         assert!(!title.finished, "a series is not finished because one episode ended");
         assert_eq!(title.imdb.as_deref(), Some("tt1"), "the IMDb id is kept with the record");
+    }
+
+    #[test]
+    fn what_was_marked_while_an_episode_played_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        let credentials = StoreCredentials::new(&app);
+        let http = UreqTransport::new();
+        let ctx = Ctx { http: &http, credentials: &credentials };
+        // Read before mpv started: nothing watched yet.
+        let previous = MovieProgress { provider: "stremio".into(), id: "tt1".into(), duration_ms: 2_400_000, ..Default::default() };
+        store::update_movies(&app, |movies| {
+            let mut now = previous.clone();
+            let marked = heronite_watch_core::types::EpisodeProgress { finished: true, ..Default::default() };
+            now.episodes.insert("tt1:1:1".into(), marked);
+            now.extra.insert("newer".into(), true.into());
+            store::upsert_progress(movies, now);
+            Ok(())
+        })
+        .unwrap();
+
+        let played = PlaybackOutcome { position_ms: 60_000, duration_ms: 0 };
+        record(&app, &NoopProvider, &ctx, &request("tt1", Some("tt1:1:2")), Some(&previous), &played);
+
+        let stored = store::read_movies(&app);
+        let title = store::progress_for(&stored, "stremio", "tt1").unwrap();
+        assert!(title.episodes["tt1:1:1"].finished, "the mark made during playback survives");
+        assert_eq!(title.episodes["tt1:1:2"].position_ms, 60_000);
+        assert_eq!(title.duration_ms, 2_400_000, "an unknown length does not erase the known one");
+        assert!(title.extra.contains_key("newer"), "a newer build's fields survive");
     }
 
     fn request(id: &str, video_id: Option<&str>) -> PlaybackRequest {

@@ -82,7 +82,10 @@ pub fn repair(movies: &mut MoviesFile) -> bool {
             for (key, episode) in merged.episodes {
                 into.episodes.entry(key).or_insert(episode);
             }
-            into.finished |= merged.finished;
+            // "Not watched" said by hand wins over a stand-in's tick, whichever of
+            // the two records carries it.
+            into.unwatched |= merged.unwatched && !into.finished;
+            into.finished |= merged.finished && !into.unwatched;
             changed = true;
         }
         index += 1;
