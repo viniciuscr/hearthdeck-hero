@@ -240,10 +240,11 @@ sudo bash bootstrap.sh -y --lockdown
 ## Lockdown
 
 The console account never needs permanent `sudo`: the AUR step borrows it
-through `/etc/sudoers.d/99-hearthdeck-bootstrap`, which is removed on the way
-out — normal exit, failure, Ctrl+C, or a dropped SSH session. If a run is
-killed outright and leaves the file behind, the next run stops and tells you to
-remove it rather than silently keeping a passwordless rule.
+through `/etc/sudoers.d/99-hearthdeck-bootstrap`, which is removed as soon as the
+AUR builds end — and on failure, Ctrl+C, or a dropped SSH session. If a run is
+killed outright and leaves the file behind, the next run removes it before its
+first step and says so, whichever steps it runs. A file there that this script did
+not write stops the run instead.
 
 `--lockdown` removes the account from `wheel` at the end, so the TV user can
 run the console and nothing else. Without the flag the script asks; with `-y`
@@ -402,10 +403,10 @@ while). Run `sudo pacman -Syu`, then re-run the bootstrap.
   channel described in [docs/RELEASING.md](RELEASING.md); the project should
   sign the repository before it is used outside a private TV machine.
 - The AUR step creates `/etc/sudoers.d/99-hearthdeck-bootstrap` for the console
-  account, validated with `visudo -cf`, and removes it on normal exit, on
-  failure, and on `INT`/`TERM`/`HUP` (`trap`). It is only created when an AUR
-  package is missing, and a leftover file from a killed run makes the next run
-  stop with the exact `rm` command.
+  account, validated with `visudo -cf`, and removes it when the AUR builds end,
+  on failure, and on `INT`/`TERM`/`HUP` (`trap`). It is only created when an AUR
+  package is missing, and the next run removes one a killed run left behind
+  (`scripts/fork/test-bootstrap.sh` checks this).
 - The script downloads three things: the fork's package (or its repository
   database), the libretro joypad profiles, and AUR sources through your helper.
   Everything else comes from `pacman`.

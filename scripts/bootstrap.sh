@@ -611,6 +611,8 @@ install_bootstrap_sudo() {
     warn "visudo is missing: AUR builds may ask $user for a password"
     return 0
   fi
+  # Named first: an interrupt right after the write must still clean it up.
+  BOOTSTRAP_SUDO_FILE="$HD_SUDO_DROPIN"
   {
     printf '# Created by the Hearthdeck Hero bootstrap; removed when it finishes.\n'
     printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$user"
@@ -618,10 +620,10 @@ install_bootstrap_sudo() {
   chmod 0440 "$HD_SUDO_DROPIN"
   if ! visudo -cf "$HD_SUDO_DROPIN" >/dev/null 2>&1; then
     rm -f "$HD_SUDO_DROPIN"
+    BOOTSTRAP_SUDO_FILE=""
     warn "could not install a temporary sudo rule; AUR builds may ask for a password"
     return 0
   fi
-  BOOTSTRAP_SUDO_FILE="$HD_SUDO_DROPIN"
 }
 
 # The display managers that would fight the console for the screen.
@@ -635,6 +637,31 @@ enabled_display_managers() {
 }
 
 # Every account in the wheel group other than SELF.
+# The rule is for the AUR builds alone: gone as soon as they end, not when the
+# whole bootstrap does.
+remove_bootstrap_sudo() {
+  [[ -n $BOOTSTRAP_SUDO_FILE ]] || return 0
+  rm -f -- "$BOOTSTRAP_SUDO_FILE"
+  BOOTSTRAP_SUDO_FILE=""
+  say "removed the temporary sudo rule for the setup"
+}
+
+# A run that was killed (power loss, SIGKILL) could not clean up. Checked on every
+# run, before any step: the AUR step returns early once its packages are there and
+# would leave the console account with passwordless root.
+clear_leftover_sudo() {
+  [[ -e $HD_SUDO_DROPIN || -L $HD_SUDO_DROPIN ]] || return 0
+  if [[ -L $HD_SUDO_DROPIN ]] || ! grep -q '^# Created by the Hearthdeck Hero bootstrap' "$HD_SUDO_DROPIN"; then
+    die "$HD_SUDO_DROPIN exists and is not this script's; look at it, remove it and run again"
+  fi
+  if [[ $DRY_RUN -eq 1 ]]; then
+    warn "$HD_SUDO_DROPIN is left over from an interrupted run: passwordless sudo is still on; a real run removes it"
+    return 0
+  fi
+  rm -f -- "$HD_SUDO_DROPIN"
+  warn "removed $HD_SUDO_DROPIN, left over from an interrupted run (it allowed sudo without a password)"
+}
+
 other_wheel_members() {
   local self="$1" member
   getent group wheel 2>/dev/null | cut -d: -f4 | tr ',' '\n' |
@@ -723,10 +750,7 @@ has_nvidia_driver() {
 cleanup() {
   local rc=$?
   trap - EXIT
-  if [[ -n $BOOTSTRAP_SUDO_FILE && -e $BOOTSTRAP_SUDO_FILE ]]; then
-    rm -f "$BOOTSTRAP_SUDO_FILE"
-    say "removed the temporary sudo rule for the setup"
-  fi
+  remove_bootstrap_sudo
   if [[ -n $AUR_CACHE && $AUR_CACHE == */.cache/hearthdeck-bootstrap/* && -d $AUR_CACHE ]]; then
     rm -rf -- "$AUR_CACHE"
   fi
@@ -905,6 +929,7 @@ step_aur() {
   if [[ -z $helper || $installed -eq 0 ]]; then
     build_with_makepkg "$user" "${missing[@]}"
   fi
+  remove_bootstrap_sudo
 
   local -a still_missing=()
   for pkg in "${missing[@]}"; do
@@ -2173,6 +2198,7 @@ preflight() {
   info "checking the machine"
 
   [[ ${EUID} -eq 0 ]] || die "run it as root, for example: curl -fsSL <url> | sudo bash -s --"
+  clear_leftover_sudo
   [[ -r /etc/os-release ]] || die "no /etc/os-release: this does not look like Linux"
   # shellcheck source=/dev/null
   . /etc/os-release

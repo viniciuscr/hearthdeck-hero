@@ -52,6 +52,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/fork/main' }}
           cache-workspace-crates: true
+      - name: Bootstrap helpers
+        run: scripts/fork/test-bootstrap.sh
       - name: Formatting
         run: cargo fmt --all -- --check
       - name: Clippy
