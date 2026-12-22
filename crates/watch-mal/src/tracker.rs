@@ -13,7 +13,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use serde::Deserialize;
 use url::Url;
 
@@ -67,24 +67,24 @@ impl<'a> MalTracker<'a> {
     }
 
     /// The anime and the person's entry for it.
-    fn read(&self, anime: u64) -> std::result::Result<Anime, Delivery> {
+    fn read(&self, anime: u64) -> std::result::Result<Anime, Stop> {
         let url = Url::parse(&format!("{API}/anime/{anime}?fields=num_episodes,my_list_status")).expect("a numeric path");
         self.pause();
         let (status, body) = self.http.get_bearer_answer(&url, &self.token).map_err(retry)?;
         refused(status)?;
         serde_json::from_slice(&body)
-            .map_err(|e| Delivery::Retry { reason: format!("MyAnimeList's answer is unreadable: {e}"), after: None })
+            .map_err(|e| Delivery::Retry { reason: format!("MyAnimeList's answer is unreadable: {e}"), after: None }.into())
     }
 
     /// Writes the entry; only the fields given change.
-    fn write(&self, anime: u64, fields: &[(&str, &str)]) -> std::result::Result<(), Delivery> {
+    fn write(&self, anime: u64, fields: &[(&str, &str)]) -> std::result::Result<(), Stop> {
         self.pause();
         let (status, _) = self.http.put_form_bearer(&self.entry_url(anime), fields, &self.token).map_err(retry)?;
         refused(status)
     }
 
     /// Removes the entry; one that is not there is as good as removed.
-    fn remove(&self, anime: u64) -> std::result::Result<(), Delivery> {
+    fn remove(&self, anime: u64) -> std::result::Result<(), Stop> {
         self.pause();
         let (status, _) = self.http.delete_bearer(&self.entry_url(anime), &self.token).map_err(retry)?;
         if status == 404 {
@@ -108,10 +108,10 @@ impl<'a> MalTracker<'a> {
         }
     }
 
-    fn event(&self, event: &TrackEvent) -> std::result::Result<Delivery, Delivery> {
+    fn event(&self, event: &TrackEvent) -> std::result::Result<Delivery, Stop> {
         let anime = self.anime_id(&event.title)?;
         match (&event.watch, &event.view) {
-            (TrackedWatch::InProgress { .. }, _) => Err(Delivery::Unmatched("MyAnimeList keeps no positions".into())),
+            (TrackedWatch::InProgress { .. }, _) => Err(Delivery::Unmatched("MyAnimeList keeps no positions".into()).into()),
             (TrackedWatch::Watched, TrackedView::Movie) => {
                 self.write(anime, &[("status", "completed"), ("num_watched_episodes", "1")])?;
                 Ok(Delivery::Delivered)
@@ -124,7 +124,7 @@ impl<'a> MalTracker<'a> {
 
     /// Episode `number` was watched: the count becomes `number` unless it is
     /// already that or more, and the entry is completed when that was the last.
-    fn watched_episode(&self, anime: u64, number: u32) -> std::result::Result<Delivery, Delivery> {
+    fn watched_episode(&self, anime: u64, number: u32) -> std::result::Result<Delivery, Stop> {
         let found = self.read(anime)?;
         let current = found.watched();
         if current >= number {
@@ -140,7 +140,7 @@ impl<'a> MalTracker<'a> {
     /// one before it, and a count of zero is a planned entry again). An earlier
     /// one would have to lower the count past episodes still watched, so it is
     /// said and left alone; asking again could not change that.
-    fn unwatched_episode(&self, anime: u64, number: u32) -> std::result::Result<Delivery, Delivery> {
+    fn unwatched_episode(&self, anime: u64, number: u32) -> std::result::Result<Delivery, Stop> {
         let found = self.read(anime)?;
         let watched = found.watched();
         if found.my_list_status.is_none() || watched < number {
@@ -164,7 +164,7 @@ impl<'a> MalTracker<'a> {
     /// A film was un-marked: a completed entry goes back to plan-to-watch rather
     /// than being deleted (the entry is also the person's score and dates). Any
     /// other status was not set by watching it, so it stays.
-    fn unwatched_movie(&self, anime: u64) -> std::result::Result<Delivery, Delivery> {
+    fn unwatched_movie(&self, anime: u64) -> std::result::Result<Delivery, Stop> {
         let found = self.read(anime)?;
         if found.my_list_status.as_ref().is_some_and(|entry| entry.status == "completed") {
             self.write(anime, &[("status", "plan_to_watch"), ("num_watched_episodes", "0")])?;
@@ -172,9 +172,9 @@ impl<'a> MalTracker<'a> {
         Ok(Delivery::Delivered)
     }
 
-    fn list(&self, change: &ListChange) -> std::result::Result<Delivery, Delivery> {
+    fn list(&self, change: &ListChange) -> std::result::Result<Delivery, Stop> {
         if change.list != "watchlist" {
-            return Err(Delivery::Unmatched("MyAnimeList keeps a plan-to-watch list, no other".into()));
+            return Err(Delivery::Unmatched("MyAnimeList keeps a plan-to-watch list, no other".into()).into());
         }
         let anime = self.anime_id(&change.title)?;
         let found = self.read(anime)?;
@@ -201,11 +201,33 @@ impl WatchTracker for MalTracker<'_> {
     }
 
     fn deliver(&self, event: &TrackEvent) -> Result<Delivery> {
-        Ok(self.event(event).unwrap_or_else(|outcome| outcome))
+        answered(self.event(event))
     }
 
     fn sync_list(&self, change: &ListChange) -> Result<Delivery> {
-        Ok(self.list(change).unwrap_or_else(|outcome| outcome))
+        answered(self.list(change))
+    }
+}
+
+/// Why a write stopped short: an answer about this title, or an account MyAnimeList
+/// no longer accepts — which says nothing about the title, so the outbox must keep
+/// the event instead of settling it.
+#[derive(Debug)]
+enum Stop {
+    Answer(Delivery),
+    SignedOut,
+}
+
+impl From<Delivery> for Stop {
+    fn from(delivery: Delivery) -> Self {
+        Self::Answer(delivery)
+    }
+}
+
+fn answered(outcome: std::result::Result<Delivery, Stop>) -> Result<Delivery> {
+    match outcome {
+        Ok(delivery) | Err(Stop::Answer(delivery)) => Ok(delivery),
+        Err(Stop::SignedOut) => Err(anyhow!("MyAnimeList no longer accepts this sign-in: sign in to MyAnimeList again")),
     }
 }
 
@@ -217,13 +239,13 @@ fn retry(error: anyhow::Error) -> Delivery {
 /// `Ok` for a success; otherwise what the outbox should do with the status.
 /// 401 is the token (signing in again is the only cure); 403 may be MAL's
 /// throttling and a 429 or 5xx is plainly temporary, so those are retried.
-fn refused(status: u16) -> std::result::Result<(), Delivery> {
+fn refused(status: u16) -> std::result::Result<(), Stop> {
     match status {
         200..=299 => Ok(()),
-        401 => Err(Delivery::Unmatched("sign in to MyAnimeList again".into())),
-        404 => Err(Delivery::Unmatched("MyAnimeList does not know this anime".into())),
-        403 | 429 | 500..=599 => Err(Delivery::Retry { reason: format!("MyAnimeList answered HTTP {status}"), after: None }),
-        status => Err(Delivery::Unmatched(format!("MyAnimeList refused this (HTTP {status})"))),
+        401 => Err(Stop::SignedOut),
+        404 => Err(Delivery::Unmatched("MyAnimeList does not know this anime".into()).into()),
+        403 | 429 | 500..=599 => Err(Delivery::Retry { reason: format!("MyAnimeList answered HTTP {status}"), after: None }.into()),
+        status => Err(Delivery::Unmatched(format!("MyAnimeList refused this (HTTP {status})")).into()),
     }
 }
 
@@ -443,10 +465,8 @@ mod tests {
     #[test]
     fn a_rejected_token_asks_to_sign_in_and_throttling_is_retried() {
         let fake = Fake { read_status: Some(401), ..Fake::with(NO_ENTRY) };
-        assert_eq!(
-            tracker(&fake).deliver(&event(episode(1), TrackedWatch::Watched)).unwrap(),
-            Delivery::Unmatched("sign in to MyAnimeList again".into())
-        );
+        let error = tracker(&fake).deliver(&event(episode(1), TrackedWatch::Watched)).unwrap_err().to_string();
+        assert!(error.contains("sign in to MyAnimeList again"), "the event stays owed: {error}");
         for status in [403, 429, 503] {
             let fake = Fake { write_status: status, ..Fake::with(NO_ENTRY) };
             let delivery = tracker(&fake).deliver(&event(episode(1), TrackedWatch::Watched)).unwrap();

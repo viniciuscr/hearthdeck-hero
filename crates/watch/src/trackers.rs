@@ -70,7 +70,7 @@ pub struct Pending {
     pub unmatched: Vec<String>,
 }
 
-/// Events one drain delivers. Each may be two requests (a paused playback is
+/// Events one drain delivers to each tracker. Each may be two requests (a paused playback is
 /// one), so the run stays bounded and a hand full of marks does not turn into
 /// minutes of background work.
 pub const MAX_PER_RUN: usize = 40;
@@ -174,46 +174,12 @@ pub fn drain(app: &AppPaths) -> Result<Report> {
     // answers, so a mark queued meanwhile is applied to the same file afterwards.
     let now = Utc::now();
     let snapshot = tracking::read(app);
-    let mut work: Vec<(&'static str, &dyn WatchTracker, TrackEvent)> = Vec::new();
-    'collect: for (id, tracker) in &deliverers {
-        for queued in snapshot.events.iter().filter(|queued| tracking::due(queued, id, now)) {
-            if work.len() >= MAX_PER_RUN {
-                break 'collect;
-            }
-            work.push((id, tracker.as_ref(), queued.event.clone()));
-        }
-    }
-
     let mut results: Vec<(&'static str, u64, Delivery)> = Vec::new();
     let mut failed: Option<String> = None;
-    for (id, tracker, event) in work {
-        match tracker.deliver(&event) {
-            Ok(delivery) => {
-                // One line per attempt: the only place a person can see that the
-                // remote tracker took the mark, or why it did not.
-                match &delivery {
-                    Delivery::Delivered => log::info!("{id} took {}", describe(&event)),
-                    Delivery::Unmatched(reason) => log::warn!("{id} could not match {}: {reason}", describe(&event)),
-                    Delivery::Retry { reason, after } => {
-                        let wait = after.map(|wait| format!(", again in {} min", wait.num_minutes())).unwrap_or_default();
-                        log::warn!("{id} did not take {}: {reason}{wait}", describe(&event));
-                    }
-                }
-                if let Delivery::Retry { reason, .. } = &delivery {
-                    failed = Some(reason.clone());
-                }
-                results.push((id, event.seq, delivery));
-            }
-            // The tracker cannot be used (a dead token, no header): stop this one
-            // for the run and keep the rest of its events pending.
-            Err(error) => {
-                let reason = format!("{error:#}");
-                log::warn!("tracker {id}: {reason}");
-                failed = Some(reason.clone());
-                results.push((id, event.seq, Delivery::Retry { reason, after: None }));
-                break;
-            }
-        }
+    for (id, tracker) in &deliverers {
+        let (sent, failure) = send_due(id, tracker.as_ref(), &snapshot, now);
+        results.extend(sent.into_iter().map(|(seq, delivery)| (*id, seq, delivery)));
+        failed = failure.or(failed);
     }
 
     report.delivered = results.iter().filter(|(_, _, delivery)| matches!(delivery, Delivery::Delivered)).count();
@@ -251,6 +217,49 @@ pub fn drain(app: &AppPaths) -> Result<Report> {
         Ok(())
     })?;
     Ok(report)
+}
+
+/// Sends one tracker what it is owed, up to [`MAX_PER_RUN`], and says what each
+/// event came to and the last failure. One tracker at a time, with a limit of its
+/// own: a sign-in one of them refuses, or a long backlog, is no reason for the
+/// others to hear nothing.
+fn send_due(
+    id: &str,
+    tracker: &dyn WatchTracker,
+    snapshot: &tracking::TrackingFile,
+    now: DateTime<Utc>,
+) -> (Vec<(u64, Delivery)>, Option<String>) {
+    let mut results = Vec::new();
+    let mut failed = None;
+    for queued in snapshot.events.iter().filter(|queued| tracking::due(queued, id, now)).take(MAX_PER_RUN) {
+        let event = &queued.event;
+        match tracker.deliver(event) {
+            Ok(delivery) => {
+                // One line per attempt: the only place a person can see that the
+                // remote tracker took the mark, or why it did not.
+                match &delivery {
+                    Delivery::Delivered => log::info!("{id} took {}", describe(event)),
+                    Delivery::Unmatched(reason) => log::warn!("{id} could not match {}: {reason}", describe(event)),
+                    Delivery::Retry { reason, after } => {
+                        let wait = after.map(|wait| format!(", again in {} min", wait.num_minutes())).unwrap_or_default();
+                        log::warn!("{id} did not take {}: {reason}{wait}", describe(event));
+                        failed = Some(reason.clone());
+                    }
+                }
+                results.push((event.seq, delivery));
+            }
+            // The tracker cannot be used (a dead token, no header): stop this one
+            // for the run and keep the rest of its events pending.
+            Err(error) => {
+                let reason = format!("{error:#}");
+                log::warn!("tracker {id}: {reason}");
+                failed = Some(reason.clone());
+                results.push((event.seq, Delivery::Retry { reason, after: None }));
+                break;
+            }
+        }
+    }
+    (results, failed)
 }
 
 /// Queues the history already on this machine (every finished session), then
@@ -318,27 +327,29 @@ pub fn backfill(app: &AppPaths) -> Result<usize> {
     Ok(queued)
 }
 
-/// Delivers one list change to every enabled tracker that keeps lists, in the
-/// same order and one at a time as a watch event.
+/// Delivers one list change to the service it was found against, when that service
+/// is a tracker the person turned on; `None` when there is nobody to tell.
+///
+/// Never to the others. The change is the difference between the shelf and **this
+/// provider's** list, which says nothing about where the title stands elsewhere:
+/// "no longer planned on MyAnimeList" sent to Simkl deletes the title's history
+/// there. Each service's own pull finds what that service is owed.
 ///
 /// There is no list outbox: a change a tracker did not take stays owed (the ledger
 /// still says `in`/`out`, the provider's list still says otherwise) and the next
 /// import derives it again. That is why a failure here is a log line, not state.
-pub fn deliver_list(app: &AppPaths, change: &ListChange) -> Vec<(&'static str, Delivery)> {
+pub fn deliver_list(app: &AppPaths, provider: &str, change: &ListChange) -> Option<Delivery> {
     let http = UreqTransport::new();
-    let enabled = enabled(app);
-    deliverers(app, &http, &enabled)
-        .into_iter()
-        .map(|(id, tracker)| {
-            // A tracker that cannot be used (a dead token, no session) is a retry,
-            // exactly like a watch event: the change is derived again next tick.
-            let delivery = match tracker.sync_list(change) {
-                Ok(delivery) => delivery,
-                Err(error) => Delivery::Retry { reason: format!("{error:#}"), after: None },
-            };
-            (id, delivery)
-        })
-        .collect()
+    let to = list_receiver(&enabled(app), provider)?;
+    let (_, tracker) = deliverers(app, &http, &[to]).pop()?;
+    // A tracker that cannot be used (a dead token, no session) is a retry,
+    // exactly like a watch event: the change is derived again next tick.
+    Some(tracker.sync_list(change).unwrap_or_else(|error| Delivery::Retry { reason: format!("{error:#}"), after: None }))
+}
+
+/// Who hears about a list change found against `provider`: that service alone.
+fn list_receiver(enabled: &[String], provider: &str) -> Option<String> {
+    enabled.iter().find(|id| id.as_str() == provider).cloned()
 }
 
 /// The trackers that can deliver right now, and the ids the outbox knows them by.
@@ -574,6 +585,52 @@ mod tests {
         let file = tracking::read(&app);
         assert_eq!(file.events.len(), 1, "the newest state of the same title");
         assert_eq!(file.events[0].event.watch, TrackedWatch::Unwatched);
+    }
+
+    /// Counts what it is asked, and answers with `answer`.
+    struct Fake {
+        answer: fn() -> Result<Delivery>,
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    impl WatchTracker for Fake {
+        fn id(&self) -> &'static str {
+            "fake"
+        }
+        fn name(&self) -> &'static str {
+            "Fake"
+        }
+        fn deliver(&self, _: &TrackEvent) -> Result<Delivery> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            (self.answer)()
+        }
+    }
+
+    #[test]
+    fn a_refused_sign_in_stops_that_tracker_and_keeps_what_it_is_owed() {
+        let mut file = tracking::TrackingFile::default();
+        for number in 0..(MAX_PER_RUN as u32 + 5) {
+            let title = TrackedTitle { imdb: Some("tt1".into()), kind: "series".into(), title: "A Show".into(), year: None, anime: None };
+            let view = TrackedView::Episode { season: 1, number };
+            tracking::queue(&mut file, TrackEvent { seq: 0, at: Utc::now(), title, view, watch: TrackedWatch::Watched });
+        }
+        let dead = Fake { answer: || Err(anyhow::anyhow!("sign in again")), asked: Default::default() };
+        let (results, failed) = send_due("dead", &dead, &file, Utc::now());
+        assert_eq!(dead.asked.into_inner(), 1, "one refusal is enough to stop asking");
+        assert!(matches!(results.as_slice(), [(_, Delivery::Retry { .. })]), "nothing is settled: {results:?}");
+        assert_eq!(failed.as_deref(), Some("sign in again"));
+
+        // The next tracker is asked all the same, with a limit of its own.
+        let alive = Fake { answer: || Ok(Delivery::Delivered), asked: Default::default() };
+        let (results, failed) = send_due("alive", &alive, &file, Utc::now());
+        assert_eq!((results.len(), failed), (MAX_PER_RUN, None));
+    }
+
+    #[test]
+    fn a_list_change_goes_only_to_the_service_it_was_found_against() {
+        let on = ["simkl".to_owned(), "anilist".to_owned(), "mal".to_owned()];
+        assert_eq!(list_receiver(&on, "mal").as_deref(), Some("mal"), "never Simkl, where a removal deletes the history");
+        assert_eq!(list_receiver(&on[..1], "mal"), None, "a service the person does not send to hears nothing");
     }
 
     #[test]

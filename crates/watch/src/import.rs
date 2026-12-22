@@ -128,12 +128,12 @@ pub fn run(app: &AppPaths, sync: &dyn WatchSync) -> Result<Report> {
     // an outbox: a failure stays owed (the ledger still says `in`/`out`) and the
     // next tick derives it again.
     for change in std::mem::take(&mut report.pushes) {
-        for (tracker, delivery) in crate::trackers::deliver_list(app, &change) {
-            match delivery {
-                Delivery::Delivered => report.lists_delivered += 1,
-                Delivery::Retry { reason, .. } => log::warn!("{tracker} list change: {reason}"),
-                Delivery::Unmatched(reason) => log::info!("{tracker} list change: {reason}"),
-            }
+        let tracker = sync.id();
+        match crate::trackers::deliver_list(app, tracker, &change) {
+            Some(Delivery::Delivered) => report.lists_delivered += 1,
+            Some(Delivery::Retry { reason, .. }) => log::warn!("{tracker} list change: {reason}"),
+            Some(Delivery::Unmatched(reason)) => log::info!("{tracker} list change: {reason}"),
+            None => log::debug!("{tracker} list change: not sent, it is not a tracker that is on"),
         }
     }
     Ok(report)
@@ -1192,6 +1192,37 @@ mod tests {
         assert_eq!(report.watched, 0);
         assert_eq!(report.blocked, 1);
         assert!(!stored(&app, "tt1").finished);
+    }
+
+    #[test]
+    fn a_title_unmarked_by_hand_is_not_ticked_again_by_the_next_pull() {
+        use crate::progress::{set_watched, Mark, MarkTarget};
+        let root = tempfile::tempdir().unwrap();
+        let app = app(root.path());
+        let film = Mark {
+            provider: "stremio",
+            id: "tt1",
+            imdb: Some("tt1"),
+            kind: "movie",
+            name: "A Film",
+            year: None,
+            target: MarkTarget::Movie,
+        };
+        let pulled = Pulled { watches: vec![watch("tt1")], ..Default::default() };
+        set_watched(&app, &film, true).unwrap();
+        set_watched(&app, &film, false).unwrap();
+        apply(&app, "simkl", &pulled, None, &BTreeMap::new()).unwrap();
+        assert!(!stored(&app, "tt1").finished, "the person said not watched");
+
+        // Marking it again lifts the veto; an episode carries its own.
+        set_watched(&app, &film, true).unwrap();
+        assert!(!stored(&app, "tt1").unwatched);
+        let episode = MarkTarget::Episode { video_id: "tt2:1:1", season: 1, number: 1 };
+        let show = Mark { id: "tt2", imdb: Some("tt2"), kind: "series", target: episode, ..film };
+        set_watched(&app, &show, false).unwrap();
+        let show = stored(&app, "tt2");
+        assert!(show.episodes["tt2:1:1"].unwatched);
+        assert!(!show.unwatched, "one episode holds back that episode, not the show");
     }
 
     #[test]

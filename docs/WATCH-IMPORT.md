@@ -592,9 +592,12 @@ action on that title, provider-agnostic.
   re-sent; the outbox only carries local actions. If the person later watches an
   imported title here, that playback is what goes out (and Simkl's own dedupe —
   409 "already recorded" — handles the overlap).
-- **A list change is a local action**, so it *is* sent — to every provider that
-  can hold a list (§7.4). That is the mechanism, not a loop: imports never queue
-  an event.
+- **A list change is a local action**, so it *is* sent — by each provider's own
+  pull, to **that provider only** (§7.4). The change is the difference between the
+  shelf and that provider's list, so it says nothing about the others: a removal
+  found against MyAnimeList must never reach Simkl, where it deletes the title's
+  history. A service that is sent to but not imported from therefore hears no list
+  changes. Imports never queue an event.
 
 ## 11. Why not the alternatives
 

@@ -492,8 +492,9 @@ the rules that apply while building it.
 > Now: a press writes the list **and** the decision (`origin: Local`) in one
 > `watch-personal.json` write, and a forced pull a moment later
 > (`import::tick_now`) derives the `PushAdd` / `PushRemove` from that ledger and
-> delivers it to every enabled tracker — local first, then the providers, with no
-> second outbox. Presses are never lost and never pile up: two pulls for one
+> delivers it to the provider it was found against (since 2026-12-22; never to the
+> other trackers, `docs/WATCH-IMPORT.md` §10) — local first, then the provider,
+> with no second outbox. Presses are never lost and never pile up: two pulls for one
 > provider never run at once, a press during a pull gets one more pass (two
 > passes at most per burst), and a press after it starts another. A tracker
 > that cannot answer now reads the same ledger next tick. The pull also asks for

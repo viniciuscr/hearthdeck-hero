@@ -51,11 +51,11 @@ impl WatchTracker for AnilistTracker<'_> {
     }
 
     fn deliver(&self, event: &TrackEvent) -> Result<Delivery> {
-        Ok(settle(self.event(event)))
+        settle(self.event(event))
     }
 
     fn sync_list(&self, change: &ListChange) -> Result<Delivery> {
-        Ok(settle(self.list(change)))
+        settle(self.list(change))
     }
 }
 
@@ -217,20 +217,22 @@ fn unknown(title: &TrackedTitle) -> Delivery {
 }
 
 /// What a failed call means for the outbox: a refusal of the request will not fix
-/// itself, a dead token needs the person, and everything else is worth another go.
-fn settle(result: Result<Delivery>) -> Delivery {
+/// itself, and everything else is worth another go. A dead token is an `Err`: it is
+/// about the account, not the title, so the outbox keeps what it owes until the
+/// person signs in again.
+fn settle(result: Result<Delivery>) -> Result<Delivery> {
     let error = match result {
-        Ok(delivery) => return delivery,
+        Ok(delivery) => return Ok(delivery),
         Err(error) => error,
     };
-    match refused(&error) {
-        Some(Refused::Unauthorized) => Delivery::Unmatched("AniList no longer accepts this sign-in: sign in to AniList again".into()),
+    Ok(match refused(&error) {
+        Some(Refused::Unauthorized) => return Err(error),
         Some(Refused::RateLimited { after }) => Delivery::Retry { reason: "AniList is rate limiting requests".into(), after: *after },
         Some(Refused::Server(status)) => Delivery::Retry { reason: format!("AniList answered HTTP {status}"), after: None },
         Some(Refused::Query { message, .. }) => Delivery::Unmatched(format!("AniList refused the write: {message}")),
         // The network, or ARM: not the title's fault.
         None => Delivery::Retry { reason: format!("{error:#}"), after: None },
-    }
+    })
 }
 
 #[cfg(test)]
@@ -400,8 +402,9 @@ mod tests {
     #[test]
     fn a_dead_token_says_to_sign_in_again_and_a_429_is_a_retry_with_its_wait() {
         let fake = Fake::new(vec![Reply::status(401, r#"{"errors":[{"message":"Unauthorized.","status":401}]}"#)]);
-        let delivered = deliver(&fake, &event(anilist(21), episode(1), TrackedWatch::Watched));
-        assert!(matches!(&delivered, Delivery::Unmatched(text) if text.contains("sign in to AniList again")), "{delivered:?}");
+        let dead = event(anilist(21), episode(1), TrackedWatch::Watched);
+        let delivered = AnilistTracker::new(&fake, "tok").deliver(&dead).unwrap_err().to_string();
+        assert!(delivered.contains("sign in to AniList again"), "the event stays owed: {delivered}");
 
         let fake = Fake::new(vec![Reply::status(429, "{}").header("Retry-After", "45")]);
         let delivered = deliver(&fake, &event(anilist(21), episode(1), TrackedWatch::Watched));
