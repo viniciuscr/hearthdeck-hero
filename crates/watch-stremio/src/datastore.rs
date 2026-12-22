@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+use heronite_watch_addon::addon::decode_entries;
 use heronite_watch_core::auth::AuthKey;
 use heronite_watch_core::http::Transport;
 use heronite_watch_core::types::{MovieProgress, PosterShape};
@@ -96,8 +97,32 @@ impl<'a> DatastoreClient<'a> {
         Self { http, endpoints, key }
     }
 
+    /// The whole library: for the Continue watching rail. One title is read
+    /// with [`get_one`](Self::get_one).
     pub fn get_all(&self) -> Result<Vec<LibraryItem>> {
-        let result = self.call("datastoreGet", json!({"authKey": &self.key, "collection": COLLECTION, "ids": [], "all": true}))?;
+        Ok(decode_entries(self.records(&[], true)?, "library"))
+    }
+
+    /// One record by id, `None` when the account has none. A record that is
+    /// there but cannot be read is an error, never `None`: a write would then
+    /// replace it with a new one.
+    pub fn get_one(&self, id: &str) -> Result<Option<LibraryItem>> {
+        let mut nameless = false;
+        for record in self.records(&[id], false)? {
+            match record.get("_id").and_then(Value::as_str) {
+                Some(found) if found == id => return serde_json::from_value(record).context("Stremio libraryItem record").map(Some),
+                Some(_) => {}
+                None => nameless |= !record.is_null(),
+            }
+        }
+        if nameless {
+            bail!("Stremio datastoreGet answered a record without an id");
+        }
+        Ok(None)
+    }
+
+    fn records(&self, ids: &[&str], all: bool) -> Result<Vec<Value>> {
+        let result = self.call("datastoreGet", json!({"authKey": &self.key, "collection": COLLECTION, "ids": ids, "all": all}))?;
         serde_json::from_value(result).context("Stremio libraryItem result")
     }
 
@@ -172,12 +197,17 @@ pub fn new_progress_item(id: &str, name: &str, kind: &str, poster: Option<String
 /// the id (`stremio:tt35538033` on a card): the name is used for a new record,
 /// and replaces a name that is empty or only the id.
 pub fn progress_changes(client: &DatastoreClient<'_>, progress: &MovieProgress, title: &str, kind: &str) -> Result<Vec<LibraryItem>> {
-    let items = client.get_all()?;
+    let found = client.get_one(&progress.id)?;
     let now = Utc::now();
     let title = title.trim();
-    let mut item = match items.into_iter().find(|item| item.id == progress.id) {
+    let mut item = match found {
         Some(item) => item,
-        None => new_progress_item(&progress.id, title, if kind.is_empty() { "movie" } else { kind }, None, now),
+        // Only the whole library proves there is none: a record created over one the
+        // short read missed would replace it.
+        None => match client.get_all()?.into_iter().find(|item| item.id == progress.id) {
+            Some(item) => item,
+            None => new_progress_item(&progress.id, title, if kind.is_empty() { "movie" } else { kind }, None, now),
+        },
     };
     // A show an earlier build created as a movie is repaired; nothing else about a
     // record's kind is ours to change.
@@ -313,6 +343,41 @@ mod tests {
         assert_eq!(kind(r#"{"_id":"tt1","type":"movie","state":{"video_id":"tt1"}}"#), "movie");
         assert_eq!(kind(r#"{"_id":"tt1","type":"movie"}"#), "movie");
         assert_eq!(kind(r#"{"_id":"tt1","type":"movie","state":{"video_id":"tt12:1:2"}}"#), "movie");
+    }
+
+    /// Answers every `datastoreGet` with one fixed result.
+    struct Answers(&'static str);
+
+    impl Transport for Answers {
+        fn get(&self, _: &url::Url) -> Result<Vec<u8>> {
+            unreachable!()
+        }
+        fn post_json(&self, _: &url::Url, _: &Value) -> Result<Vec<u8>> {
+            Ok(self.0.as_bytes().to_vec())
+        }
+    }
+
+    fn with_client<T>(answer: &'static str, run: impl FnOnce(&DatastoreClient<'_>) -> T) -> T {
+        let endpoints = Endpoints::default();
+        run(&DatastoreClient::new(&Answers(answer), &endpoints, AuthKey::new("test-session-key")))
+    }
+
+    #[test]
+    fn one_unreadable_record_does_not_cost_the_library() {
+        let answer = r#"{"result":[{"_id":"tt1","state":{"timeOffset":"soon"}},3,{"_id":"tt2"}]}"#;
+        let items = with_client(answer, |client| client.get_all()).unwrap();
+        assert_eq!(items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["tt2"]);
+        assert!(with_client(r#"{"result":{"tt2":{}}}"#, |client| client.get_all()).is_err(), "not a list at all is still a fault");
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_read_is_never_taken_for_no_record() {
+        let odd = r#"{"result":[{"_id":"tt1","state":{"timeOffset":"soon"}}]}"#;
+        assert!(with_client(odd, |client| client.get_one("tt1")).is_err());
+        assert!(with_client(r#"{"result":[{"name":"whose?"}]}"#, |client| client.get_one("tt1")).is_err());
+        for empty in [r#"{"result":[]}"#, r#"{"result":[null]}"#, r#"{"result":[{"_id":"tt2"}]}"#] {
+            assert_eq!(with_client(empty, |client| client.get_one("tt1")).unwrap(), None, "{empty}");
+        }
     }
 
     #[test]

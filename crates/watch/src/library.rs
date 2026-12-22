@@ -27,7 +27,7 @@ use heronite_watch_core::provider::{Ctx, Rail, RailDescriptor};
 use heronite_watch_core::title::{Art, ProviderId, RailMark, Title, TitleKey, Watched, IMPORTED_ADDON};
 use heronite_watch_core::types::{MovieItem, MovieProgress};
 use heronite_watch_state::catalog_cache::CatalogIds;
-use heronite_watch_state::collection::{self, Fetched};
+use heronite_watch_state::collection::{self, Fetched, Missed};
 use heronite_watch_state::details as details_cache;
 use heronite_watch_state::placeholders::Placeholder;
 use heronite_watch_state::store::StoreCredentials;
@@ -362,9 +362,17 @@ fn placeholder_item(placeholder: &Placeholder) -> MovieItem {
 /// [`refresh_if_due`] does nothing; a rail turned on or off refreshes at once.
 const REFRESH_AFTER: Duration = Duration::from_secs(120);
 
+/// The same after a refresh some source did not answer: sooner, not at once.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+
+/// The most a source's answer may weigh: a large account's library is several
+/// megabytes, and the transport's default stops at one.
+pub(crate) const ANSWER_BYTES: u64 = 32 << 20;
+
 /// What the last refresh saw: when it ran and the rails it asked for.
 struct Refreshed {
     at: Instant,
+    good_for: Duration,
     rails: Vec<String>,
 }
 
@@ -392,7 +400,7 @@ fn record_stamp(app: &AppPaths) -> Option<std::time::SystemTime> {
 /// projection without asking any source (`fold_marks`).
 fn refresh_due(last: Option<&Refreshed>, rails: &[String]) -> bool {
     let Some(last) = last else { return true };
-    last.at.elapsed() >= REFRESH_AFTER || last.rails.as_slice() != rails
+    last.at.elapsed() >= last.good_for || last.rails.as_slice() != rails
 }
 
 /// The movies Collection as the projection holds it now. **No network**: the
@@ -410,6 +418,20 @@ pub fn library(app: &AppPaths, include_hidden: bool) -> Result<Library> {
     Library::load_with(&DataPaths::at(root), include_hidden)
 }
 
+/// Folds this machine's records into `titles`, and says whether any changed.
+fn fold_records(titles: &mut [Title], local: &crate::progress::LocalProgress) -> bool {
+    let mut changed = false;
+    for title in titles {
+        let record = title.providers.iter().find_map(|provider| local.for_title(provider.as_str(), title.key.id.as_str()));
+        if let Some(record) = record {
+            let before = title.watched.clone();
+            fold_watch(title, record);
+            changed |= title.watched != before;
+        }
+    }
+    changed
+}
+
 /// Folds `movies.json` into the stored titles when it changed since the last
 /// fold. A projection not written yet is left alone: the first refresh writes it,
 /// marks included.
@@ -424,16 +446,7 @@ fn fold_marks(app: &AppPaths, root: &std::path::Path) -> Result<()> {
         if local.is_empty() {
             return false;
         }
-        let mut changed = false;
-        for title in titles.iter_mut() {
-            let record = title.providers.iter().find_map(|provider| local.for_title(provider.as_str(), title.key.id.as_str()));
-            if let Some(record) = record {
-                let before = title.watched.clone();
-                fold_watch(title, record);
-                changed |= title.watched != before;
-            }
-        }
-        changed
+        fold_records(titles, &local)
     })?;
     if folded {
         log::debug!("watch projection: the person's marks were folded in without a refresh");
@@ -443,9 +456,10 @@ fn fold_marks(app: &AppPaths, root: &std::path::Path) -> Result<()> {
 }
 
 /// Asks every source for its rails when they are due ([`REFRESH_AFTER`], or
-/// the rails turned on changed) and writes the projection. `Ok(true)` when it
-/// wrote, so the caller reloads; `Ok(false)` when nothing was due or another
-/// refresh was already running. A provider failure keeps the last good library.
+/// the rails turned on changed) and writes the projection. `Ok(true)` when what
+/// the screens read changed, so the caller reloads; `Ok(false)` when nothing was
+/// due, the answer was the same, or another refresh was already running. A source
+/// that fails keeps what it last said, and the others are read all the same.
 ///
 /// Network work: never call it on the UI thread, and never from a library load.
 pub fn refresh_if_due(app: &AppPaths) -> Result<bool> {
@@ -467,13 +481,19 @@ pub fn refresh_if_due(app: &AppPaths) -> Result<bool> {
             return Ok(false);
         }
     };
-    let http = UreqTransport::new();
+    let http = UreqTransport::with_limits(Duration::from_secs(20), ANSWER_BYTES);
     // The marks the fetch folds in are read inside it: a mark landing while the
     // rails are asked is folded by the next load (`fold_marks`).
     let at = Instant::now();
-    collection::refresh(&root, &ids, || items(&http, app, &rails))?;
-    *LAST_REFRESH.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Refreshed { at, rails: ids });
-    Ok(true)
+    let mut missed = Missed::default();
+    let changed = refresh_projection(app, &root, &ids, || {
+        let fetched = items(&http, app, &rails);
+        missed = fetched.missed;
+        fetched
+    })?;
+    let good_for = if missed == Missed::default() { REFRESH_AFTER } else { RETRY_AFTER };
+    *LAST_REFRESH.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Refreshed { at, good_for, rails: ids });
+    Ok(changed)
 }
 
 /// Writes the metadata source's pictures for one title into the projection now.
@@ -504,18 +524,38 @@ pub fn adopt_cached_art(app: &AppPaths, title: &TitleRef) -> Result<bool> {
     Ok(written)
 }
 
-/// Every provider's rails, in registry order. A provider that fails aborts the
-/// refresh, so the last good library stays on screen.
+/// Writes what `fetch` brought. A title only a catalogue page lists is in no answer:
+/// its mark comes from this machine's records, like everybody else's.
+fn refresh_projection(app: &AppPaths, root: &std::path::Path, rails: &[String], fetch: impl FnOnce() -> Fetched) -> Result<bool> {
+    collection::refresh_with(
+        root,
+        rails,
+        || Ok(fetch()),
+        |titles| {
+            fold_records(titles, &crate::progress::LocalProgress::read(app));
+        },
+    )
+}
+
+/// Every provider's rails, in registry order. One that fails is left out and said
+/// so (`Missed`): what it last answered stays, and the others are not held back.
 ///
 /// The library is built by the one model the tests exercise (`Titles`), then
 /// projected into the records the screens still read. The shelf and the
 /// placeholders travel beside the rails, not as rails of their own.
-fn items(http: &dyn Transport, app: &AppPaths, collections: &[(String, CollectionDescriptor)]) -> Result<Fetched> {
+fn items(http: &dyn Transport, app: &AppPaths, collections: &[(String, CollectionDescriptor)]) -> Fetched {
     let credentials = StoreCredentials::new(app);
     let ctx = Ctx { http, credentials: &credentials };
     let mut rails = Vec::new();
+    let mut missed = Missed::default();
     for provider in registry::providers() {
-        rails.extend(provider.browse(&ctx)?);
+        match provider.browse(&ctx) {
+            Ok(found) => rails.extend(found),
+            Err(error) => {
+                log::warn!("watch library: {} could not be asked, keeping what it last said: {error:#}", provider.name());
+                missed.media = true;
+            }
+        }
     }
     // Browsing rails come from the catalogue sources the person turned on, not
     // from a media provider: a source that is off contributes nothing, to the
@@ -523,7 +563,9 @@ fn items(http: &dyn Transport, app: &AppPaths, collections: &[(String, Collectio
     let ids = CatalogIds::at(app);
     let catalog_ctx = CatalogCtx { http, credentials: &credentials, cache: Some(&ids) };
     let enabled = heronite_watch_state::settings::read(app).catalog_sources;
-    rails.extend(catalog_rails(&heronite_watch_catalogs::enabled(&enabled), &catalog_ctx));
+    let (listed, unasked) = catalog_rails(&heronite_watch_catalogs::enabled(&enabled), &catalog_ctx);
+    rails.extend(listed);
+    missed.catalogs = unasked;
     // The person's own shelf: a title they kept opens like any other, even on a
     // refresh where no rail carried it.
     let shelf = crate::personal::read(app);
@@ -546,7 +588,7 @@ fn items(http: &dyn Transport, app: &AppPaths, collections: &[(String, Collectio
     // the picture (TMDB has no poster yet for an unreleased show, Simkl does).
     titles.fold_cached_art(app);
     titles.fold_local_progress(&crate::progress::LocalProgress::read(app));
-    Ok(Fetched { titles: titles.into_titles(), answered })
+    Fetched { titles: titles.into_titles(), answered, missed }
 }
 
 /// One rail per enabled collection, in the person's order, and the ids of the
@@ -580,15 +622,18 @@ fn collection_rails(
 }
 
 /// One rail per enabled source and kind, from that source's first catalogue of
-/// the kind, every title marked as a Top item so the home shelves can pick them.
-fn catalog_rails(sources: &[&dyn WatchCatalogSource], ctx: &CatalogCtx<'_>) -> Vec<Rail> {
+/// the kind, every title marked as a Top item so the home shelves can pick them;
+/// and whether any of them could not be asked.
+fn catalog_rails(sources: &[&dyn WatchCatalogSource], ctx: &CatalogCtx<'_>) -> (Vec<Rail>, bool) {
     let mut rails = Vec::new();
+    let mut missed = false;
     for source in sources {
         let catalogs = match source.catalogs(ctx) {
             Ok(catalogs) => catalogs,
             // One source failing (no key, an outage) must not empty the home.
             Err(error) => {
                 log::warn!("watch catalogs {}: {error:#}", source.descriptor().id);
+                missed = true;
                 continue;
             }
         };
@@ -604,11 +649,14 @@ fn catalog_rails(sources: &[&dyn WatchCatalogSource], ctx: &CatalogCtx<'_>) -> V
                     rails.push(Rail { catalog: RailDescriptor { id: "top", kind }, items: items.collect() });
                 }
                 Ok(_) => {}
-                Err(error) => log::warn!("watch catalogs {}: {error:#}", source.descriptor().id),
+                Err(error) => {
+                    log::warn!("watch catalogs {}: {error:#}", source.descriptor().id);
+                    missed = true;
+                }
             }
         }
     }
-    rails
+    (rails, missed)
 }
 
 #[cfg(test)]
@@ -700,7 +748,8 @@ mod tests {
         let http = NoNet;
         let credentials = NoCredentials;
         let ctx = CatalogCtx { http: &http, credentials: &credentials, cache: None };
-        let rails = catalog_rails(&[&Stub], &ctx);
+        let (rails, missed) = catalog_rails(&[&Stub], &ctx);
+        assert!(!missed);
         assert_eq!(rails.len(), 1, "one rail, for the kind it offers");
         assert_eq!((rails[0].catalog.id, rails[0].catalog.kind), ("top", "movie"));
         assert!(rails[0].items.iter().all(|title| title.top), "a browsing rail's items are Top items");
@@ -711,7 +760,7 @@ mod tests {
         let http = NoNet;
         let credentials = NoCredentials;
         let ctx = CatalogCtx { http: &http, credentials: &credentials, cache: None };
-        assert!(catalog_rails(&[], &ctx).is_empty(), "nothing enabled, nothing to browse");
+        assert!(catalog_rails(&[], &ctx).0.is_empty(), "nothing enabled, nothing to browse");
     }
 
     fn rail(id: &'static str, items: Vec<Title>) -> Rail {
@@ -1062,9 +1111,10 @@ mod tests {
     fn a_page_reload_does_not_refetch_the_rails_but_a_new_rail_does() {
         let rails = vec!["tmdb:top-rated:movie".to_owned()];
         assert!(refresh_due(None, &rails), "the first refresh fetches");
-        let just_now = Refreshed { at: Instant::now(), rails: rails.clone() };
+        let just_now = Refreshed { at: Instant::now(), good_for: REFRESH_AFTER, rails: rails.clone() };
         assert!(!refresh_due(Some(&just_now), &rails), "inside the window nothing is fetched");
-        let stale = Refreshed { at: Instant::now() - REFRESH_AFTER - Duration::from_secs(1), rails: rails.clone() };
+        let stale =
+            Refreshed { at: Instant::now() - REFRESH_AFTER - Duration::from_secs(1), good_for: REFRESH_AFTER, rails: rails.clone() };
         assert!(refresh_due(Some(&stale), &rails), "the window passes");
         assert!(refresh_due(Some(&just_now), &["other:rail".to_owned()]), "turning a rail on refreshes at once");
     }
@@ -1077,7 +1127,7 @@ mod tests {
         // so the only title is the one a provider knows and nothing can play.
         heronite_watch_state::placeholders::upsert(&app, placeholder("tt9")).unwrap();
 
-        let fetched = items(&NoNet, &app, &[]).unwrap();
+        let fetched = items(&NoNet, &app, &[]);
         assert_eq!(fetched.titles.len(), 1, "the placeholder is the library");
         assert!(!fetched.titles[0].available(), "and no provider plays it");
     }
@@ -1094,7 +1144,7 @@ mod tests {
         personal.add_watchlist(&tracker_item("tt4574334", "series"));
         heronite_watch_state::personal::write(&app, &personal).unwrap();
 
-        let fetched = items(&NoNet, &app, &[]).unwrap();
+        let fetched = items(&NoNet, &app, &[]);
         let held = fetched.titles.iter().find(|title| title.key.id.as_str() == "tt4574334").expect("the kept show is a title");
         assert!(held.available(), "kept, so its stream can be asked for");
         assert_eq!(held.key.id.space, heronite_watch_core::title::IdSpace::Imdb, "and by its IMDb id");
@@ -1265,5 +1315,51 @@ mod tests {
         };
         assert_eq!(view(&raw), view(loaded.titles()), "the raw decode and the loaded-library decode must agree");
         assert!(!raw[1].available(), "and the placeholder is one, whichever reader");
+    }
+
+    #[test]
+    fn a_provider_out_of_reach_does_not_stop_the_others() {
+        struct Down;
+        impl Transport for Down {
+            fn get(&self, _: &url::Url) -> Result<Vec<u8>> {
+                anyhow::bail!("no network")
+            }
+            fn post_json(&self, _: &url::Url, _: &serde_json::Value) -> Result<Vec<u8>> {
+                anyhow::bail!("no network")
+            }
+        }
+        use heronite_watch_core::provider::{Credentials, Secret};
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppPaths { config: dir.path().join("config"), cache: dir.path().join("cache") };
+        StoreCredentials::new(&app).set("stremio", &Secret::new(serde_json::json!({"authKey": "k"}))).unwrap();
+        crate::personal::toggle_watchlist(&app, &tracker_item("tt1", "movie")).unwrap();
+        let fetched = items(&Down, &app, &[]);
+        assert!(fetched.missed.media, "said, so what the account last answered is kept");
+        assert_eq!(fetched.titles.len(), 1, "the shelf is here all the same");
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_mark_of_a_title_only_a_page_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppPaths { config: dir.path().join("config"), cache: dir.path().join("cache") };
+        let record = MovieProgress {
+            provider: "stremio".into(),
+            id: "tt1".into(),
+            finished: true,
+            updated_at: chrono::Utc::now(),
+            ..MovieProgress::default()
+        };
+        heronite_watch_state::store::update_movies(&app, |movies| {
+            movies.progress.push(record);
+            Ok(())
+        })
+        .unwrap();
+        let mut page = title("tt1", true);
+        page.rails = vec![RailMark::feed("cinemeta", "movie:cinemeta:top:Popular")];
+        let root = app.cache.join(ROOT);
+        collection::write_root(&root, &[page]).unwrap();
+        refresh_projection(&app, &root, &[], Fetched::default).unwrap();
+        assert!(collection::titles(&root)[0].watched.as_ref().is_some_and(|seen| seen.finished));
+        assert!(!refresh_projection(&app, &root, &[], Fetched::default).unwrap(), "and the next one changes nothing");
     }
 }

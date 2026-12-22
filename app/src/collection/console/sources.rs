@@ -101,6 +101,9 @@ struct Inputs {
     day: i64,
     /// "Group copies of a game" (one cover per game, as on the desktop).
     group_copies: bool,
+    /// The Watch tabs' feeds: a search can change them and not the library
+    /// (Fork-Seam: F-025).
+    feeds: u64,
 }
 
 /// The games and shelves of each source seen lately, for [`Inputs`].
@@ -146,6 +149,7 @@ impl SourceCache {
                 && b.categories == view.categories
                 && b.smart == view.smart_groups
                 && b.group_copies == view.ui.group_copies
+                && b.feeds == view.watch.catalog.revision()
         });
         if !same {
             self.view = None;
@@ -162,6 +166,7 @@ impl SourceCache {
                 ext,
                 day,
                 group_copies: view.ui.group_copies,
+                feeds: view.watch.catalog.revision(),
             });
         }
     }

@@ -13,13 +13,16 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::prelude::*;
+use heronite_data::CollectionGame;
 use heronite_i18n::tr;
 use heronite_watch::catalog::{CatalogDescriptor, CatalogFilter, CatalogRequest, CatalogSort};
 
 use super::CollectionView;
+use crate::fork::watch::sources;
 
 /// How many rows from the end the next page is asked for.
 const PREFETCH_ROWS: usize = 2;
@@ -93,12 +96,46 @@ struct Feed {
     retry_at: Option<Instant>,
     /// Pages in a row that brought nothing new.
     empty_pages: u8,
+    /// The search that could not be asked: tried again at [`Self::retry_at`], not
+    /// on the next frame.
+    failed_query: Option<String>,
+    /// The last page failed, and the person was told: an evening offline is one
+    /// notice, not one every retry.
+    failing: bool,
+    /// How many times [`Self::ids`] changed.
+    shown: u64,
 }
 
 impl Feed {
     /// Whether a page asked for in `generation` still belongs to this feed.
     fn accepts(&self, generation: u64) -> bool {
         self.generation == generation
+    }
+
+    /// Shows `ids`, instead of what the feed had or after it.
+    fn show(&mut self, ids: impl IntoIterator<Item = String>, instead: bool) {
+        if instead {
+            self.ids.clear();
+        }
+        self.ids.extend(ids);
+        self.shown += 1;
+    }
+
+    /// Whether `query` was just asked for in vain.
+    fn waits_to_search(&self, query: &str, now: Instant) -> bool {
+        self.failed_query.as_deref() == Some(query) && self.retry_at.is_some_and(|at| now < at)
+    }
+
+    /// A page could not be had. Whether the person should hear about it: once, and
+    /// only when the tab has nothing kept to draw.
+    fn failed(&mut self, now: Instant) -> bool {
+        let first = self.skip == 0;
+        self.failed_query = self.looking_up.take();
+        self.retry_at = Some(now + RETRY);
+        // Every layout asks for a first page still missing.
+        self.requested &= !first;
+        let told = std::mem::replace(&mut self.failing, true);
+        !told && !(first && !self.ids.is_empty())
     }
 
     /// A new feed of the same tab: what was fetched belongs to the previous
@@ -111,6 +148,9 @@ impl Feed {
         self.done = false;
         self.empty_pages = 0;
         self.retry_at = None;
+        self.failed_query = None;
+        self.failing = false;
+        self.shown += 1;
     }
 }
 
@@ -124,6 +164,8 @@ pub(super) struct WatchCatalog {
     /// The epoch `declared` was fetched in.
     declared_epoch: u64,
     loading_declared: bool,
+    /// A source could not say what it declares: when to ask again.
+    declared_retry: Option<Instant>,
     /// Whether the settings name any catalog source at all: the difference
     /// between "nothing is turned on" and "what is on has nothing for this tab".
     sources_on: bool,
@@ -138,6 +180,12 @@ impl WatchCatalog {
     /// then replaces them.
     pub(super) fn visible(&self, kind: &str, id: &str) -> bool {
         self.feeds.get(kind).is_some_and(|feed| feed.ids.contains(id))
+    }
+
+    /// Grows whenever a tab's titles change: the console's lists are kept until the
+    /// library or this does.
+    pub(super) fn revision(&self) -> u64 {
+        self.feeds.values().map(|feed| feed.shown).sum()
     }
 
     /// Whether a page is in flight (the grid says so at its end).
@@ -177,6 +225,25 @@ fn with_required(descriptor: &CatalogDescriptor, mut filters: Vec<(String, Strin
         }
     }
     filters
+}
+
+/// The titles of a tab's kind already in the library whose name holds `query`: what
+/// a search shows before, or without, the sources' answer.
+fn local_matches(games: &[Arc<CollectionGame>], kind: &str, query: &str) -> Vec<String> {
+    let query = query.to_lowercase();
+    games
+        .iter()
+        .filter(|game| game.title.to_lowercase().contains(&query))
+        .filter(|game| {
+            let anime = heronite_watch::types::AnimeIds::of_id(sources::id(game)).is_some();
+            if kind == "anime" {
+                anime
+            } else {
+                !anime && sources::kind(game) == kind
+            }
+        })
+        .map(|game| sources::id(game).to_owned())
+        .collect()
 }
 
 impl CollectionView {
@@ -257,7 +324,9 @@ impl CollectionView {
         self.watch.catalog.feeds.get(kind).map(|feed| feed.filters.clone()).unwrap_or_default()
     }
 
-    /// Fetches what the provider declares, once.
+    /// Reads what the sources declared last time, then asks them: the tabs open on
+    /// the first and never wait for the second. A source that could not be asked is
+    /// asked again.
     pub(super) fn watch_catalogs_ensure(&mut self, cx: &mut Context<Self>) {
         // Turning a source on or off leaves the cached list stale: its chips and
         // its feeds go with it.
@@ -266,6 +335,7 @@ impl CollectionView {
             self.watch.catalog.declared_epoch = epoch;
             self.watch.catalog.declared = None;
             self.watch.catalog.loading_declared = false;
+            self.watch.catalog.declared_retry = None;
             // A page in flight belongs to a feed that is gone now: bump each
             // feed's generation in place rather than dropping it, so the page
             // that lands is refused instead of painted into a new feed.
@@ -274,44 +344,66 @@ impl CollectionView {
                 feed.reset(generation);
             }
         }
-        if self.watch.catalog.declared.is_some() || self.watch.catalog.loading_declared {
+        let wait = self.watch.catalog.declared_retry.map_or(self.watch.catalog.declared.is_some(), |at| Instant::now() < at);
+        if wait || self.watch.catalog.loading_declared {
             return;
         }
         self.watch.catalog.loading_declared = true;
         let app = self.app_paths.clone();
+        let open = self.watch.catalog.declared.is_some();
         cx.spawn(async move |this, cx| {
-            let epoch = epoch;
-            let declared = cx
-                .background_spawn(async move {
-                    let settings = heronite_watch::settings::read(&app);
-                    let mut declared: Vec<(String, CatalogDescriptor)> = Vec::new();
-                    for source in heronite_watch::catalog::enabled(&settings.catalog_sources) {
-                        let id = source.descriptor().id.to_owned();
-                        match heronite_watch::catalog::catalogs(&app, &id) {
-                            Ok(catalogs) => declared.extend(catalogs.into_iter().map(|catalog| (id.clone(), catalog))),
-                            // One source failing (a missing key, an outage) must
-                            // not take the others' catalogs away.
-                            Err(error) => log::warn!("watch catalogs {id}: {error:#}"),
-                        }
+            // An older answer must not win over the newer one: the sources may
+            // change while this list is being fetched.
+            let current = move |this: &Self| this.watch.catalog.declared_epoch == epoch;
+            if !open {
+                let app = app.clone();
+                let (kept, on) = cx
+                    .background_spawn(async move {
+                        let ids = heronite_watch::settings::read(&app).catalog_sources;
+                        (heronite_watch::catalog::declared_kept(&app, &ids), !ids.is_empty())
+                    })
+                    .await;
+                this.update(cx, |this, cx| {
+                    if current(this) && !kept.is_empty() {
+                        this.watch.catalog.declared = Some(kept);
+                        this.watch.catalog.sources_on = on;
+                        cx.notify();
                     }
-                    (declared, settings.catalog_sources.is_empty())
+                })
+                .ok();
+            }
+            let (declared, on) = cx
+                .background_spawn(async move {
+                    let ids = heronite_watch::settings::read(&app).catalog_sources;
+                    (heronite_watch::catalog::declared(&app, &ids), !ids.is_empty())
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.watch.catalog.loading_declared = false;
-                if this.watch.catalog.declared_epoch != epoch {
-                    // The sources changed while this list was being fetched: an
-                    // older answer must not win over the newer one.
+                if !current(this) {
                     log::debug!("watch catalogs: a stale list was dropped");
                     return;
                 }
-                let (declared, sources_on) = declared;
-                log::info!("watch catalogs: {} declared", declared.len());
-                this.watch.catalog.declared = Some(declared);
-                this.watch.catalog.sources_on = sources_on;
+                this.watch.catalog.loading_declared = false;
+                log::info!("watch catalogs: {} declared", declared.catalogs.len());
+                this.watch.catalog.declared_retry = declared.missed.then(|| Instant::now() + RETRY);
+                if declared.missed {
+                    Self::watch_look_again(cx);
+                }
+                this.watch.catalog.declared = Some(declared.catalogs);
+                this.watch.catalog.sources_on = on;
                 cx.notify();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// Draws once more when a retry is due: the tabs ask while they are drawn, and
+    /// a screen nobody touches draws nothing.
+    fn watch_look_again(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RETRY + Duration::from_millis(100)).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
         })
         .detach();
     }
@@ -390,20 +482,27 @@ impl CollectionView {
         if feed.loading
             || feed.looking_up.as_deref() == Some(query.as_str())
             || (feed.shown_query.as_deref() == Some(query.as_str()) && feed.requested)
+            || feed.waits_to_search(&query, Instant::now())
         {
             return;
         }
+        // A new search starts on what is here; the answer takes its place. The same
+        // one again, after a failure, keeps what it shows.
+        if feed.failed_query.as_deref() != Some(query.as_str()) {
+            let generation = feed.generation + 1;
+            feed.reset(generation);
+            let here = self.lib.as_ref().map(|lib| local_matches(&lib.games, kind, &query)).unwrap_or_default();
+            feed.show(here, true);
+        }
         feed.shown_query = None;
         feed.looking_up = Some(query);
-        let generation = feed.generation + 1;
-        feed.reset(generation);
         self.watch_feed_fetch(kind, cx);
     }
 
     /// The tab's search box was cleared: the catalog shows again.
     pub(super) fn watch_feed_clear_search(&mut self, kind: &'static str, cx: &mut Context<Self>) {
         let Some(feed) = self.watch.catalog.feeds.get_mut(kind) else { return };
-        if feed.loading || (feed.shown_query.is_none() && feed.looking_up.is_none()) {
+        if feed.loading || (feed.shown_query.is_none() && feed.looking_up.is_none() && feed.failed_query.is_none()) {
             return;
         }
         feed.shown_query = None;
@@ -493,12 +592,28 @@ impl CollectionView {
             // suggestions are a rail, not a feed.
         };
         let app = self.app_paths.clone();
+        // The titles this feed left in the library are drawn while its first page
+        // is asked for, and for as long as it cannot be had.
+        let kept = (first && request.search.is_none() && feed.ids.is_empty()).then(|| (app.clone(), source.clone(), request.clone()));
         cx.spawn(async move |this, cx| {
+            if let Some((app, source, request)) = kept {
+                let kept = cx.background_spawn(async move { heronite_watch::catalog::kept_feed(&app, &source, &request) }).await;
+                this.update(cx, |this, cx| {
+                    let feed = this.watch.catalog.feeds.entry(kind).or_default();
+                    if feed.accepts(generation) && !kept.is_empty() {
+                        feed.show(kept, true);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
             let result = cx
                 .background_spawn(async move {
                     // The facade builds the catalog's own transport: a page can be
                     // a whole CDN file, and the app's default one would cut it.
-                    if first {
+                    // A search is added beside the catalogue's page, which is what
+                    // the tab goes back to, offline too.
+                    if first && request.search.is_none() {
                         heronite_watch::catalog::replace(&app, &source, &request)
                     } else {
                         heronite_watch::catalog::more(&app, &source, &request)
@@ -519,9 +634,11 @@ impl CollectionView {
                 feed.retry_at = None;
                 match result {
                     Ok((page, added)) => {
+                        feed.failing = false;
+                        feed.failed_query = None;
                         let items = page.items;
                         let mut done = !page.more;
-                        feed.ids.extend(items.iter().map(|item| item.key.id.as_str().to_owned()));
+                        feed.show(items.iter().map(|item| item.key.id.as_str().to_owned()), first);
                         if let Some(query) = feed.looking_up.take() {
                             // A search is one page: Cinemeta does not paginate it.
                             done = true;
@@ -542,10 +659,12 @@ impl CollectionView {
                         }
                     }
                     Err(error) => {
-                        feed.looking_up = None;
-                        feed.retry_at = Some(Instant::now() + RETRY);
+                        let say = feed.failed(Instant::now());
                         log::warn!("watch catalog {kind}: {error:#}");
-                        this.watch_notify(tr!("Could not load more titles: {error}", error = format!("{error:#}")), true, cx);
+                        Self::watch_look_again(cx);
+                        if say {
+                            this.watch_notify(tr!("Could not load more titles: {error}", error = format!("{error:#}")), true, cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -648,5 +767,35 @@ mod tests {
         catalog.feeds.entry("movie").or_default().loading = true;
         assert!(catalog.loading("movie"));
         assert!(!catalog.loading("series"));
+    }
+
+    #[test]
+    fn a_search_that_failed_is_not_asked_again_on_the_next_frame() {
+        let now = Instant::now();
+        let mut feed = Feed { looking_up: Some("dune".into()), ..Feed::default() };
+        assert!(feed.failed(now), "said once");
+        assert!(feed.waits_to_search("dune", now));
+        assert!(!feed.waits_to_search("dune 2", now), "another search is asked at once");
+        assert!(!feed.waits_to_search("dune", now + RETRY), "and this one when its wait is over");
+        feed.looking_up = Some("dune".into());
+        assert!(!feed.failed(now + RETRY), "still offline: nothing new to say");
+    }
+
+    #[test]
+    fn a_tab_drawn_from_what_is_kept_does_not_complain() {
+        let mut feed = Feed::default();
+        feed.show(["tt1".to_owned()], true);
+        assert!(!feed.failed(Instant::now()), "its titles are on the screen");
+    }
+
+    #[test]
+    fn a_change_of_titles_is_noticed_without_a_new_library() {
+        let mut catalog = WatchCatalog::default();
+        let before = catalog.revision();
+        catalog.feeds.entry("movie").or_default().show(["tt1".to_owned()], true);
+        let shown = catalog.revision();
+        assert_ne!(before, shown, "a search that finds only what the library has");
+        catalog.feeds.entry("movie").or_default().reset(1);
+        assert_ne!(shown, catalog.revision());
     }
 }

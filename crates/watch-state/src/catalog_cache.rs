@@ -1,6 +1,6 @@
 //! The small cache a catalogue keeps between runs: the IMDb id TMDB holds for
-//! its own ids. They never change and each costs a request, so a page of twenty
-//! must not pay twenty requests on every visit.
+//! its own ids. An id never changes and each costs a request, so a page of twenty
+//! must not pay twenty requests on every visit. That there is none may change.
 //!
 //! Regenerable and safe to delete, like the rest of the cache.
 
@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use chrono::{Duration, Utc};
 use serde_json::{json, Value};
 
 use heronite_data::{json_store, paths::AppPaths};
@@ -15,6 +16,9 @@ use heronite_watch_core::catalog::CatalogCache;
 
 /// Where kept ids live under the app cache.
 pub const ROOT: &str = "watch-catalog";
+
+/// How long "it has no IMDb id" is believed.
+const NONE_FOR: Duration = Duration::days(3);
 
 /// The cache on disk: one file per `(source, kind, id)`.
 pub struct CatalogIds {
@@ -44,12 +48,18 @@ impl CatalogCache for CatalogIds {
             return None;
         }
         let value: Value = json_store::read(&path).ok()?;
-        Some(value.get("imdb").and_then(Value::as_str).map(str::to_owned))
+        if let Some(imdb) = value.get("imdb").and_then(Value::as_str) {
+            return Some(Some(imdb.to_owned()));
+        }
+        // "It has none" is only true for a while: an upcoming title gets its id
+        // later. A file from before the time was kept counts as old.
+        let asked = value.get("at").and_then(Value::as_i64)?;
+        (Utc::now().timestamp() - asked < NONE_FOR.num_seconds()).then_some(None)
     }
 
     fn keep_imdb_id(&self, source: &str, kind: &str, id: u64, imdb: Option<&str>) {
         let path = self.path(source, kind, id);
-        if let Err(error) = json_store::write(&path, &json!({ "imdb": imdb })) {
+        if let Err(error) = json_store::write(&path, &json!({ "imdb": imdb, "at": Utc::now().timestamp() })) {
             log::warn!("watch catalog cache: {error:#}");
         }
     }
@@ -131,5 +141,18 @@ mod tests {
         assert_eq!(ids.imdb_id("tmdb", "movie", 603), Some(Some("tt0133093".to_owned())));
         ids.keep_imdb_id("tmdb", "movie", 603, None);
         assert_eq!(ids.imdb_id("tmdb", "movie", 603), Some(None));
+    }
+
+    #[test]
+    fn having_no_id_is_asked_about_again_after_a_few_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let ids = CatalogIds::at(&app(dir.path()));
+        let old = (Utc::now() - NONE_FOR).timestamp();
+        json_store::write(&ids.path("tmdb", "movie", 1), &json!({ "imdb": null, "at": old })).unwrap();
+        json_store::write(&ids.path("tmdb", "movie", 2), &json!({ "imdb": null })).unwrap();
+        json_store::write(&ids.path("tmdb", "movie", 3), &json!({ "imdb": "tt3" })).unwrap();
+        assert_eq!(ids.imdb_id("tmdb", "movie", 1), None, "it may have one by now");
+        assert_eq!(ids.imdb_id("tmdb", "movie", 2), None, "from before the time was kept");
+        assert_eq!(ids.imdb_id("tmdb", "movie", 3), Some(Some("tt3".into())), "an id is for good");
     }
 }

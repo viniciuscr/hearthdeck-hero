@@ -22,6 +22,9 @@ pub const ROOT: &str = "watch-details";
 /// sources cannot be asked, so a flight or an outage never empties the page.
 pub const FRESH_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+/// The same for an answer some source is missing from.
+pub const PARTIAL_FOR: Duration = Duration::from_secs(30 * 60);
+
 /// The shape of what is cached. Bumped when `TitleDetails` gains something a
 /// screen shows (the trailers in 2, their wide stills in 3, the film page's two
 /// rails in 4, the gallery in 5, the anime rails and the runtime/trailer of an
@@ -40,13 +43,17 @@ pub struct CachedDetails {
     #[serde(default)]
     pub schema: u32,
     pub fetched_at: DateTime<Utc>,
+    /// A source that was on could not be asked: what it knows is missing here.
+    #[serde(default)]
+    pub partial: bool,
     pub details: TitleDetails,
 }
 
 impl CachedDetails {
     /// Whether the answer is young enough to use without asking again.
     pub fn is_fresh(&self, now: DateTime<Utc>) -> bool {
-        now.signed_duration_since(self.fetched_at).num_seconds() < FRESH_FOR.as_secs() as i64
+        let good_for = if self.partial { PARTIAL_FOR } else { FRESH_FOR };
+        now.signed_duration_since(self.fetched_at).num_seconds() < good_for.as_secs() as i64
     }
 
     /// Whether a screen can trust it as it stands: the right shape and young
@@ -77,11 +84,15 @@ pub fn read(root: &Path, title: &TitleRef, sources: &str) -> Option<CachedDetail
     }
 }
 
-/// Keeps `details` as the answer for `title`.
+/// Keeps `details` as the whole answer for `title`.
 pub fn write(root: &Path, title: &TitleRef, sources: &str, details: &TitleDetails, fetched_at: DateTime<Utc>) -> Result<()> {
+    keep(root, title, sources, CachedDetails { schema: SCHEMA, fetched_at, partial: false, details: details.clone() })
+}
+
+/// Keeps an answer as it is described.
+pub fn keep(root: &Path, title: &TitleRef, sources: &str, answer: CachedDetails) -> Result<()> {
     let file = path(root, title, sources);
-    json_store::write(&file, &CachedDetails { schema: SCHEMA, fetched_at, details: details.clone() })
-        .with_context(|| format!("writing {}", file.display()))
+    json_store::write(&file, &answer).with_context(|| format!("writing {}", file.display()))
 }
 
 /// A path component that cannot leave the cache folder: an id comes from a

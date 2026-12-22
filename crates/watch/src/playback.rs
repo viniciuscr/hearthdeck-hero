@@ -109,7 +109,8 @@ pub fn streams(app: &AppPaths, provider: &str, kind: &str, id: &str) -> Result<V
         log::warn!("watch streams: {provider} is off: {error:#}");
         return Err(error);
     }
-    let http = UreqTransport::new();
+    // Addons are asked together, so the slowest is what the person waits for.
+    let http = UreqTransport::with_limits(ADDON_WAIT, 8 << 20);
     let answer = streams_with(&http, app, provider, kind, id);
     match &answer {
         Ok(streams) if streams.is_empty() => log::warn!("watch streams: {provider}:{kind}:{id} — no stream"),
@@ -141,14 +142,15 @@ pub fn streams_with(http: &dyn Transport, app: &AppPaths, provider: &str, kind: 
 /// Blocking: the caller owns a thread.
 pub fn play(app: &AppPaths, request: &PlaybackRequest, stop: &AtomicBool, showing: &mut dyn FnMut()) -> Result<PlaybackOutcome> {
     enabled(app, &request.provider)?;
-    let http = UreqTransport::new();
+    let http = UreqTransport::with_limits(std::time::Duration::from_secs(20), crate::library::ANSWER_BYTES);
     let credentials = StoreCredentials::new(app);
     let ctx = Ctx { http: &http, credentials: &credentials };
     let provider = registry::find(&request.provider).ok_or_else(|| anyhow!("Unknown Watch provider: {}", request.provider))?;
     // Asked while the stream resolves: the account's own record is another request.
     let remote = remote_record(app, provider, &request.id);
     let resolved = provider.resolve(&ctx, &request.stream)?;
-    let remote = remote.recv_timeout(REMOTE_WAIT).ok().flatten();
+    // What the account said at the last refresh is the answer when it has none now.
+    let remote = remote.recv_timeout(REMOTE_WAIT).ok().flatten().or_else(|| last_known(app, request));
     let local = store::progress_for(&store::read_movies(app), provider.id(), &request.id).cloned();
     let start_ms = start_at(local.as_ref(), remote.as_ref(), request);
     let previous = local.or(remote);
@@ -213,9 +215,12 @@ fn play_url(
     anyhow::bail!("Playback is only available on Linux.")
 }
 
+/// How long one request to an addon may take.
+const ADDON_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
 /// How long a play waits for the account's position once its stream is resolved.
 /// Offline, the position kept here is enough.
-const REMOTE_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+const REMOTE_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// Asks the provider for its own record, on a thread of its own: a slow answer
 /// must not hold the play past [`REMOTE_WAIT`].
@@ -236,6 +241,27 @@ fn remote_record(app: &AppPaths, provider: &'static dyn WatchProvider, id: &str)
         log::warn!("reading watch progress: {error}");
     }
     rx
+}
+
+/// Where the library says the account's film stopped, as of its last refresh. A
+/// series is left out: the library keeps no episode with the position.
+fn last_known(app: &AppPaths, request: &PlaybackRequest) -> Option<MovieProgress> {
+    if request.video_id.is_some() || request.kind == "series" {
+        return None;
+    }
+    let titles = heronite_watch_state::collection::titles(&app.cache.join(heronite_watch_state::collection::ROOT));
+    let title = titles.into_iter().find(|title| title.key.id.as_str() == request.id && title.key.kind.as_str() == request.kind)?;
+    let seen = title.watched?;
+    Some(MovieProgress {
+        provider: request.provider.clone(),
+        id: request.id.clone(),
+        position_ms: seen.position_ms,
+        duration_ms: seen.duration_ms,
+        updated_at: seen.at?,
+        finished: seen.finished,
+        imdb: request.imdb.clone(),
+        ..MovieProgress::default()
+    })
 }
 
 /// Where this play starts: the later of what this machine and the account saw,
@@ -571,5 +597,27 @@ mod tests {
         assert_eq!(huge.spot(None, None, None).unwrap().resume_ms(), None);
         assert!(finished(u64::MAX, u64::MAX));
         assert!(!finished(1, u64::MAX));
+    }
+
+    #[test]
+    fn a_slow_account_is_answered_by_what_it_said_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppPaths { config: dir.path().join("config"), cache: dir.path().join("cache") };
+        let film = request("tt1", None);
+        assert!(last_known(&app, &film).is_none());
+        let item = heronite_watch_core::types::MovieItem {
+            id: "tt1".into(),
+            kind: "movie".into(),
+            name: "A Film".into(),
+            provider: "stremio".into(),
+            last_watched: Some("2026-12-01T20:00:00Z".into()),
+            position_ms: 1_200_000,
+            duration_ms: 6_000_000,
+            ..Default::default()
+        };
+        let root = app.cache.join(heronite_watch_state::collection::ROOT);
+        heronite_watch_state::collection::write_root(&root, &[heronite_watch_core::title::Title::of_item(&item)]).unwrap();
+        assert_eq!(start_at(None, last_known(&app, &film).as_ref(), &film), Some(1_200_000));
+        assert!(last_known(&app, &request("tt1", Some("tt1:1:1"))).is_none(), "which episode is not known");
     }
 }

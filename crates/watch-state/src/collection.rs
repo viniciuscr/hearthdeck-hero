@@ -52,9 +52,21 @@ pub const STREAMS_KEY: &str = "watchStreams";
 /// What a rails refresh fetched: the titles the sources answered with, and the
 /// collection rails that answered at all — an empty page is an answer, a source
 /// that could not be asked (offline, no key) is not.
+#[derive(Default)]
 pub struct Fetched {
     pub titles: Vec<Title>,
     pub answered: Vec<String>,
+    pub missed: Missed,
+}
+
+/// Which kinds of source could not be asked this time. What the last answer said
+/// stands for those, and for those only: an outage is not news about a title.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Missed {
+    /// A media provider: where the person stopped.
+    pub media: bool,
+    /// A catalogue source: what its Top lists hold.
+    pub catalogs: bool,
 }
 
 /// Rewrites the root from the titles `fetch` returns, keeping the catalog pages
@@ -66,13 +78,25 @@ pub struct Fetched {
 /// longer holds when it did answer — the rail follows its page. A rail that could
 /// not be asked this time (offline, no key) keeps its last good titles instead of
 /// emptying.
-pub fn refresh<F>(root: &Path, rails: &[String], fetch: F) -> Result<()>
+///
+/// Returns whether anything the screens read is different: an answer that says the
+/// same again is no reason to load the library again.
+pub fn refresh<F>(root: &Path, rails: &[String], fetch: F) -> Result<bool>
+where
+    F: FnOnce() -> Result<Fetched>,
+{
+    refresh_with(root, rails, fetch, |_| {})
+}
+
+/// [`refresh`], with a last word on every title about to be written, the kept ones
+/// included: the person's own marks, which no source has a say about.
+pub fn refresh_with<F>(root: &Path, rails: &[String], fetch: F, settle: impl FnOnce(&mut [Title])) -> Result<bool>
 where
     F: FnOnce() -> Result<Fetched>,
 {
     // The fetch happens **outside** the lock: a rail is network work, and holding
     // the root while it runs would hold every other writer for its duration.
-    let Fetched { titles: mut fresh, answered } = fetch()?;
+    let Fetched { titles: mut fresh, answered, missed } = fetch()?;
     with_lock(root, || {
         let stored = stored(root);
         // Every key the answer carries, whatever rail names it: the order the
@@ -81,7 +105,7 @@ where
         // must keep the place it already has — see `kept`.
         let carried: HashSet<TitleKey> = fresh.iter().map(|title| title.key.clone()).collect();
         let stored_count = stored.len();
-        let kept: Vec<Title> = stored.into_iter().filter(|title| kept(title, rails, &answered, &carried)).collect();
+        let kept: Vec<Title> = stored.into_iter().filter_map(|title| still_said(title, rails, &answered, missed, &carried)).collect();
         // The order on screen is the file's, not the response's: a title the library
         // already holds keeps its place and the fresh observation only updates it,
         // and whatever is new is appended. A rail is a live feed — its order can
@@ -93,7 +117,7 @@ where
                 Some(at) => {
                     let mut title = fresh.remove(at);
                     // The fresh card wins where it knows a field; the file says where
-                    // it sits, and its rails and providers are kept.
+                    // it sits and what the fresh answer had no say about.
                     let _ = title.merge(old);
                     ordered.push(title);
                 }
@@ -109,8 +133,20 @@ where
             ordered.len() - in_place,
             stored_count.saturating_sub(in_place)
         );
-        write_root(root, &ordered)
+        settle(&mut ordered);
+        let before = files(root);
+        write_root(root, &ordered)?;
+        Ok(files(root) != before)
     })
+}
+
+/// The projection as the screens load it, file by file.
+fn files(root: &Path) -> Vec<Option<Vec<u8>>> {
+    let paths = DataPaths::at(root.to_path_buf());
+    [paths.sideload_library(), paths.local_meta(), paths.metadata(), paths.art(), paths.timestamps(), paths.copies()]
+        .iter()
+        .map(|file| std::fs::read(file).ok())
+        .collect()
 }
 
 /// Edits the stored titles in place, in their order, and writes them back when
@@ -129,25 +165,27 @@ pub fn rewrite(root: &Path, edit: impl FnOnce(&mut [Title]) -> bool) -> Result<b
     })
 }
 
-/// Whether a stored title outlives the refresh that is writing now.
+/// What of a stored title still holds after a refresh; `None` when nothing does and
+/// it leaves.
 ///
-/// The rules, in order: a title **the answer still carries** keeps its place
-/// (a live rail's order changes between two fetches, and re-appending a title
-/// that is already in the library is what made a rail's titles jump to the end
-/// on every refresh — the projection's order is append-only for anything that
-/// stays); a catalogue page's title always survives (the person browsed to it);
-/// a collection rail's title only while the rail is on and could not be asked —
-/// one that answered has already brought back what it still holds.
-fn kept(title: &Title, rails: &[String], answered: &[String], carried: &HashSet<TitleKey>) -> bool {
-    if carried.contains(&title.key) {
-        return true;
+/// A title **the answer carries** keeps its place (a live rail's order changes
+/// between two fetches, and re-appending a title that is already in the library is
+/// what made a rail's titles jump to the end on every refresh), and the answer says
+/// everything else about it. Only what the answer could not say is kept: a
+/// catalogue page's mark (the person browsed to it), a collection rail's while the
+/// rail is on and could not be asked, and the watch state or the Top mark while the
+/// sources of those were out of reach. Without that last rule a film finished on
+/// the phone stayed in Continue watching for ever, at its old position.
+fn still_said(mut title: Title, rails: &[String], answered: &[String], missed: Missed, carried: &HashSet<TitleKey>) -> Option<Title> {
+    title.rails.retain(|mark| match mark {
+        RailMark::Feed { .. } => true,
+        RailMark::Collection(id) => rails.contains(id) && !answered.contains(id),
+    });
+    if !missed.media {
+        title.watched = None;
     }
-    match title.rails.first() {
-        // A title no rail marks is what the sources answered with just now.
-        None => false,
-        Some(RailMark::Feed { .. }) => true,
-        Some(RailMark::Collection(id)) => rails.iter().any(|rail| rail == id) && !answered.iter().any(|rail| rail == id),
-    }
+    title.top &= missed.catalogs;
+    (carried.contains(&title.key) || !title.rails.is_empty() || title.watched.is_some() || title.top).then_some(title)
 }
 
 /// The lock of one projection root.
@@ -922,13 +960,13 @@ mod tests {
 
         // The live rail answered in another order (3, 1); the page's title is not
         // in this answer at all (a page always survives).
-        let live = || Ok(Fetched { titles: vec![title("tt3", "Live Two"), title("tt1", "Live One")], answered: Vec::new() });
+        let live = || Ok(Fetched { titles: vec![title("tt3", "Live Two"), title("tt1", "Live One")], ..Default::default() });
         refresh(root, &[], live).unwrap();
         assert_eq!(ids(&stored(root)), ["tt1", "tt2", "tt3"], "the file's order holds: nothing was re-appended");
 
         // A title the answer no longer carries leaves the library, and takes no
         // other title's place with it.
-        let gone = || Ok(Fetched { titles: vec![title("tt1", "Live One")], answered: Vec::new() });
+        let gone = || Ok(Fetched { titles: vec![title("tt1", "Live One")], ..Default::default() });
         refresh(root, &[], gone).unwrap();
         assert_eq!(ids(&stored(root)), ["tt1", "tt2"], "the dropped title left; the page keeps its place");
     }
@@ -945,7 +983,7 @@ mod tests {
         assert_eq!(added, 1, "a title already there is not added again");
 
         // A rails refresh replaces the rails and keeps the page, in its place.
-        refresh(root, &[], || Ok(Fetched { titles: vec![title("tt3", "New Film")], answered: Vec::new() })).unwrap();
+        refresh(root, &[], || Ok(Fetched { titles: vec![title("tt3", "New Film")], ..Default::default() })).unwrap();
         let items = stored(root);
         assert_eq!(ids(&items), ["tt2", "tt3"], "the page keeps its place; the rails bring a new title after it");
         assert!(items.iter().any(|title| title.key.id.as_str() == "tt2" && !title.rails.is_empty()), "the page is still marked");
@@ -1058,7 +1096,7 @@ mod tests {
 
         // A rails refresh drops a title no mark names: this one is marked, so it
         // stays (that is what keeps a page's tiles drawable).
-        refresh(root, &[], || Ok(Fetched { titles: Vec::new(), answered: Vec::new() })).unwrap();
+        refresh(root, &[], || Ok(Fetched { titles: Vec::new(), ..Default::default() })).unwrap();
         assert!(stored(root).iter().any(|title| title.key.id.as_str() == "tt2"), "the kept title outlives a refresh");
         assert_eq!(
             stored(root)
@@ -1090,13 +1128,15 @@ mod tests {
         // The rail is on and this refresh could not ask (offline): its last good
         // titles stay, which is what the tab draws while the source is away.
         let rail = ["tmdb:top-rated:movie".to_owned()];
-        let nothing = || Ok(Fetched { titles: vec![title("tt1", "A Film")], answered: Vec::new() });
+        let nothing = || Ok(Fetched { titles: vec![title("tt1", "A Film")], ..Default::default() });
         refresh(root, &rail, nothing).unwrap();
         assert!(stored(root).iter().any(|title| title.key.id.as_str() == "tt2"), "an unreachable rail keeps its titles");
 
         // The rail answered, and its page no longer holds the title: the rail
         // follows the page rather than accumulating what it once showed.
-        let answered = || Ok(Fetched { titles: vec![title("tt1", "A Film")], answered: vec!["tmdb:top-rated:movie".to_owned()] });
+        let answered = || {
+            Ok(Fetched { titles: vec![title("tt1", "A Film")], answered: vec!["tmdb:top-rated:movie".to_owned()], ..Default::default() })
+        };
         refresh(root, &rail, answered).unwrap();
         assert!(!stored(root).iter().any(|title| title.key.id.as_str() == "tt2"), "a title off the page leaves the rail");
 
@@ -1105,7 +1145,7 @@ mod tests {
         let mut popular = title("tt4", "Another Rail Film");
         popular.rails = vec![RailMark::collection("tmdb:popular:movie")];
         append(root, &[popular]).unwrap();
-        refresh(root, &[], || Ok(Fetched { titles: vec![title("tt1", "A Film")], answered: Vec::new() })).unwrap();
+        refresh(root, &[], || Ok(Fetched { titles: vec![title("tt1", "A Film")], ..Default::default() })).unwrap();
         assert_eq!(ids(&stored(root)), ["tt1"], "a rail the person turned off leaves no titles behind");
     }
 
@@ -1245,7 +1285,7 @@ mod tests {
         b.rails = vec![RailMark::feed("cinemeta", "movie:top:Popular")];
         let mut c = title("tt3", "C Film");
         c.rails = vec![RailMark::feed("cinemeta", "movie:top:Popular")];
-        refresh(root, &[], || Ok(Fetched { titles: vec![b, a, c], answered: Vec::new() })).unwrap();
+        refresh(root, &[], || Ok(Fetched { titles: vec![b, a, c], ..Default::default() })).unwrap();
 
         assert_eq!(ids(&stored(root)), ["tt1", "tt2", "tt3"], "the file's order wins; the new title goes last");
     }
@@ -1337,5 +1377,58 @@ mod tests {
         );
         assert_eq!(back[0].released.as_deref(), Some("2026-11-14"));
         assert_eq!(back[0].runtime.as_deref(), Some("173 min"));
+    }
+
+    fn stopped(id: &str, minutes: u64) -> Title {
+        let mut title = title(id, "A Film");
+        title.watched = Some(heronite_watch_core::title::Watched {
+            at: Some(chrono::DateTime::from_timestamp(1_767_225_600, 0).unwrap()),
+            minutes: 0.0,
+            position_ms: minutes * 60_000,
+            duration_ms: 7_200_000,
+            finished: false,
+        });
+        title
+    }
+
+    #[test]
+    fn a_film_finished_elsewhere_leaves_continue_watching() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_root(root, &[stopped("tt1", 20), stopped("tt2", 20)]).unwrap();
+        // The account no longer says it is part-way; a catalogue still lists it.
+        refresh(root, &[], || Ok(Fetched { titles: vec![title("tt1", "A Film")], ..Default::default() })).unwrap();
+        let left = stored(root);
+        assert_eq!(ids(&left), ["tt1"], "what only Continue watching held leaves with it");
+        assert_eq!(left[0].watched, None, "and the old position does not come back");
+    }
+
+    #[test]
+    fn an_account_out_of_reach_empties_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut listed = title("tt3", "Top Film");
+        listed.top = true;
+        write_root(root, &[stopped("tt1", 20), listed]).unwrap();
+        let offline = || Ok(Fetched { missed: Missed { media: true, catalogs: true }, ..Default::default() });
+        assert!(!refresh(root, &[], offline).unwrap(), "and nothing is loaded again for it");
+        let kept = stored(root);
+        assert_eq!(ids(&kept), ["tt1", "tt3"]);
+        assert_eq!(kept[0].watched.as_ref().map(|seen| seen.position_ms), Some(1_200_000));
+
+        // One of the two answers: only the other's titles are kept for it.
+        let account_only = || Ok(Fetched { missed: Missed { media: false, catalogs: true }, ..Default::default() });
+        assert!(refresh(root, &[], account_only).unwrap());
+        assert_eq!(ids(&stored(root)), ["tt3"]);
+    }
+
+    #[test]
+    fn a_refresh_says_whether_anything_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let same = || Ok(Fetched { titles: vec![stopped("tt1", 20)], ..Default::default() });
+        assert!(refresh(root, &[], same).unwrap(), "the first one writes");
+        assert!(!refresh(root, &[], same).unwrap(), "the same answer again is no news");
+        assert!(refresh(root, &[], || Ok(Fetched { titles: vec![stopped("tt1", 40)], ..Default::default() })).unwrap());
     }
 }

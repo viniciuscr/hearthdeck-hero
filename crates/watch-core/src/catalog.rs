@@ -9,6 +9,8 @@
 //!
 //! [`WatchProvider`]: crate::provider::WatchProvider
 
+use serde::{Deserialize, Serialize};
+
 use crate::http::Transport;
 use crate::provider::Credentials;
 use crate::title::Title;
@@ -46,7 +48,7 @@ impl CatalogRequest {
 /// A closed set on purpose: the screens label and order these, and the source
 /// picks the ones it can page by. A source that can only send its own order
 /// declares none (or just [`Popular`](Self::Popular)).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CatalogSort {
     /// The source's own order (Cinemeta's "Popular", TMDB's `popularity.desc`).
     #[default]
@@ -61,7 +63,7 @@ pub enum CatalogSort {
 
 /// A filter a catalog takes, with the values it offers. The ids are the
 /// source's (`genre`, `year`, …); the screens draw one row per filter.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogFilter {
     pub id: String,
     /// How the row is named; the screens localize the ids they know.
@@ -72,7 +74,7 @@ pub struct CatalogFilter {
 }
 
 /// One catalog a source offers the Movies and Series tabs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogDescriptor {
     pub id: String,
     /// How the chip is named (localized by the screens for known ids).

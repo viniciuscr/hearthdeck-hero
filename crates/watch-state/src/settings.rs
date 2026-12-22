@@ -150,6 +150,14 @@ pub fn read(app: &AppPaths) -> Settings {
     })
 }
 
+/// Changes the settings under the file's lock: **every** change takes this path, so
+/// two at once keep both. A file that cannot be read is an error, never a start
+/// from the defaults: one switch would then turn every source and tracker off.
+pub fn update<R>(app: &AppPaths, edit: impl FnOnce(&mut Settings) -> R) -> Result<R> {
+    let path = path(app);
+    json_store::update(&path, |settings: &mut Settings| Ok(edit(settings))).with_context(|| format!("changing {}", path.display()))
+}
+
 pub fn write(app: &AppPaths, settings: &Settings) -> Result<()> {
     let path = path(app);
     json_store::write(&path, settings).with_context(|| format!("writing {}", path.display()))
@@ -254,5 +262,28 @@ mod tests {
         std::fs::create_dir_all(&app.config).unwrap();
         std::fs::write(path(&app), b"not json").unwrap();
         assert!(read(&app).stop_service_when_done);
+    }
+
+    #[test]
+    fn a_switch_never_resets_a_file_it_cannot_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        std::fs::create_dir_all(&app.config).unwrap();
+        std::fs::write(path(&app), b"{\"trackers\": [\"simkl\"], oops").unwrap();
+        assert!(update(&app, |settings| settings.hide_anime = false).is_err());
+        assert!(std::fs::read(path(&app)).unwrap().ends_with(b"oops"), "the file is as it was");
+    }
+
+    #[test]
+    fn switches_flipped_at_the_same_time_are_all_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        std::thread::scope(|scope| {
+            for n in 0..8 {
+                let app = &app;
+                scope.spawn(move || update(app, |settings| settings.home_rails.push(n.to_string())).unwrap());
+            }
+        });
+        assert_eq!(read(&app).home_rails.len(), 8);
     }
 }

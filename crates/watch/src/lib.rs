@@ -53,12 +53,13 @@ pub mod store {
 
 /// Settings → Watch: what the person chose beyond account, theme and rails.
 pub mod settings {
-    pub use heronite_watch_state::settings::{read, write, Settings};
+    pub use heronite_watch_state::settings::{read, update, write, Settings};
 }
 
 /// The item types the screens show.
 pub mod types {
     pub use heronite_watch_core::title::{Art, Title, IMPORTED_ADDON};
+    pub use heronite_watch_core::tracker::AnimeIds;
     pub use heronite_watch_core::types::StreamChoice;
 }
 

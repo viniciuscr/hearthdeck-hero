@@ -4,11 +4,14 @@
 //! Everything arrives through `Ctx`; the provider reads no file. That includes
 //! the addon URLs the person added: they come through the credentials port.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use anyhow::{anyhow, bail, Context, Result};
 use url::Url;
 
 use heronite_watch_addon::addon::{AddonClient, StreamAnswer};
 use heronite_watch_core::auth::AuthKey;
+use heronite_watch_core::http::Transport;
 use heronite_watch_core::provider::{Ctx, Rail, RailDescriptor, ResolvedStream, StreamOrigin, WatchProvider};
 use heronite_watch_core::title::Title;
 use heronite_watch_core::types::{MovieProgress, StreamChoice};
@@ -50,11 +53,112 @@ fn key(ctx: &Ctx<'_>) -> Result<Option<AuthKey>> {
 /// URLs under; the protocol crate reads them through `Ctx` and no file of its own.
 const OWN_ADDONS: &str = "addons";
 
-/// An addon to ask for streams: its name for the picker and its transport URL,
-/// which is only ever handed to `AddonClient`.
-struct Asked {
-    name: String,
+/// How many addons are asked at the same time.
+const AT_ONCE: usize = 8;
+
+/// An addon to ask for streams: its transport URL, which is only ever handed to
+/// `AddonClient`, and the name the account knows it by. One added by URL has no
+/// name until its manifest is read.
+struct Candidate {
     transport: String,
+    name: Option<String>,
+}
+
+/// The linked account's addons that serve `kind`; none without an account.
+fn account_addons(ctx: &Ctx<'_>, endpoints: &Endpoints, kind: &str) -> Result<Vec<Candidate>> {
+    let Some(key) = key(ctx)? else {
+        return Ok(Vec::new());
+    };
+    let mut candidates = Vec::new();
+    for addon in addon_collection(ctx.http, &endpoints.api, &key)? {
+        let Some(manifest) = &addon.manifest else {
+            log::warn!("watch addon: no manifest, skipped");
+            continue;
+        };
+        if !addon.serves("stream") || !manifest.types.iter().any(|t| t == kind) {
+            log::debug!("watch addon {}: does not serve {kind}", manifest.name);
+            continue;
+        }
+        // A protected or half-configured addon has no transport to ask.
+        if addon.transport_url.is_empty() {
+            log::debug!("watch addon {}: no transport to ask", manifest.name);
+            continue;
+        }
+        candidates.push(Candidate { name: Some(manifest.name.clone()), transport: addon.transport_url.clone() });
+    }
+    Ok(candidates)
+}
+
+/// One addon's streams, or `None` when it turned out not to be an addon to ask:
+/// one added by URL whose manifest fails or does not offer this kind.
+fn ask(http: &dyn Transport, addon: &Candidate, kind: &str, id: &str) -> Option<Vec<StreamChoice>> {
+    // The transport URL may carry the person's configuration; a log line names
+    // the addon or its host, never the URL.
+    let mut client = match AddonClient::new(http, &addon.transport) {
+        Ok(client) => client,
+        Err(error) => {
+            log::warn!("watch addon {}: {error:#}", addon.name.as_deref().unwrap_or("(added by URL)"));
+            // The account's addon was to be asked all the same.
+            return addon.name.as_ref().map(|_| Vec::new());
+        }
+    };
+    let name = match &addon.name {
+        Some(name) => name.clone(),
+        None => {
+            let manifest = match client.manifest() {
+                Ok(manifest) => manifest,
+                Err(error) => {
+                    log::warn!("watch addon ({}): manifest: {error:#}", client.host());
+                    return None;
+                }
+            };
+            if !manifest.has_resource("stream") || !manifest.types.iter().any(|t| t == kind) {
+                log::debug!("watch addon {}: does not serve {kind}", manifest.name);
+                return None;
+            }
+            manifest.name
+        }
+    };
+    Some(match client.stream(kind, id) {
+        Ok(StreamAnswer::Streams(mut streams)) => {
+            log::debug!("watch addon {name}: {} stream(s) for {kind} {id}", streams.len());
+            for stream in &mut streams {
+                stream.addon.clone_from(&name);
+            }
+            streams
+        }
+        Ok(StreamAnswer::NotServed) => {
+            log::debug!("watch addon {name} ({}): does not serve {kind} {id}", client.host());
+            Vec::new()
+        }
+        Err(error) => {
+            log::warn!("watch addon {name}: {kind} {id}: {error:#}");
+            Vec::new()
+        }
+    })
+}
+
+/// [`ask`]s every addon, [`AT_ONCE`] at a time, so a slow one does not hold back
+/// the others. The answers come in the order asked. It returns when all have
+/// answered, each request bounded by the transport's own timeout.
+fn ask_all(http: &dyn Transport, addons: &[Candidate], kind: &str, id: &str) -> Vec<Option<Vec<StreamChoice>>> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(addon) = addons.get(index) else {
+                return done;
+            };
+            done.push((index, ask(http, addon, kind, id)));
+        }
+    };
+    let mut answers: Vec<_> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..addons.len().min(AT_ONCE)).map(|_| scope.spawn(work)).collect();
+        workers.into_iter().flat_map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
+    });
+    answers.sort_by_key(|(index, _)| *index);
+    answers.into_iter().map(|(_, answer)| answer).collect()
 }
 
 /// The addon URLs the person added. An unreadable list is no list: the account's
@@ -129,84 +233,36 @@ impl WatchProvider for Stremio {
         let endpoints = Endpoints::default();
         endpoints.validate()?;
         // Two lists, asked the same way: the linked account's addons (when there
-        // is an account) and the ones the person added by URL.
-        let mut asked: Vec<Asked> = Vec::new();
-        if let Some(key) = key(ctx)? {
-            let addons = addon_collection(ctx.http, &endpoints.api, &key).context("reading the addons of the linked account")?;
-            for addon in addons {
-                let Some(manifest) = &addon.manifest else {
-                    log::warn!("watch addon: no manifest, skipped");
-                    continue;
-                };
-                if !addon.serves("stream") || !manifest.types.iter().any(|t| t == kind) {
-                    log::debug!("watch addon {}: does not serve {kind}", manifest.name);
-                    continue;
-                }
-                // A protected or half-configured addon has no transport to ask.
-                if addon.transport_url.is_empty() {
-                    log::debug!("watch addon {}: no transport to ask", manifest.name);
-                    continue;
-                }
-                asked.push(Asked { name: manifest.name.clone(), transport: addon.transport_url.clone() });
+        // is an account) and the ones the person added by URL. An account that
+        // cannot be read does not take the person's own addons with it.
+        let (mut asked, account_error) = match account_addons(ctx, &endpoints, kind) {
+            Ok(addons) => (addons, None),
+            Err(error) => {
+                let error = error.context("reading the addons of the linked account");
+                log::warn!("watch addons: {error:#}");
+                (Vec::new(), Some(error))
             }
-        }
-        let own = own_addons(ctx)?;
-        for transport in own {
+        };
+        for transport in own_addons(ctx)? {
             // The account's copy of the same addon already answers.
-            if asked.iter().any(|known| same_addon(&known.transport, &transport)) {
-                continue;
+            if !asked.iter().any(|known| same_addon(&known.transport, &transport)) {
+                asked.push(Candidate { transport, name: None });
             }
-            let mut client = match AddonClient::new(ctx.http, &transport) {
-                Ok(client) => client,
-                Err(error) => {
-                    log::warn!("watch addon (added by URL): {error:#}");
-                    continue;
-                }
-            };
-            let manifest = match client.manifest() {
-                Ok(manifest) => manifest,
-                Err(error) => {
-                    log::warn!("watch addon ({}): manifest: {error:#}", client.host());
-                    continue;
-                }
-            };
-            if !manifest.has_resource("stream") || !manifest.types.iter().any(|t| t == kind) {
-                log::debug!("watch addon {}: does not serve {kind}", manifest.name);
-                continue;
-            }
-            asked.push(Asked { name: manifest.name, transport });
         }
 
         let mut choices = Vec::new();
-        let sources = asked.len();
-        let mut offered = 0;
-        for addon in asked {
-            // The transport URL may carry the person's configuration; the error
-            // names the addon, never the URL.
-            let client = match AddonClient::new(ctx.http, &addon.transport) {
-                Ok(client) => client,
-                Err(error) => {
-                    log::warn!("watch addon {}: {error:#}", addon.name);
-                    continue;
-                }
-            };
-            match client.stream(kind, id) {
-                Ok(StreamAnswer::Streams(mut streams)) => {
-                    log::debug!("watch addon {}: {} stream(s) for {kind} {id}", addon.name, streams.len());
-                    offered += streams.len();
-                    for stream in &mut streams {
-                        stream.addon.clone_from(&addon.name);
-                    }
-                    choices.append(&mut streams);
-                }
-                Ok(StreamAnswer::NotServed) => {
-                    log::debug!("watch addon {} ({}): does not serve {kind} {id}", addon.name, client.host());
-                }
-                Err(error) => log::warn!("watch addon {}: {kind} {id}: {error:#}", addon.name),
-            }
+        let mut sources = 0;
+        for mut streams in ask_all(ctx.http, &asked, kind, id).into_iter().flatten() {
+            sources += 1;
+            choices.append(&mut streams);
         }
+        let offered = choices.len();
 
         if sources == 0 {
+            // With nobody else to ask, the account's failure is the answer.
+            if let Some(error) = account_error {
+                return Err(error);
+            }
             bail!("No addon that provides streams is set up. Add one in Settings → Watch, or link a Stremio account.");
         }
         choices.retain(StreamChoice::is_playable);
@@ -250,7 +306,7 @@ impl WatchProvider for Stremio {
         };
         let endpoints = Endpoints::default();
         let client = DatastoreClient::new(ctx.http, &endpoints, key);
-        let Some(item) = client.get_all()?.into_iter().find(|item| item.id == id) else {
+        let Some(item) = client.get_one(id)? else {
             return Ok(None);
         };
         Ok(Some(MovieProgress {
@@ -282,10 +338,10 @@ impl WatchProvider for Stremio {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-    use std::sync::Mutex;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
 
-    use heronite_watch_core::http::Transport;
     use heronite_watch_core::provider::{Credentials, Secret};
     use serde_json::{json, Value};
 
@@ -385,5 +441,157 @@ mod tests {
         let fake = Fake::default();
         let error = ask(&fake, &Memory::default(), "movie").unwrap_err().to_string();
         assert!(error.contains("No addon"), "{error}");
+    }
+
+    fn linked(credentials: Memory) -> Memory {
+        credentials.set(ID, &Secret::new(json!({"authKey": "test-session-key"}))).unwrap();
+        credentials
+    }
+
+    /// The account cannot be read; the addons added by URL still answer.
+    struct AccountDown(Fake);
+
+    impl Transport for AccountDown {
+        fn get(&self, url: &Url) -> Result<Vec<u8>> {
+            self.0.get(url)
+        }
+        fn post_json(&self, _: &Url, _: &Value) -> Result<Vec<u8>> {
+            Ok(br#"{"error":{"message":"Session does not exist"}}"#.to_vec())
+        }
+    }
+
+    #[test]
+    fn an_account_that_cannot_be_read_leaves_the_own_addons() {
+        let down = AccountDown(Fake::default());
+        let credentials = linked(own(&["https://movies.example.invalid/a/manifest.json"]));
+        let ctx = Ctx { http: &down, credentials: &credentials };
+        assert_eq!(Stremio.streams(&ctx, "movie", "tt1").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn with_no_other_addon_to_ask_the_account_failure_is_the_error() {
+        let down = AccountDown(Fake::default());
+        // None added, and one added that does not serve films.
+        for credentials in [linked(Memory::default()), linked(own(&["https://shows.example.invalid/b/manifest.json"]))] {
+            let ctx = Ctx { http: &down, credentials: &credentials };
+            let error = format!("{:#}", Stremio.streams(&ctx, "movie", "tt1").unwrap_err());
+            assert!(error.contains("linked account") && error.contains("Session does not exist"), "{error}");
+        }
+    }
+
+    /// Holds each request to `first` until the same request to `second` has
+    /// arrived, which only happens when both are in flight at once. The wait is
+    /// bounded: asked one after another, `first` fails instead of hanging.
+    #[derive(Default)]
+    struct Together {
+        arrived: Mutex<HashSet<String>>,
+        changed: Condvar,
+    }
+
+    impl Transport for Together {
+        fn get(&self, url: &Url) -> Result<Vec<u8>> {
+            let second = url.host_str() == Some("second.example.invalid");
+            let resource = if url.path().ends_with("/manifest.json") { "manifest" } else { "stream" };
+            let mut arrived = self.arrived.lock().unwrap();
+            if second {
+                arrived.insert(resource.into());
+                self.changed.notify_all();
+            } else {
+                let (guard, wait) =
+                    self.changed.wait_timeout_while(arrived, Duration::from_secs(5), |arrived| !arrived.contains(resource)).unwrap();
+                arrived = guard;
+                anyhow::ensure!(!wait.timed_out(), "the two {resource} requests were not in flight together");
+            }
+            drop(arrived);
+            let body = if resource == "manifest" {
+                json!({"name": "Example", "resources": ["stream"], "types": ["movie"]})
+            } else {
+                json!({"streams": [{"name": url.host_str(), "infoHash": "dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c"}]})
+            };
+            Ok(serde_json::to_vec(&body)?)
+        }
+        fn post_json(&self, _: &Url, _: &Value) -> Result<Vec<u8>> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn addons_are_asked_together_and_answered_in_the_order_asked() {
+        let together = Together::default();
+        let credentials = own(&["https://first.example.invalid", "https://second.example.invalid"]);
+        let ctx = Ctx { http: &together, credentials: &credentials };
+        let choices = Stremio.streams(&ctx, "movie", "tt1").unwrap();
+        // Nothing for the sort to tell apart, so this is the order asked.
+        let names: Vec<_> = choices.iter().filter_map(|choice| choice.name.as_deref()).collect();
+        assert_eq!(names, ["first.example.invalid", "second.example.invalid"]);
+    }
+
+    /// A datastore that answers one record to a read of one id, and refuses a
+    /// read of the whole library.
+    #[derive(Default)]
+    struct OneRecord {
+        put: Mutex<Vec<Value>>,
+    }
+
+    impl Transport for OneRecord {
+        fn get(&self, _: &Url) -> Result<Vec<u8>> {
+            unreachable!()
+        }
+        fn post_json(&self, url: &Url, body: &Value) -> Result<Vec<u8>> {
+            if url.path().ends_with("datastorePut") {
+                self.put.lock().unwrap().push(body["changes"][0].clone());
+                return Ok(br#"{"result":{"success":true}}"#.to_vec());
+            }
+            anyhow::ensure!(body["all"] == false && body["ids"].as_array().is_some_and(|ids| ids.len() == 1), "read one id only");
+            let records = if body["ids"][0] == "tt1" {
+                json!([{"_id": "tt1", "name": "A Film", "type": "movie", "futureTop": true, "state": {"timeOffset": 5, "futureState": 7}}])
+            } else {
+                json!([])
+            };
+            Ok(serde_json::to_vec(&json!({ "result": records }))?)
+        }
+    }
+
+    #[test]
+    fn progress_reads_one_record_and_writes_it_back_whole() {
+        let store = OneRecord::default();
+        let credentials = linked(Memory::default());
+        let ctx = Ctx { http: &store, credentials: &credentials };
+        assert_eq!(Stremio.read_progress(&ctx, "tt1").unwrap().unwrap().position_ms, 5);
+        assert!(Stremio.read_progress(&ctx, "tt2").unwrap().is_none());
+
+        let progress = MovieProgress { provider: ID.into(), id: "tt1".into(), position_ms: 100, duration_ms: 200, ..Default::default() };
+        Stremio.write_progress(&ctx, &progress, "A Film", "movie").unwrap();
+        let put = store.put.lock().unwrap()[0].clone();
+        assert_eq!((&put["futureTop"], &put["state"]["futureState"]), (&json!(true), &json!(7)));
+        assert_eq!(put["state"]["timeOffset"], 100);
+    }
+
+    /// A server whose short read misses a record the library has.
+    #[derive(Default)]
+    struct Misses(Mutex<Vec<Value>>);
+
+    impl Transport for Misses {
+        fn get(&self, _: &Url) -> Result<Vec<u8>> {
+            unreachable!()
+        }
+        fn post_json(&self, url: &Url, body: &Value) -> Result<Vec<u8>> {
+            if url.path().ends_with("datastorePut") {
+                self.0.lock().unwrap().push(body["changes"][0].clone());
+                return Ok(br#"{"result":{"success":true}}"#.to_vec());
+            }
+            let all = json!([{"_id": "tt1", "name": "A Film", "type": "movie", "futureTop": true}]);
+            Ok(serde_json::to_vec(&json!({ "result": if body["all"] == true { all } else { json!([]) } }))?)
+        }
+    }
+
+    #[test]
+    fn a_record_is_only_created_when_the_whole_library_has_none() {
+        let store = Misses::default();
+        let credentials = linked(Memory::default());
+        let ctx = Ctx { http: &store, credentials: &credentials };
+        let progress = MovieProgress { provider: ID.into(), id: "tt1".into(), position_ms: 100, duration_ms: 200, ..Default::default() };
+        Stremio.write_progress(&ctx, &progress, "A Film", "movie").unwrap();
+        assert_eq!(store.0.lock().unwrap()[0]["futureTop"], json!(true), "the real record, not a new one over it");
     }
 }

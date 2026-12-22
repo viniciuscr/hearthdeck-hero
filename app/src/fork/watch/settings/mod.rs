@@ -295,25 +295,30 @@ pub(crate) fn home_apply(d: &mut SettingsPage, outcome: Outcome, _window: &mut W
 /// Turns a rail on or off. The list is also the drawing order, so a rail turned
 /// on joins at the end.
 fn set_home_rail(d: &mut SettingsPage, id: &str, on: Option<bool>, cx: &mut Context<SettingsPage>) {
-    let mut settings = heronite_watch::settings::read(&d.ctx.app);
-    let want = on.unwrap_or(!settings.home_rails.iter().any(|rail| rail == id));
-    toggled(&mut settings.home_rails, id, want);
-    if let Err(error) = heronite_watch::settings::write(&d.ctx.app, &settings) {
-        log::warn!("saving the Watch settings: {error:#}");
-    }
+    change_settings(d, |settings| {
+        let want = on.unwrap_or(!settings.home_rails.iter().any(|rail| rail == id));
+        toggled(&mut settings.home_rails, id, want);
+    });
     // The first page's rails are read with the library.
     cx.emit(crate::pages::PageEvent::LibraryChanged);
     cx.notify();
 }
 
+/// Changes the Watch settings, or says why it could not: a file that cannot be read
+/// is left as it is.
+fn change_settings(d: &mut SettingsPage, edit: impl FnOnce(&mut heronite_watch::settings::Settings)) {
+    if let Err(error) = heronite_watch::settings::update(&d.ctx.app, edit) {
+        log::warn!("saving the Watch settings: {error:#}");
+        d.watch.notice = Some(format!("{error:#}").into());
+    }
+}
+
 /// Puts a metadata source in `place` (0 is asked first) or takes it out
 /// (`None`): the list is the priority, so one value says both.
 fn set_metadata_place(d: &mut SettingsPage, source: &str, place: Option<usize>, cx: &mut Context<SettingsPage>) {
-    let mut settings = heronite_watch::settings::read(&d.ctx.app);
-    placed(&mut settings.metadata_sources, source, place);
-    if let Err(error) = heronite_watch::settings::write(&d.ctx.app, &settings) {
-        log::warn!("saving the Watch settings: {error:#}");
-    }
+    change_settings(d, |settings| {
+        placed(&mut settings.metadata_sources, source, place);
+    });
     cx.notify();
 }
 
@@ -1059,14 +1064,12 @@ fn simkl_buttons(d: &SettingsPage, cx: &mut Context<SettingsPage>) -> Div {
 /// Turns a tracker on or off. On is also the first sync: the finished history
 /// already on this machine goes over once, then only what happens afterwards.
 fn set_tracker(d: &mut SettingsPage, id: &str, on: bool, cx: &mut Context<SettingsPage>) {
-    let mut settings = heronite_watch::settings::read(&d.ctx.app);
-    settings.trackers.retain(|tracker| tracker != id);
-    if on {
-        settings.trackers.push(id.to_owned());
-    }
-    if let Err(error) = heronite_watch::settings::write(&d.ctx.app, &settings) {
-        log::warn!("saving the Watch settings: {error:#}");
-    }
+    change_settings(d, |settings| {
+        settings.trackers.retain(|tracker| tracker != id);
+        if on {
+            settings.trackers.push(id.to_owned());
+        }
+    });
     d.watch.trackers = heronite_watch::trackers::enabled(&d.ctx.app);
     if on {
         // Switching it on *is* the first sync: the history already on this
@@ -1154,11 +1157,9 @@ fn tick_imports(d: &mut SettingsPage, cx: &mut Context<SettingsPage>) {
 /// A display choice: the library is written again on the way into Watch, without
 /// the placeholders the person would rather not see.
 fn set_hide_placeholders(d: &mut SettingsPage, hide: bool, cx: &mut Context<SettingsPage>) {
-    let mut settings = heronite_watch::settings::read(&d.ctx.app);
-    settings.hide_placeholders = hide;
-    if let Err(error) = heronite_watch::settings::write(&d.ctx.app, &settings) {
-        log::warn!("saving the Watch settings: {error:#}");
-    }
+    change_settings(d, |settings| {
+        settings.hide_placeholders = hide;
+    });
     cx.notify();
 }
 
@@ -1933,11 +1934,9 @@ fn remove_addon(d: &mut SettingsPage, index: usize, cx: &mut Context<SettingsPag
 /// A display choice, read where the Movies and Series tabs fetch: they refetch
 /// so anime appears or goes at once.
 fn set_hide_anime(d: &mut SettingsPage, hide: bool, cx: &mut Context<SettingsPage>) {
-    let mut settings = heronite_watch::settings::read(&d.ctx.app);
-    settings.hide_anime = hide;
-    if let Err(error) = heronite_watch::settings::write(&d.ctx.app, &settings) {
-        log::warn!("saving the Watch settings: {error:#}");
-    }
+    change_settings(d, |settings| {
+        settings.hide_anime = hide;
+    });
     crate::collection::watch_catalog::catalogs_changed();
     cx.notify();
 }
@@ -1958,17 +1957,15 @@ fn toggled(collections: &mut Vec<String>, id: &str, on: bool) {
 /// Turns a catalog source on or off. A catalog decides what the tabs list; it
 /// never touches the stream side, so nothing about playback changes.
 fn set_catalog_source(d: &mut SettingsPage, source: &str, on: bool, cx: &mut Context<SettingsPage>) {
-    let mut settings = heronite_watch::settings::read(&d.ctx.app);
-    if on {
-        if !settings.catalog_sources.iter().any(|id| id == source) {
-            settings.catalog_sources.push(source.to_owned());
+    change_settings(d, |settings| {
+        if on {
+            if !settings.catalog_sources.iter().any(|id| id == source) {
+                settings.catalog_sources.push(source.to_owned());
+            }
+        } else {
+            settings.catalog_sources.retain(|id| id != source);
         }
-    } else {
-        settings.catalog_sources.retain(|id| id != source);
-    }
-    if let Err(error) = heronite_watch::settings::write(&d.ctx.app, &settings) {
-        log::warn!("saving the Watch settings: {error:#}");
-    }
+    });
     crate::collection::watch_catalog::catalogs_changed();
     cx.notify();
 }
@@ -1976,23 +1973,19 @@ fn set_catalog_source(d: &mut SettingsPage, source: &str, on: bool, cx: &mut Con
 /// Turns a media provider's streams on or off. Its account and rails stay either
 /// way: only asking it for a stream is refused (`playback::enabled`).
 fn set_stream_source(d: &mut SettingsPage, provider: &str, on: bool, cx: &mut Context<SettingsPage>) {
-    let mut settings = heronite_watch::settings::read(&d.ctx.app);
-    settings.stream_providers.retain(|id| id != provider);
-    if on {
-        settings.stream_providers.push(provider.to_owned());
-    }
-    if let Err(error) = heronite_watch::settings::write(&d.ctx.app, &settings) {
-        log::warn!("saving the Watch settings: {error:#}");
-    }
+    change_settings(d, |settings| {
+        settings.stream_providers.retain(|id| id != provider);
+        if on {
+            settings.stream_providers.push(provider.to_owned());
+        }
+    });
     cx.notify();
 }
 
 fn toggle_service(d: &mut SettingsPage, cx: &mut Context<SettingsPage>) {
-    let mut settings = heronite_watch::settings::read(&d.ctx.app);
-    settings.stop_service_when_done = !settings.stop_service_when_done;
-    if let Err(error) = heronite_watch::settings::write(&d.ctx.app, &settings) {
-        log::warn!("saving the Watch settings: {error:#}");
-    }
+    change_settings(d, |settings| {
+        settings.stop_service_when_done = !settings.stop_service_when_done;
+    });
     cx.notify();
 }
 

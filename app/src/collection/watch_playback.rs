@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use heronite_data::paths::AppPaths;
 use heronite_data::CollectionGame;
 use heronite_i18n::{tr, trn};
 use heronite_watch::metadata::{Episode, TitleDetails, TitleRef};
@@ -468,8 +469,9 @@ impl CollectionView {
         self.watch_loading_done();
     }
 
-    /// Loads what the metadata sources know about `game`, once per title: the
-    /// facade answers from its week-long cache before it asks anyone.
+    /// Loads what is known about `game`, once per title: what this machine kept is
+    /// drawn at once, however old, and the sources are asked behind it when it is no
+    /// longer fresh.
     pub(super) fn watch_ensure_details(&mut self, game: &CollectionGame, cx: &mut Context<Self>) {
         let key = game.key.clone();
         if self.watch.playback.info.item.as_deref() == Some(key.as_str()) && !matches!(self.watch.playback.info.state, TitleState::Idle) {
@@ -486,116 +488,128 @@ impl CollectionView {
         // What the loaded record already draws: the cheap reason not to read the
         // projection again on every re-focus (`adopt_cached_art` reads it).
         let drawn = (game.game.art_cover.clone(), game.game.art_background.clone());
-        // What the log names: the title's own id (`stremio:tt0149460`), never the
-        // library key, whose `stremio_stremio:` prefix reads like a provider id.
-        let label = format!("{provider}:{id}");
         let title = TitleRef::new(&provider, &id, crate::fork::watch::sources::kind(game))
             .named(&game.title, crate::fork::watch::sources::year(game));
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    let details = heronite_watch::metadata::details(&app, &title)?;
-                    // Where the person stopped, read from the local records: offline
-                    // and free, and what the picker opens on.
-                    let resume = heronite_watch::progress::local(&app, &provider, &id).and_then(|progress| progress.video_id);
-                    // A catalogue can list a title with no poster (TMDB has none yet
-                    // for an unreleased show), and the card then draws the addon
-                    // host's id-derived guess — a 404 for an id it does not know.
-                    // The answer just cached usually has the picture: put it where
-                    // the card reads it. `true` means the projection changed, so the
-                    // page asks for the library again; the write happens once per
-                    // title, because the record carries the art after that.
-                    let offered = |current: &Option<String>, from_answer: &Option<String>| {
-                        from_answer.as_deref().is_some_and(|url| !url.trim().is_empty()) && current.as_deref() != from_answer.as_deref()
-                    };
-                    let fills = details
-                        .as_ref()
-                        .is_some_and(|details| offered(&drawn.0, &details.poster) || offered(&drawn.1, &details.background));
-                    let art = if fills {
-                        match heronite_watch::library::adopt_cached_art(&app, &title) {
-                            Ok(written) => written,
-                            Err(error) => {
-                                log::warn!("watch art: {provider}:{id}: {error:#}");
-                                false
-                            }
-                        }
-                    } else {
-                        false
-                    };
-                    Ok::<_, anyhow::Error>((details, resume, art))
+            let answer = move |details: Option<TitleDetails>, app: &AppPaths, title: &TitleRef| {
+                // Where the person stopped, read from the local records: offline
+                // and free, and what the picker opens on.
+                let resume = heronite_watch::progress::local(app, &title.provider, &title.id).and_then(|progress| progress.video_id);
+                let art = details.as_ref().is_some_and(|details| adopt_art(app, title, &drawn, details));
+                Answered { details, resume, art }
+            };
+            let kept = {
+                let (app, title, answer) = (app.clone(), title.clone(), answer.clone());
+                cx.background_spawn(async move {
+                    heronite_watch::metadata::kept(&app, &title).map(|(details, fresh)| (answer(Some(details), &app, &title), fresh))
                 })
+                .await
+            };
+            let (drawn_already, fresh) = kept.as_ref().map_or((false, false), |(_, fresh)| (true, *fresh));
+            if let Some((kept, _)) = kept {
+                this.update(cx, |this, cx| this.watch_details_landed(&key, Ok(kept), false, cx)).ok();
+            }
+            if fresh {
+                return;
+            }
+            let asked = cx
+                .background_spawn(
+                    async move { heronite_watch::metadata::details(&app, &title).map(|details| answer(details, &app, &title)) },
+                )
                 .await;
-            this.update(cx, |this, cx| {
-                // Another title took the page while this one loaded: a press
-                // that waited for these details waited for nothing, and must
-                // not play a trailer by itself when they are asked for again.
-                if this.watch.playback.info.item.as_deref() != Some(key.as_str()) {
-                    if this.watch.playback.trailer_pending.as_deref() == Some(key.as_str()) {
-                        this.watch.playback.trailer_pending = None;
-                    }
-                    if this.watch.playback.series_pending.as_deref() == Some(key.as_str()) {
-                        this.watch.playback.series_pending = None;
-                    }
-                    this.watch_loading_settle();
-                    return;
-                }
-                let mut art = false;
-                this.watch.playback.info.state = match result {
-                    Ok((Some(details), resume, written)) => {
-                        art = written;
-                        log::info!(
-                            target: "heronite_app",
-                            "watch details: {label} answered — similar {}, recommended {}",
-                            details.similar.len(),
-                            details.recommended.len()
-                        );
-                        this.watch.playback.info.resume = resume;
-                        // The new details decide which episode the picker opens on.
-                        this.watch.playback.pick = Pick::default();
-                        TitleState::Ready(Arc::new(details))
-                    }
-                    Ok((None, _, _)) => {
-                        log::info!(target: "heronite_app", "watch details: the sources know nothing about {key}");
-                        TitleState::Missing
-                    }
-                    Err(error) => {
-                        log::warn!(target: "heronite_app", "watch details: {key} could not be asked: {error:#}");
-                        TitleState::Failed
-                    }
-                };
-                // A trailer pressed on a cover asked for these details: it plays
-                // now, or says why it cannot. A failed answer is said here, so a
-                // press never asks the sources twice in a row.
-                if this.watch.playback.trailer_pending.as_deref() == Some(key.as_str()) {
-                    this.watch.playback.trailer_pending = None;
-                    if matches!(this.watch.playback.info.state, TitleState::Failed) {
-                        this.watch_loading_failed(tr!("Details unavailable right now."), cx);
-                    } else if let Some(game) = this.lib.as_ref().and_then(|lib| lib.get(&key)).cloned() {
-                        this.watch_play_trailer(&game, cx);
-                    }
-                }
-                // The same for Play on a series: its episode is known now.
-                if this.watch.playback.series_pending.as_deref() == Some(key.as_str()) {
-                    this.watch.playback.series_pending = None;
-                    if matches!(this.watch.playback.info.state, TitleState::Failed) {
-                        this.watch_loading_failed(tr!("Details unavailable right now."), cx);
-                    } else if let Some(game) = this.lib.as_ref().and_then(|lib| lib.get(&key)).cloned() {
-                        let video = this.watch_picked_video(&game);
-                        this.watch_start_picked(&game, video.as_deref(), cx);
-                    }
-                }
-                this.watch_loading_settle();
-                // The record gained a real picture: load the library again so the
-                // card draws it. Only on a write, which happens once per title;
-                // titles adopting art while the person browses share one reload.
-                if art {
-                    this.watch_reload_soon(cx);
-                }
-                cx.notify();
-            })
-            .ok();
+            this.update(cx, |this, cx| this.watch_details_landed(&key, asked, drawn_already, cx)).ok();
         })
         .detach();
+    }
+
+    /// Takes an answer about `key`. `again`: the page already draws what was kept,
+    /// so only better details change it, and the picked episode stays.
+    fn watch_details_landed(&mut self, key: &str, result: anyhow::Result<Answered>, again: bool, cx: &mut Context<Self>) {
+        // Another title took the page while this one loaded: a press that waited
+        // for these details waited for nothing, and must not play a trailer by
+        // itself when they are asked for again.
+        if self.watch.playback.info.item.as_deref() != Some(key) {
+            if self.watch.playback.trailer_pending.as_deref() == Some(key) {
+                self.watch.playback.trailer_pending = None;
+            }
+            if self.watch.playback.series_pending.as_deref() == Some(key) {
+                self.watch.playback.series_pending = None;
+            }
+            self.watch_loading_settle();
+            return;
+        }
+        let art = result.as_ref().is_ok_and(|answer| answer.art);
+        if again {
+            match result {
+                Ok(Answered { details: Some(details), .. }) => {
+                    let same = matches!(&self.watch.playback.info.state, TitleState::Ready(drawn) if **drawn == details);
+                    if !same {
+                        log::info!(target: "heronite_app", "watch details: {key} refreshed");
+                        let pick = &mut self.watch.playback.pick;
+                        if let (true, TitleState::Ready(drawn)) = (pick.item.as_deref() == Some(key), &self.watch.playback.info.state) {
+                            pick.selection = follow_selection(drawn, &details, pick.selection);
+                        }
+                        self.watch.playback.info.state = TitleState::Ready(Arc::new(details));
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    log::warn!(target: "heronite_app", "watch details: {key} could not be asked, keeping what is here: {error:#}")
+                }
+            }
+        } else {
+            self.watch.playback.info.state = match result {
+                Ok(Answered { details: Some(details), resume, .. }) => {
+                    log::info!(
+                        target: "heronite_app",
+                        "watch details: {key} answered — similar {}, recommended {}",
+                        details.similar.len(),
+                        details.recommended.len()
+                    );
+                    self.watch.playback.info.resume = resume;
+                    // The new details decide which episode the picker opens on.
+                    self.watch.playback.pick = Pick::default();
+                    TitleState::Ready(Arc::new(details))
+                }
+                Ok(_) => {
+                    log::info!(target: "heronite_app", "watch details: the sources know nothing about {key}");
+                    TitleState::Missing
+                }
+                Err(error) => {
+                    log::warn!(target: "heronite_app", "watch details: {key} could not be asked: {error:#}");
+                    TitleState::Failed
+                }
+            };
+        }
+        // A trailer pressed on a cover asked for these details: it plays now, or
+        // says why it cannot. A failed answer is said here, so a press never asks
+        // the sources twice in a row.
+        if self.watch.playback.trailer_pending.as_deref() == Some(key) {
+            self.watch.playback.trailer_pending = None;
+            if matches!(self.watch.playback.info.state, TitleState::Failed) {
+                self.watch_loading_failed(tr!("Details unavailable right now."), cx);
+            } else if let Some(game) = self.lib.as_ref().and_then(|lib| lib.get(key)).cloned() {
+                self.watch_play_trailer(&game, cx);
+            }
+        }
+        // The same for Play on a series: its episode is known now.
+        if self.watch.playback.series_pending.as_deref() == Some(key) {
+            self.watch.playback.series_pending = None;
+            if matches!(self.watch.playback.info.state, TitleState::Failed) {
+                self.watch_loading_failed(tr!("Details unavailable right now."), cx);
+            } else if let Some(game) = self.lib.as_ref().and_then(|lib| lib.get(key)).cloned() {
+                let video = self.watch_picked_video(&game);
+                self.watch_start_picked(&game, video.as_deref(), cx);
+            }
+        }
+        self.watch_loading_settle();
+        // The record gained a real picture: load the library again so the card
+        // draws it. Only on a write, which happens once per title; titles adopting
+        // art while the person browses share one reload.
+        if art {
+            self.watch_reload_soon(cx);
+        }
+        cx.notify();
     }
 
     /// The id of the title the page is open on: the page a keep belongs to, and
@@ -1765,6 +1779,35 @@ fn tab_pane(tab: DetailTab) -> Pane {
     }
 }
 
+/// What is known about a title, and what came with it.
+struct Answered {
+    details: Option<TitleDetails>,
+    /// The episode the person stopped in.
+    resume: Option<String>,
+    /// The library took a picture from it.
+    art: bool,
+}
+
+/// Puts the answer's pictures where the card reads them, and says whether that
+/// changed the library.
+///
+/// A catalogue can list a title with no poster (TMDB has none yet for an unreleased
+/// show), and the card then draws the addon host's id-derived guess, a 404 for an id
+/// it does not know. The answer just kept usually has the picture. The write happens
+/// once per title, because the record carries the art after that.
+fn adopt_art(app: &AppPaths, title: &TitleRef, drawn: &(Option<String>, Option<String>), details: &TitleDetails) -> bool {
+    let offered = |current: &Option<String>, from_answer: &Option<String>| {
+        from_answer.as_deref().is_some_and(|url| !url.trim().is_empty()) && current.as_deref() != from_answer.as_deref()
+    };
+    if !offered(&drawn.0, &details.poster) && !offered(&drawn.1, &details.background) {
+        return false;
+    }
+    heronite_watch::library::adopt_cached_art(app, title).unwrap_or_else(|error| {
+        log::warn!("watch art: {}:{}: {error:#}", title.provider, title.id);
+        false
+    })
+}
+
 /// Where a page opens, by its arrangement: **the details**, with the pad where
 /// that arrangement puts its content — the list beside the card (Stage, Stage
 /// Wide, Sheet), the card itself in Tabs (it is the only pane), or the marks in
@@ -1782,6 +1825,19 @@ fn watch_opening(style: crate::fork::watch::page_config::PageStyle) -> (DetailTa
 pub(super) fn picked_episode(details: &TitleDetails, selection: Selection) -> Option<&Episode> {
     let season = details.seasons().get(selection.season).copied()?;
     details.episodes_of(season).nth(selection.episode)
+}
+
+/// The same episode in newer details: a list that grew or lost a season moves its
+/// place, and the person picked the episode, not the place.
+fn follow_selection(old: &TitleDetails, new: &TitleDetails, selection: Selection) -> Selection {
+    let found = picked_episode(old, selection).and_then(|picked| {
+        let episode = new.episodes.iter().find(|episode| episode.id == picked.id)?;
+        Some(Selection {
+            season: new.seasons().iter().position(|season| *season == episode.season)?,
+            episode: new.episodes_of(episode.season).position(|other| other.id == picked.id)?,
+        })
+    });
+    found.unwrap_or_else(|| clamp_selection(new, selection))
 }
 
 /// Keeps a selection inside the seasons and episodes the source lists.
@@ -2119,5 +2175,14 @@ mod rails_tests {
         assert!(!rails.speak(), "the next one does not");
         rails.say();
         assert!(rails.spoke());
+    }
+
+    #[test]
+    fn the_picked_episode_stays_picked_when_the_list_is_refreshed() {
+        let episode = |season: u32, number: u32| Episode { id: format!("tt1:{season}:{number}"), season, number, ..Default::default() };
+        let old = TitleDetails { episodes: vec![episode(2, 1), episode(2, 2)], ..Default::default() };
+        let new = TitleDetails { episodes: vec![episode(1, 1), episode(2, 1), episode(2, 2)], ..Default::default() };
+        let moved = follow_selection(&old, &new, Selection { season: 0, episode: 1 });
+        assert_eq!(picked_episode(&new, moved).map(|episode| episode.id.as_str()), Some("tt1:2:2"));
     }
 }

@@ -226,16 +226,18 @@ pub fn enabled(app: &AppPaths) -> Vec<&'static str> {
 
 /// Turns one provider's automatic pull on or off.
 pub fn set_enabled(app: &AppPaths, provider: &str, on: bool) -> Result<()> {
-    let mut settings = heronite_watch_state::settings::read(app);
-    settings.import_providers.retain(|id| id != provider);
     if on {
-        settings.import_providers.push(provider.to_owned());
         // On means "bring what happened", not "resume where a previous pull
         // stopped": the whole history is fetched once, then the schedule keeps its
         // deltas. It is also the fix for anything a past pull got wrong.
         cursor::reset_baseline(app, provider)?;
     }
-    heronite_watch_state::settings::write(app, &settings)?;
+    heronite_watch_state::settings::update(app, |settings| {
+        settings.import_providers.retain(|id| id != provider);
+        if on {
+            settings.import_providers.push(provider.to_owned());
+        }
+    })?;
     log::info!("{provider}: import {} (the next pull fetches the whole history)", if on { "on" } else { "off" });
     Ok(())
 }

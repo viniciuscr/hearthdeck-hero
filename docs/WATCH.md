@@ -1110,6 +1110,10 @@ Envelope, source `stremio-core`:
 {"authKey":"…","collection":"libraryItem","changes":[LibraryItem]} // datastorePut
 ```
 
+- One title (its resume point, or the record a write merges into) is read with
+  `"ids":["tt…"],"all":false`. That form is **not** checked against a real account
+  yet, so an answer without the record is never proof there is none: before
+  creating one, the write reads the whole library.
 - Read path: `datastoreGet` with `all:true`; `datastoreMeta` is the cheap change
   detector (`[id, epoch_ms]` pairs).
 - Continue Watching predicate: `(!removed || temp) && time_offset > 0`.
@@ -1189,10 +1193,10 @@ Envelope, source `stremio-core`:
   the source says where to put it. Its chip is called **TMDB**: `discover` is the
   endpoint, not the catalogue.
 - TMDB answers TMDB ids, and the rest of Watch keys everything by IMDb id, so
-  each discover result costs one `/external_ids`. Those answers never change, so
+  each discover result costs one `/external_ids`. An id never changes, so
   they are kept under `<cache>/watch-catalog/ids/` (delete-safe), and the misses
   of a page go out four at a time instead of twenty in a row; a title TMDB has no
-  IMDb id for is remembered as such and never asked again.
+  IMDb id for is remembered as such for three days, then asked again.
 - The **discover fields** the panel offers are one choice each (◀ ▶ cycles,
   "All" = unset, for the optional ones): `genre` and `year` for both kinds, a
   **rating floor** (`vote_average.gte` 9+/8+/7+/6+, always with
@@ -1347,7 +1351,7 @@ series waits for its episode list first. The service has one state,
   entry (`MovieProgress::spot`); the title's position belongs to the episode the
   pointer names. An imported position is placed in its episode the same way.
 - A play starts from the **later** of the record here and Stremio's own (waited for
-  4 s at most, so offline still plays). The position is saved here every 20 s while
+  1.5 s at most, and then takes what it said at the last refresh, so offline still plays). The position is saved here every 20 s while
   it plays and when it ends; Stremio is written once, at the end and last.
 - A record created at Stremio carries the title's kind; a show an older build
   created as a movie is read, and repaired on the next write, as a series.
@@ -1607,5 +1611,22 @@ current crate map.
   from a fault: `AddonClient::details` maps 404 to `None` and any other status
   to `HttpStatus`. The film page's facts come from `TitleDetails`; the cache
   keeps an answer for a week.
-
-
+- **2026-12-22, local first.** Every screen draws what this machine has and asks
+  behind it; nothing waits on a remote answer that a kept one can stand in for.
+  - **The home** is refreshed source by source. One that fails is logged, its last
+    titles stay (`Missed`), and it is asked again after 30 s instead of two
+    minutes. Where a source did answer, the answer replaces what it said before: a
+    film finished on the phone leaves Continue watching. The app reloads only when
+    the files changed.
+  - **The catalogue tabs** open on the lists the sources declared last time
+    (`watch-catalog/declared.json`) and on the first catalogue's titles still in
+    the projection, then replace them when the page lands. A page that cannot be
+    had is tried every 20 s, said once, and not at all while kept titles show. A
+    search starts with matches in the library. Only the last catalogue browsed per
+    tab is kept.
+  - **A title page** draws its kept details however old, and asks when they are
+    over a week old, or half an hour if a source was missing from the answer.
+  - **Streams** have to be asked for: all addons at once (8 at a time), 8 s per
+    request. An account that cannot be read leaves the addons added by URL.
+  - **Settings** change through `settings::update`, under the file's lock; a file
+    that cannot be read is left alone and the switch says so.

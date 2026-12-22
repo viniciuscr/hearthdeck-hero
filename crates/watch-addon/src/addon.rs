@@ -5,6 +5,7 @@
 //! configuration, so they are never quoted in an error or a log line.
 
 use anyhow::{anyhow, Context, Result};
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
@@ -24,6 +25,29 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+/// The entries that can be read. One odd entry must not cost the person the
+/// rest of a list, so it is skipped; only the count is logged, never its content.
+pub fn decode_entries<T: DeserializeOwned>(entries: Vec<Value>, what: &str) -> Vec<T> {
+    let total = entries.len();
+    let decoded: Vec<T> = entries.into_iter().filter_map(|entry| serde_json::from_value(entry).ok()).collect();
+    if decoded.len() < total {
+        log::warn!("watch: skipped {} of {total} unreadable {what} entries", total - decoded.len());
+    }
+    decoded
+}
+
+/// A list read entry by entry ([`decode_entries`]); `null` is an empty list, and
+/// anything that is not a list is still an error.
+pub fn lenient_list<'de, D, T>(deserializer: D) -> std::result::Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let entries: Vec<Value> = null_as_default(deserializer)?;
+    let what = std::any::type_name::<T>().rsplit("::").next().unwrap_or_default();
+    Ok(decode_entries(entries, what))
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
@@ -33,11 +57,11 @@ pub struct Manifest {
     pub name: String,
     #[serde(default, deserialize_with = "null_as_default")]
     pub resources: Vec<Value>,
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "lenient_list")]
     pub types: Vec<String>,
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "lenient_list")]
     pub catalogs: Vec<Catalog>,
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "lenient_list")]
     pub id_prefixes: Vec<String>,
 }
 
@@ -82,13 +106,13 @@ pub struct MetaPreview {
     /// catalogue has no added date, so this is what "New" measures.
     #[serde(default)]
     pub released: Option<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_list")]
     pub genres: Vec<String>,
     /// The protocol spells the same list `genres`, and catalogues in the wild
     /// send `genre` (Cinemeta does both, on different entries). The same
     /// tolerance [`MetaDetails`] keeps: a source's spelling is not the
     /// screens', and the projection stores one list either way.
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "lenient_list")]
     pub genre: Vec<String>,
     #[serde(default)]
     pub runtime: Option<Value>,
@@ -200,12 +224,12 @@ pub struct MetaDetails {
     pub awards: Option<String>,
     #[serde(default)]
     pub status: Option<Value>,
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "lenient_list")]
     pub videos: Vec<MetaVideo>,
     /// Trailers, teasers and clips: the page a person opens and a still for the
     /// card. Standard Stremio protocol (`trailers: [{ source, type }]`), which
     /// Anime Kitsu and Cinemeta send.
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "lenient_list")]
     pub trailers: Vec<MetaTrailer>,
     #[serde(default)]
     pub poster: Option<String>,
@@ -427,7 +451,8 @@ impl<'a> AddonClient<'a> {
         let body = self.http.get(&self.catalog_url(kind, id, extra)?)?;
         let value: Value = serde_json::from_slice(&body).context("addon catalog")?;
         let metas = value.get("metas").ok_or_else(|| anyhow!("addon catalog answered without metas"))?;
-        serde_json::from_value(metas.clone()).context("addon catalog metas")
+        let entries: Vec<Value> = serde_json::from_value(metas.clone()).context("addon catalog metas")?;
+        Ok(decode_entries(entries, "catalog"))
     }
 
     /// The URL [`catalog`](Self::catalog) asks.
@@ -469,7 +494,8 @@ impl<'a> AddonClient<'a> {
         };
         let value: Value = serde_json::from_slice(&body).context("addon stream")?;
         let streams = value.get("streams").ok_or_else(|| anyhow!("addon stream answered without a streams list"))?;
-        let streams: Vec<Stream> = serde_json::from_value(streams.clone()).context("addon streams")?;
+        let entries: Vec<Value> = serde_json::from_value(streams.clone()).context("addon streams")?;
+        let streams: Vec<Stream> = decode_entries(entries, "stream");
         Ok(StreamAnswer::Streams(streams.into_iter().map(|stream| stream.into_choice(&self.id)).collect()))
     }
 
@@ -747,6 +773,39 @@ mod tests {
         assert_eq!(details(&transport, "movie", "tt1"), None);
         let transport = Stub(Answer::Body(r#"{"meta":{"id":"tt1","type":"movie"}}"#));
         assert_eq!(details(&transport, "movie", "tt1"), None, "a meta without a name says nothing");
+    }
+
+    #[test]
+    fn one_unreadable_stream_does_not_cost_the_others() {
+        let transport = Stub(Answer::Body(r#"{"streams":[{"title":"bad","fileIdx":"first"},7,{"title":"good","fileIdx":0}]}"#));
+        let StreamAnswer::Streams(streams) = client(&transport).stream("movie", "tt1").unwrap() else {
+            panic!("a list is a stream answer");
+        };
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[0].description.as_deref(), Some("good"));
+        let transport = Stub(Answer::Body(r#"{"streams":"none"}"#));
+        assert!(client(&transport).stream("movie", "tt1").is_err(), "not a list at all is still a fault");
+    }
+
+    #[test]
+    fn one_unreadable_catalogue_entry_does_not_cost_the_page() {
+        let transport = Stub(Answer::Body(r#"{"metas":[{"name":"no id"},null,{"id":"tt1","genres":null}]}"#));
+        let metas = client(&transport).catalog("movie", "top", &[]).unwrap();
+        assert_eq!(metas.len(), 1);
+        assert_eq!(metas[0].id, "tt1");
+        let transport = Stub(Answer::Body(r#"{"metas":{}}"#));
+        assert!(client(&transport).catalog("movie", "top", &[]).is_err());
+    }
+
+    #[test]
+    fn one_unreadable_entry_does_not_cost_a_manifest_or_a_meta() {
+        let manifest: Manifest = serde_json::from_str(r#"{"types":["movie",3],"catalogs":["odd",{"type":"movie","id":"top"}]}"#).unwrap();
+        assert_eq!(manifest.types, ["movie"]);
+        assert_eq!(manifest.catalogs.len(), 1);
+        let body = r#"{"meta":{"name":"A Show","videos":[{"season":"one"},{"season":1,"number":1}],"trailers":[5]}}"#;
+        let details = details(&Stub(Answer::Body(body)), "series", "tt1").expect("the meta answers");
+        assert_eq!(details.episodes.len(), 1);
+        assert!(details.trailers.is_empty());
     }
 
     #[test]

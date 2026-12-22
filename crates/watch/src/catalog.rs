@@ -60,6 +60,72 @@ pub fn catalogs(app: &AppPaths, provider: &str) -> Result<Vec<CatalogDescriptor>
     catalogs_with(&http, app, provider)
 }
 
+/// What the enabled sources declare, in their order: `(source id, catalog)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Declared {
+    pub catalogs: Vec<(String, CatalogDescriptor)>,
+    /// A source could not be asked. What it declared last time is in `catalogs`,
+    /// when there was a last time.
+    pub missed: bool,
+}
+
+/// Where the last lists are kept, beside the catalogue's other cache.
+fn declared_path(app: &AppPaths) -> PathBuf {
+    app.cache.join(heronite_watch_state::catalog_cache::ROOT).join("declared.json")
+}
+
+type DeclaredFile = std::collections::BTreeMap<String, Vec<CatalogDescriptor>>;
+
+/// What the enabled sources declared last time. No network: a tab opens on this and
+/// asks behind it.
+pub fn declared_kept(app: &AppPaths, ids: &[String]) -> Vec<(String, CatalogDescriptor)> {
+    let file: DeclaredFile = heronite_data::json_store::read(&declared_path(app)).unwrap_or_default();
+    listed(&file, ids)
+}
+
+fn listed(file: &DeclaredFile, ids: &[String]) -> Vec<(String, CatalogDescriptor)> {
+    ids.iter().flat_map(|id| file.get(id).into_iter().flatten().map(move |catalog| (id.clone(), catalog.clone()))).collect()
+}
+
+/// Asks the enabled sources what they declare, and keeps it.
+pub fn declared(app: &AppPaths, ids: &[String]) -> Declared {
+    declared_by(app, ids, &|id| catalogs(app, id))
+}
+
+fn declared_by(app: &AppPaths, ids: &[String], ask: &dyn Fn(&str) -> Result<Vec<CatalogDescriptor>>) -> Declared {
+    let mut file: DeclaredFile = heronite_data::json_store::read(&declared_path(app)).unwrap_or_default();
+    let before = file.clone();
+    let mut missed = false;
+    let ids: Vec<String> = enabled(ids).iter().map(|source| source.descriptor().id.to_owned()).collect();
+    for id in &ids {
+        match ask(id) {
+            Ok(catalogs) => _ = file.insert(id.clone(), catalogs),
+            // One source failing (a missing key, an outage) must not take the
+            // others' catalogs away, nor its own from last time.
+            Err(error) => {
+                log::warn!("watch catalogs {id}: {error:#}");
+                missed = true;
+            }
+        }
+    }
+    if file != before {
+        if let Err(error) = heronite_data::json_store::write(&declared_path(app), &file) {
+            log::warn!("watch catalogs: keeping what the sources declare: {error:#}");
+        }
+    }
+    Declared { catalogs: listed(&file, &ids), missed }
+}
+
+/// The ids a feed's pages left in the library, from this run or an earlier one. No
+/// network: what a tab draws while its first page is asked for.
+pub fn kept_feed(app: &AppPaths, source: &str, request: &CatalogRequest) -> Vec<String> {
+    use heronite_watch_core::title::RailMark;
+    let key = feed_key(source, request);
+    let listed = |mark: &RailMark| matches!(mark, RailMark::Feed { catalog, .. } if *catalog == key);
+    let titles = collection::titles(&app.cache.join(collection::ROOT));
+    titles.into_iter().filter(|title| title.rails.iter().any(listed)).map(|title| title.key.id.as_str().to_owned()).collect()
+}
+
 /// [`catalogs`] with an injected transport, for tests.
 pub fn catalogs_with(http: &dyn Transport, app: &AppPaths, source: &str) -> Result<Vec<CatalogDescriptor>> {
     let credentials = StoreCredentials::new(app);
@@ -81,6 +147,11 @@ pub fn feed_key(source: &str, request: &CatalogRequest) -> String {
     let mut key = format!("{}:{source}:{}:{:?}", request.kind, request.catalog.trim(), request.sort);
     for (id, value) in &request.filters {
         key.push_str(&format!(";{id}={value}"));
+    }
+    // A search's titles are not the catalogue's: kept under its key, they would be
+    // what the tab opens on next time.
+    if let Some(query) = &request.search {
+        key.push_str(&format!(";search={query}"));
     }
     key
 }
@@ -780,5 +851,45 @@ mod tests {
         let (page, added) = more_with(&fake, &app, "cinemeta", &request).unwrap();
         assert_eq!(page.items.len(), 2);
         assert_eq!(added, 0);
+    }
+
+    #[test]
+    fn a_source_out_of_reach_keeps_the_catalogs_it_declared() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppPaths { config: dir.path().join("config"), cache: dir.path().join("cache") };
+        let ids = ["cinemeta".to_owned(), "tmdb".to_owned()];
+        let one = |id: &str| CatalogDescriptor {
+            id: format!("{id}-top"),
+            name: "Top".into(),
+            kind: "movie".into(),
+            sorts: Vec::new(),
+            filters: Vec::new(),
+            search: true,
+            paging: true,
+        };
+        assert!(declared_kept(&app, &ids).is_empty(), "nothing was ever asked");
+        let first = declared_by(&app, &ids, &|id| Ok(vec![one(id)]));
+        assert!(!first.missed && first.catalogs.len() == 2);
+        let offline = declared_by(&app, &ids, &|_| anyhow::bail!("no network"));
+        assert!(offline.missed, "asked again later");
+        assert_eq!(offline.catalogs, first.catalogs, "and the tabs still open");
+        assert_eq!(declared_kept(&app, &ids[1..]), [("tmdb".to_owned(), one("tmdb"))], "a source that is off is not listed");
+    }
+
+    #[test]
+    fn a_feed_is_found_again_in_the_library_and_a_search_is_not_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppPaths { config: dir.path().join("config"), cache: dir.path().join("cache") };
+        let feed = CatalogRequest { catalog: "top".into(), ..CatalogRequest::first("movie") };
+        let search = CatalogRequest { search: Some("matrix".into()), ..feed.clone() };
+        let page = |id: &str, request: &CatalogRequest| {
+            let related =
+                heronite_watch_core::metadata::Related { id: id.into(), kind: "movie".into(), name: id.into(), ..Default::default() };
+            crate::metadata::related_title(&related)
+                .listed(heronite_watch_core::title::RailMark::feed("cinemeta", &feed_key("cinemeta", request)))
+        };
+        collection::append(&app.cache.join(collection::ROOT), &[page("tt1", &feed), page("tt2", &search)]).unwrap();
+        assert_eq!(kept_feed(&app, "cinemeta", &feed), ["tt1"]);
+        assert!(kept_feed(&app, "tmdb", &feed).is_empty(), "another source's feed is another feed");
     }
 }

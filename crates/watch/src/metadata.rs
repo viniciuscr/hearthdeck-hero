@@ -77,6 +77,14 @@ fn sources_for(ids: &[String], title: &TitleRef) -> Vec<&'static dyn WatchMetada
 /// and its two rails).
 const ANIME_SOURCES: [&str; 2] = ["kitsu", "anilist"];
 
+/// What this machine already knows about `title`, however old, and whether that is
+/// still fresh. No network: a page draws this at once and asks behind it.
+pub fn kept(app: &AppPaths, title: &TitleRef) -> Option<(TitleDetails, bool)> {
+    let cached = cache::read(&app.cache.join(cache::ROOT), title, &sources_key(app))?;
+    let fresh = cached.is_fresh(Utc::now()) && cached.is_current();
+    Some((cached.details, fresh))
+}
+
 /// The details of `title`, from the cache or the sources.
 pub fn details(app: &AppPaths, title: &TitleRef) -> Result<Option<TitleDetails>> {
     let http = UreqTransport::new();
@@ -124,9 +132,14 @@ pub fn details_with(http: &dyn Transport, app: &AppPaths, title: &TitleRef) -> R
     // A source that needs a key (TMDB) reads its own entry; Cinemeta ignores it.
     let credentials = heronite_watch_state::store::StoreCredentials::new(app);
     let enabled = sources_for(&heronite_watch_state::settings::read(app).metadata_sources, title);
-    match heronite_watch_metadata::details(&enabled, &MetaCtx::with(http, &credentials), title) {
-        Ok(Some(answer)) => {
-            if let Err(error) = cache::write(&root, title, &sources, &answer, Utc::now()) {
+    match heronite_watch_metadata::answer(&enabled, &MetaCtx::with(http, &credentials), title) {
+        Ok(Some(heronite_watch_metadata::Answer { details: mut answer, partial })) => {
+            // What the missing source said last time still stands.
+            if let Some(known) = cached.filter(|_| partial) {
+                answer.merge(known.details);
+            }
+            let kept = cache::CachedDetails { schema: cache::SCHEMA, fetched_at: Utc::now(), partial, details: answer.clone() };
+            if let Err(error) = cache::keep(&root, title, &sources, kept) {
                 log::warn!("watch details: {error:#}");
             }
             Ok(Some(answer))
@@ -176,5 +189,24 @@ mod tests {
             heronite_watch_core::title::TitleId::imdb("kitsu:42"),
             "a non-IMDb id stays in its provider's space, which is the shape the projection reads back"
         );
+    }
+
+    #[test]
+    fn a_page_has_what_is_kept_however_old_and_knows_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppPaths { config: dir.path().join("config"), cache: dir.path().join("cache") };
+        let title = TitleRef::new("stremio", "tt1", "movie");
+        assert!(kept(&app, &title).is_none());
+        let root = app.cache.join(cache::ROOT);
+        let details = TitleDetails { name: "A Film".into(), ..TitleDetails::default() };
+        let keep = |partial: bool, age: chrono::Duration| {
+            let answer = cache::CachedDetails { schema: cache::SCHEMA, fetched_at: Utc::now() - age, partial, details: details.clone() };
+            cache::keep(&root, &title, &sources_key(&app), answer).unwrap();
+            kept(&app, &title).expect("kept").1
+        };
+        assert!(keep(false, chrono::Duration::days(1)));
+        assert!(!keep(false, chrono::Duration::days(30)), "drawn, and asked again behind it");
+        assert!(keep(true, chrono::Duration::minutes(5)));
+        assert!(!keep(true, chrono::Duration::days(1)), "an answer with a source missing is not kept for a week");
     }
 }

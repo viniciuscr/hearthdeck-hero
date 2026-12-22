@@ -60,6 +60,18 @@ pub fn enabled(ids: &[String]) -> Vec<&'static dyn WatchMetadataSource> {
 /// error) is set aside and the next is tried: a broken source must not hide the
 /// others. When none answers, the first failure is what the caller sees.
 pub fn details(sources: &[&'static dyn WatchMetadataSource], ctx: &MetaCtx<'_>, title: &TitleRef) -> Result<Option<TitleDetails>> {
+    Ok(answer(sources, ctx, title)?.map(|answer| answer.details))
+}
+
+/// A merged answer, and whether it is all of it.
+pub struct Answer {
+    pub details: TitleDetails,
+    /// A source could not be asked: what it knows is not in here.
+    pub partial: bool,
+}
+
+/// [`details`], saying whether a source is missing from the answer.
+pub fn answer(sources: &[&'static dyn WatchMetadataSource], ctx: &MetaCtx<'_>, title: &TitleRef) -> Result<Option<Answer>> {
     if !title.is_complete() {
         return Ok(None);
     }
@@ -87,7 +99,7 @@ pub fn details(sources: &[&'static dyn WatchMetadataSource], ctx: &MetaCtx<'_>, 
         }
     }
     match merged {
-        Some(details) => Ok(Some(details)),
+        Some(details) => Ok(Some(Answer { details, partial: failure.is_some() })),
         None => match failure {
             Some(error) => Err(error),
             None => Ok(None),

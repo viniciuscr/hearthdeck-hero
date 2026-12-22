@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
 
-use heronite_watch_addon::addon::Manifest;
+use heronite_watch_addon::addon::{decode_entries, Manifest};
 use heronite_watch_core::auth::AuthKey;
 use heronite_watch_core::http::Transport;
 
@@ -80,7 +80,7 @@ impl AddonDescriptor {
 /// bare array kept for older answers.
 #[derive(Deserialize)]
 struct AddonCollection {
-    #[serde(default, deserialize_with = "heronite_watch_addon::addon::null_as_default")]
+    #[serde(default, deserialize_with = "heronite_watch_addon::addon::lenient_list")]
     addons: Vec<AddonDescriptor>,
 }
 
@@ -96,8 +96,8 @@ pub fn addon_collection(http: &dyn Transport, api: &Url, key: &AuthKey) -> Resul
     }
     let result =
         value.get("result").filter(|result| !result.is_null()).ok_or_else(|| anyhow!("addonCollectionGet answered without a result"))?;
-    if result.is_array() {
-        return serde_json::from_value(result.clone()).context("addon collection");
+    if let Some(entries) = result.as_array() {
+        return Ok(decode_entries(entries.clone(), "addon"));
     }
     let collection: AddonCollection = serde_json::from_value(result.clone()).context("addon collection")?;
     Ok(collection.addons)
@@ -199,6 +199,18 @@ mod tests {
         let api = Url::parse("https://api.strem.io/api/").unwrap();
         let addons = addon_collection(&Post(r#"{"result":{"addons":null}}"#.into()), &api, &AuthKey::new("key")).unwrap();
         assert!(addons.is_empty());
+    }
+
+    #[test]
+    fn one_unreadable_addon_does_not_cost_the_collection() {
+        let api = Url::parse("https://api.strem.io/api/").unwrap();
+        for result in [format!(r#"{{"result":{{"addons":[{{"manifest":"odd"}},{ADDON}]}}}}"#), format!(r#"{{"result":[7,{ADDON}]}}"#)] {
+            let addons = addon_collection(&Post(result), &api, &AuthKey::new("key")).unwrap();
+            assert_eq!(addons.len(), 1);
+            assert!(addons[0].serves("stream"));
+        }
+        let odd = Post(r#"{"result":{"addons":"none"}}"#.into());
+        assert!(addon_collection(&odd, &api, &AuthKey::new("key")).is_err(), "not a list at all is still a fault");
     }
 
     #[test]
