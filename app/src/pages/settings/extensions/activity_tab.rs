@@ -208,7 +208,7 @@ fn collect_contributions(ext_id: &str, c: &Contributes) -> Vec<UiContribItem> {
         let Some(route) = p.replaced() else { continue };
         out.push(UiContribItem {
             slots: one(Contribution::Replace, route.id()),
-            kind_label: tr!("Takes the place of this page of Hearthdeck Hero"),
+            kind_label: tr!("Takes the place of this page of Heronite"),
             title: crate::pages::Page::of_route(route).title().to_owned(),
             detail: Some(format!("{} \u{b7} {}", route.id(), p.label)),
         });

@@ -499,7 +499,7 @@ fn polish_plural_catalog() -> &'static PolishPluralCatalog {
 pub fn plural_key<T: Count + std::fmt::Display>(n: &T, one: &'static str, other: &'static str) -> &'static str {
     if current() == Lang::Pl {
         if let Some(forms) = polish_plural_catalog().get(one).and_then(|pairs| pairs.get(other)) {
-            return &forms[polish_plural_index(&n.to_string())];
+            return branded(&forms[polish_plural_index(&n.to_string())]);
         }
     }
 
