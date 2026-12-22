@@ -752,7 +752,7 @@ impl CollectionView {
         if crate::console::active() {
             self.console_notify(text, error, cx);
         } else {
-            self.watch_notify(text, error, cx);
+            self.show_toast(text, error, cx);
         }
     }
 
@@ -1643,6 +1643,16 @@ mod tests {
     use super::*;
     // `gpui_kit::*` brings gpui's `test` macro into scope.
     use core::prelude::v1::test;
+
+    /// The view cannot be built in a unit test, so this reads the source: the
+    /// desktop branch once called `watch_notify` itself and never returned.
+    #[test]
+    fn a_notice_ends_in_a_toast_or_a_console_card() {
+        let source = include_str!("watch_playback.rs");
+        let body = source.split("fn watch_notify(").nth(1).and_then(|rest| rest.split("\n    }\n").next()).unwrap();
+        assert!(body.contains("self.console_notify(") && body.contains("self.show_toast("), "{body}");
+        assert!(!body.contains("self.watch_notify("), "it must not call itself: {body}");
+    }
 
     #[test]
     fn a_page_opens_on_its_details_and_the_pad_goes_where_the_style_puts_the_content() {
