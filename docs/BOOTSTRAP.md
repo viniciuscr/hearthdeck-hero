@@ -250,7 +250,9 @@ not write stops the run instead.
 run the console and nothing else. Without the flag the script asks; with `-y`
 it never takes the rights away on its own.
 
-It refuses, and keeps the rights, unless another account is in `wheel` **and**
+It refuses, and keeps the rights, unless another account is in `wheel`,
+can log in (a password that is set, a real shell, not expired; an SSH key alone
+does not count, because `sudo` asks for the password) **and**
 `%wheel` can actually `sudo` in `/etc/sudoers` or `/etc/sudoers.d`. Create that
 account first:
 

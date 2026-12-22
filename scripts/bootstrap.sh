@@ -277,7 +277,7 @@ write_secret() {
   fi
   if [[ -e $path && $(stat -c %U "$path" 2>/dev/null || true) != "$user" ]]; then
     warn "$path belongs to another account: giving it back to $user"
-    run chown "$user:$group" "$path"
+    run chown -h "$user:$group" "$path"
   fi
   if ! tmp=$(run_as "$user" mktemp "$dir/.hearthdeck-bootstrap.XXXXXX" 2>/dev/null); then
     warn "could not write beside $path as $user"
@@ -342,6 +342,12 @@ commit_file() {
       chown -- "$owner" "$target" 2>/dev/null || true
       mv -f -- "$target" "$path"
       HD_WROTE=1
+      return 0
+    fi
+    if through_symlink "$owner_user" "$dir"; then
+      # Root would write wherever the account pointed the link.
+      warn "$owner_user cannot write $path, which is reached through a symlink; left as it is"
+      rm -f -- "$tmp"
       return 0
     fi
     warn "could not write beside $path as $owner_user; writing it as root and handing it back"
@@ -478,8 +484,12 @@ user_has_password() {
 # keeps working. Every missing component between the home and PATH is created
 # for USER, and one found in the wrong hands is handed back (folders only, so
 # what is inside keeps its owner; a symlink or a plain file is left alone).
+#
+# Below a symlink root changes nothing: the account chooses where its links
+# point, and `~/.local -> /usr` would otherwise hand it `/usr/share`. What is
+# missing there is created as the account, with the rights it already has.
 ensure_user_dir() {
-  local user="$1" path="$2" mode="${3:-0755}" group home p owner
+  local user="$1" path="$2" mode="${3:-0755}" group home p owner linked=0
   group=$(id -gn "$user")
   home=$(home_or_default "$user")
   local -a chain=("$path")
@@ -495,6 +505,7 @@ ensure_user_dir() {
     if [[ -L $p ]]; then
       # A dotfiles manager's symlink: the account's, and not ours to rewrite.
       [[ $p == "$path" ]] && info "$p is a symlink; left as it is"
+      linked=1
       continue
     fi
     if [[ -e $p && ! -d $p ]]; then
@@ -504,14 +515,36 @@ ensure_user_dir() {
     if [[ -d $p ]]; then
       owner=$(stat -c %U "$p" 2>/dev/null || true)
       [[ $owner == "$user" ]] && continue
+      if [[ $linked -eq 1 ]]; then
+        warn "$p is reached through a symlink and belongs to ${owner:-another user}; left as it is"
+        continue
+      fi
       warn "$p belongs to ${owner:-another user}, not $user: giving it back"
-      run chown "$user:$group" "$p"
+      run chown -h "$user:$group" "$p"
       note "gave $p back to $user"
       continue
     fi
-    run install -d -o "$user" -g "$group" -m "$mode" "$p"
+    if [[ $linked -eq 1 ]]; then
+      if ! as_user "$user" mkdir -m "$mode" -- "$p"; then
+        warn "$user cannot create $p, which is reached through a symlink; left as it is"
+        return 0
+      fi
+    else
+      run install -d -o "$user" -g "$group" -m "$mode" "$p"
+    fi
     note "created $p for $user"
   done
+}
+
+# through_symlink USER PATH — a component of PATH below USER's home is a symlink.
+through_symlink() {
+  local home p="$2"
+  home=$(home_or_default "$1")
+  while [[ $p == "$home"/* && $p != "$home" ]]; do
+    [[ -L $p ]] && return 0
+    p=$(dirname -- "$p")
+  done
+  return 1
 }
 
 # ensure_user_base_dirs USER — the account's XDG base folders (`~/.config`,
@@ -668,6 +701,25 @@ other_wheel_members() {
     while IFS= read -r member; do
       [[ -n $member && $member != "$self" ]] && printf '%s\n' "$member"
     done
+}
+
+# can_log_in USER — USER has a password that works, an account that has not
+# expired and a real shell. A member of wheel without them administers nothing.
+can_log_in() {
+  local user="$1" shell expires
+  user_has_password "$user" || return 1
+  expires=$(getent shadow "$user" 2>/dev/null | cut -d: -f8)
+  if [[ $expires =~ ^[0-9]+$ ]] && ((expires <= $(date +%s) / 86400)); then
+    return 1
+  fi
+  shell=$(getent passwd "$user" 2>/dev/null | cut -d: -f7)
+  # An empty field means /bin/sh.
+  shell="${shell:-/bin/sh}"
+  [[ -x $shell && ! -d $shell ]] || return 1
+  case "${shell##*/}" in
+    nologin | false | true) return 1 ;;
+  esac
+  return 0
 }
 
 wheel_can_sudo() {
@@ -2157,14 +2209,22 @@ step_simkl() {
 step_lockdown() {
   section "Lockdown"
   local user="$HD_APP_USER"
-  local -a others=()
+  local -a others=() members=()
+  local member
 
   if ! user_in_group "$user" wheel; then
     ok "$user is not an administrator"
     return 0
   fi
 
-  mapfile -t others < <(other_wheel_members "$user")
+  mapfile -t members < <(other_wheel_members "$user")
+  for member in "${members[@]}"; do
+    if can_log_in "$member"; then
+      others+=("$member")
+    else
+      warn "$member is in wheel but cannot log in (no usable password or shell, or expired): not counted"
+    fi
+  done
   if [[ ${#others[@]} -eq 0 ]] || ! wheel_can_sudo; then
     warn "not removing $user from wheel: no other account could administer this machine"
     warn "create one first, for example: sudo useradd -m -G wheel operator && sudo passwd operator"

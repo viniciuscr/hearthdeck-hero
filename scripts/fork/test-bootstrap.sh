@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the bootstrap's temporary sudo rule without root and without touching the
+# Checks the bootstrap's root-only decisions without root and without touching the
 # machine: the script is sourced as a library, with the rule in a scratch folder.
 set -euo pipefail
 
@@ -47,4 +47,49 @@ run '
   [[ ! -e $HD_SUDO_DROPIN ]] || exit 8
 ' >/dev/null || fail "step_aur (status $?)"
 
-echo "bootstrap: the temporary sudo rule is cleaned up"
+# Folders below a link the account made: root neither takes nor gives anything
+# there. `stat` says root for everything, so any hand-over would show.
+home="$scratch/home"
+mkdir -p "$home/.config" "$scratch/system/share"
+ln -s "$scratch/system" "$home/.local"
+export TEST_HOME="$home"
+stubs='
+  me=$(id -un)
+  home_or_default() { printf "%s\n" "$TEST_HOME"; }
+  stat() { echo root; }
+  chown() { printf "%s\n" "${@: -1}" >>"$TEST_HOME.chowned"; }
+'
+run "$stubs"'ensure_user_dir "$me" "$TEST_HOME/.local/share/app"; ensure_user_dir "$me" "$TEST_HOME/.config"' >/dev/null 2>&1 ||
+  fail "a linked folder stopped the run"
+[[ $(cat "$home.chowned") == "$home/.config" ]] || fail "ownership changed through a link: $(cat "$home.chowned")"
+[[ -d $scratch/system/share/app ]] || fail "a dotfiles link no longer gets its folders"
+
+# A place the account cannot write: root does not write there for it.
+run "$stubs"'
+  run_as() { return 1; }
+  WORK_DIR=$TEST_HOME; echo x >"$TEST_HOME/new"
+  commit_file "$TEST_HOME/.local/share/app/file" "$TEST_HOME/new" "$me:$me"
+' >/dev/null 2>&1 || fail "an unwritable link stopped the run"
+[[ ! -e $scratch/system/share/app/file ]] || fail "root wrote through the link"
+
+# Lockdown counts only administrators who can log in.
+lockdown='
+  user_in_group() { return 0; }
+  wheel_can_sudo() { return 0; }
+  other_wheel_members() { echo operator; }
+  gpasswd() { : >"$TEST_HOME.locked"; }
+  passwd() { echo "operator $STATE 2026-01-01 0 99999 7 -1"; }
+  getent() { [[ $1 == shadow ]] && echo "operator:x:1:0:99999:7::$EXPIRES:" || echo "operator:x:1001:1001::/home/operator:$LOGIN"; }
+  LOCKDOWN=1; HD_APP_USER=tv; step_lockdown
+'
+lock() {
+  rm -f -- "$home.locked"
+  STATE=$1 LOGIN=$2 EXPIRES=$3 run "$lockdown" >/dev/null 2>&1 || fail "lockdown (status $?)"
+  [[ -e $home.locked ]]
+}
+lock P /bin/bash "" || fail "a working administrator was not counted"
+if lock L /bin/bash ""; then fail "an administrator without a password was counted"; fi
+if lock P /usr/bin/nologin ""; then fail "an administrator without a shell was counted"; fi
+if lock P /bin/bash 1; then fail "an expired administrator was counted"; fi
+
+echo "bootstrap: the sudo rule is cleaned up, links are not followed, lockdown needs a working admin"
