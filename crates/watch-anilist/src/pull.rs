@@ -159,6 +159,9 @@ impl Entry {
         };
         let at = self.updated_at.filter(|at| *at > 0).and_then(|at| DateTime::<Utc>::from_timestamp(at, 0));
         let movie = self.media.kind() == "movie";
+        if self.status.as_deref().is_some_and(|status| !status.is_empty() && status != "PLANNING") {
+            pulled.elsewhere.push(title.clone());
+        }
         match self.status.as_deref() {
             Some("PLANNING") => pulled.memberships.push(RemoteMembership { title, list: "watchlist".into(), member: true }),
             Some("COMPLETED") if movie => pulled.watches.push(RemoteWatch { title, view: TrackedView::Movie, at }),
@@ -268,6 +271,10 @@ mod tests {
         assert_eq!(first.at.map(|at| at.timestamp()), Some(1_767_225_600));
         let film = pulled.watches.iter().find(|watch| watch.title.title == "Spirited Away").unwrap();
         assert_eq!((film.title.kind.as_str(), film.title.year.as_deref()), ("movie", Some("2001")));
+
+        let elsewhere: Vec<_> = pulled.elsewhere.iter().map(|title| title.title.as_str()).collect();
+        assert_eq!(elsewhere, ["One Piece", "Spirited Away", "A Short OVA", "Dropped Show"], "all but the planned one");
+        assert_eq!(pulled.elsewhere[0].anime, Some(AnimeIds { anilist: Some(21), mal: Some(21), ..AnimeIds::default() }));
 
         assert_eq!(pulled.memberships.len(), 1);
         let planned = &pulled.memberships[0];

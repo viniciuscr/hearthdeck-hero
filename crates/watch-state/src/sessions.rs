@@ -114,10 +114,18 @@ pub fn read(app: &AppPaths) -> SessionsFile {
 /// side's sessions. A file that does not parse is set aside before a new one is
 /// started; one that cannot be *read* is an error, never an empty history.
 pub fn append(app: &AppPaths, session: WatchSession) -> Result<()> {
+    append_all(app, vec![session])
+}
+
+/// [`append`] for many at once: one write, not one per session.
+pub fn append_all(app: &AppPaths, sessions: Vec<WatchSession>) -> Result<()> {
+    if sessions.is_empty() {
+        return Ok(());
+    }
     let path = path(app);
     set_aside_unreadable(&path)?;
     json_store::update(&path, |file: &mut SessionsFile| {
-        file.sessions.push(session);
+        file.sessions.extend(sessions);
         cap(file);
         Ok(())
     })

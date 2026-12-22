@@ -16,11 +16,11 @@ use heronite_data::paths::AppPaths;
 use heronite_watch_anilist::AnilistPull;
 use heronite_watch_core::http::{http_status, Transport, UreqTransport};
 use heronite_watch_core::personal::ShelfTitle;
-use heronite_watch_core::personal::{ListDecision, Membership, FAVOURITES, WATCHLIST};
+use heronite_watch_core::personal::{ListDecision, Membership, PersonalLibrary, FAVOURITES, WATCHLIST};
 use heronite_watch_core::provider::Ctx;
 use heronite_watch_core::pull::{ListAnswer, Pulled, RemoteMembership, RemotePosition, RemoteWatch, WatchSync};
 use heronite_watch_core::sync_rules::{reconcile, Action, Local, Remote, Seen};
-use heronite_watch_core::tracker::{AnimeIds, Delivery, ListChange, TrackedTitle, TrackedView};
+use heronite_watch_core::tracker::{AnimeIds, Delivery, ListChange, TrackedTitle, TrackedView, TrackedWatch};
 use heronite_watch_core::types::{EpisodeProgress, MovieProgress, Origin};
 use heronite_watch_mal::MalPull;
 use heronite_watch_simkl::pull::SimklPull;
@@ -29,8 +29,10 @@ use heronite_watch_state::placeholders::{self, Placeholder};
 use heronite_watch_state::sessions::{self, WatchSession};
 use heronite_watch_state::store;
 use heronite_watch_state::store::StoreCredentials;
+use heronite_watch_state::tracking;
 
 use crate::trackers;
+use crate::turn::Kind;
 
 /// How long after a delivery our own write is still "not news".
 const ECHO: chrono::Duration = chrono::Duration::minutes(5);
@@ -43,7 +45,20 @@ const ECHO: chrono::Duration = chrono::Duration::minutes(5);
 /// delta as if it were the list, so a cursor it wrote remembers nothing reliable
 /// about the lists — and the local lists may have been emptied by it. A baseline
 /// asks for the whole listing, which restores what the person kept.
-pub const CURSOR_SCHEMA: u32 = 2;
+///
+/// 3: titles held under another status are remembered ([`ELSEWHERE`]), and rows
+/// earlier pulls dropped (the anime ids of a row with an IMDb id, the episodes of a
+/// completed show, everything after one bad row) are asked for again.
+pub const CURSOR_SCHEMA: u32 = 3;
+
+/// Beside the lists in a cursor's `list_ids`: every id of the titles the provider
+/// holds as watching, watched, on hold or dropped. "Plan to watch" sent for one
+/// would move it back, and a delta names each only once, so it is remembered.
+const ELSEWHERE: &str = "elsewhere";
+
+/// Also there: the list changes the provider refused for good (`+watchlist:tt1`),
+/// or each would be asked again on every tick.
+const REFUSED: &str = "refused";
 
 /// What one import did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -102,11 +117,12 @@ pub fn providers() -> &'static [&'static dyn WatchSync] {
 
 /// Runs one import for Simkl with the app's own transport and credentials.
 pub fn run_simkl(app: &AppPaths) -> Result<Report> {
-    run(app, providers()[0])
+    run(app, providers()[0], true)
 }
 
 /// [`run_simkl`] for any provider, with the app's own transport and credentials.
-pub fn run(app: &AppPaths, sync: &dyn WatchSync) -> Result<Report> {
+/// `pressed`: a person asked, not the timer.
+pub fn run(app: &AppPaths, sync: &dyn WatchSync, pressed: bool) -> Result<Report> {
     // The baseline may carry episode rows: a larger ceiling than the 1 MiB default.
     let http = UreqTransport::with_limits(Duration::from_secs(60), 64 << 20);
     let credentials = StoreCredentials::new(app);
@@ -127,14 +143,29 @@ pub fn run(app: &AppPaths, sync: &dyn WatchSync) -> Result<Report> {
     // The list changes the reconciliation derived, delivered here rather than in
     // an outbox: a failure stays owed (the ledger still says `in`/`out`) and the
     // next tick derives it again.
-    for change in std::mem::take(&mut report.pushes) {
-        let tracker = sync.id();
-        match crate::trackers::deliver_list(app, tracker, &change) {
-            Some(Delivery::Delivered) => report.lists_delivered += 1,
-            Some(Delivery::Retry { reason, .. }) => log::warn!("{tracker} list change: {reason}"),
-            Some(Delivery::Unmatched(reason)) => log::info!("{tracker} list change: {reason}"),
-            None => log::debug!("{tracker} list change: not sent, it is not a tracker that is on"),
+    let tracker = sync.id();
+    let owed = std::mem::take(&mut report.pushes);
+    let asked = owed.len();
+    let told = trackers::deliver_lists(app, tracker, owed, pressed);
+    if told.len() < asked {
+        log::info!("{tracker}: {} list changes stay owed", asked - told.len());
+    }
+    let mut refused: Vec<String> = Vec::new();
+    for (change, delivery) in told {
+        match delivery {
+            Delivery::Delivered => report.lists_delivered += 1,
+            Delivery::Retry { reason, .. } => log::warn!("{tracker} list change: {reason}"),
+            Delivery::Unmatched(reason) => {
+                log::info!("{tracker} list change: {reason}");
+                refused.extend(names(&change.title, &Bridge::default()).iter().map(|name| refusal(&change.list, change.member, name)));
+            }
         }
+    }
+    if !refused.is_empty() {
+        cursor::update(app, tracker, |cursor| {
+            cursor.list_ids.entry(REFUSED.to_owned()).or_default().extend(refused);
+            Ok(())
+        })?;
     }
     Ok(report)
 }
@@ -217,85 +248,32 @@ pub fn status(app: &AppPaths, provider: &str) -> Option<cursor::LastImport> {
 /// Every enabled provider whose pull is due, run once. Called from the app on a
 /// timer, on opening Watch, and after a playback: never from a background service.
 pub fn tick(app: &AppPaths) -> Vec<(&'static str, Result<Report>)> {
-    run_tick(app, false)
+    take_turn(app, Kind::Import)
 }
-
-/// How many passes one burst of presses gets: the pull that reads the ledger, and
-/// the one that reads whatever was pressed while it ran.
-const FORCED_PASSES: u8 = 2;
 
 /// The pull a **local change** asks for — the person pressed a shelf flag, so a
 /// configured tracker is owed the decision just written to the ledger.
 ///
 /// The schedule is ignored: the change is news now, not in fifteen minutes. The
 /// pull is the same one the timer runs — it derives what is owed from the ledger
-/// and delivers it, so there is still no second outbox. Presses are cheap and
-/// never lost: while a forced pull runs, the presses land as *pending* and get
-/// one more pass (`FORCED_PASSES`), so a burst costs at most two pulls and the
-/// last press is always read; a press after that simply starts another.
+/// and delivers it, so there is still no second outbox. A burst of presses costs
+/// two pulls at most: the one running, and one waiting that reads them all.
 pub fn tick_now(app: &AppPaths) -> Vec<(&'static str, Result<Report>)> {
-    if !take_forced_pull() {
-        log::debug!("import: a pull is already reading the ledger; this change rides its next pass");
+    take_turn(app, Kind::Press)
+}
+
+/// Runs the due pulls once no other sync runs; nothing when one of the same kind
+/// already waits, because it will read what this one came for.
+fn take_turn(app: &AppPaths, kind: Kind) -> Vec<(&'static str, Result<Report>)> {
+    let Some(_turn) = crate::turn::take(app, kind) else {
+        log::debug!("import: a pull is already waiting; this one rides with it");
         return Vec::new();
-    }
-    let mut ran = Vec::new();
-    let mut passes = 0u8;
-    loop {
-        ran.extend(run_tick(app, true));
-        passes += 1;
-        if !next_forced_pass(passes < FORCED_PASSES) {
-            break;
-        }
-    }
-    ran
+    };
+    run_tick_with(app, providers(), matches!(kind, Kind::Press))
 }
 
-/// Where the forced pulls stand: whether one is running, and whether a press
-/// arrived that no pass has read yet.
-#[derive(Default)]
-struct Forced {
-    running: bool,
-    pending: bool,
-}
-
-/// The forced pulls, under one small lock: the press (the UI thread) and the pull
-/// (a background one) are its two writers, and it is never held across an await.
-static FORCED: std::sync::Mutex<Forced> = std::sync::Mutex::new(Forced { running: false, pending: false });
-
-/// Takes the right to run a forced pull, or records the press as pending — two
-/// pulls for one provider must never run at once, and a press during one is the
-/// next pass's news.
-fn take_forced_pull() -> bool {
-    let mut forced = FORCED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if forced.running {
-        forced.pending = true;
-        return false;
-    }
-    forced.running = true;
-    forced.pending = false;
-    true
-}
-
-/// After one pass: another when a press arrived while it ran and `more_comes`,
-/// otherwise the forced pull is over.
-fn next_forced_pass(more_comes: bool) -> bool {
-    let mut forced = FORCED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if more_comes && forced.pending {
-        forced.pending = false;
-        return true;
-    }
-    forced.pending = false;
-    forced.running = false;
-    false
-}
-
-/// [`tick`] and [`tick_now`]: `force` skips the schedule, nothing else.
-fn run_tick(app: &AppPaths, force: bool) -> Vec<(&'static str, Result<Report>)> {
-    run_tick_with(app, providers(), force)
-}
-
-/// [`run_tick`] over the pullers it is given, so the schedule is testable without
-/// the network.
+/// The pullers it is given, so the schedule is testable without the network.
+/// `force` skips the schedule, nothing else.
 fn run_tick_with(app: &AppPaths, sources: &[&dyn WatchSync], force: bool) -> Vec<(&'static str, Result<Report>)> {
     let enabled = heronite_watch_state::settings::read(app).import_providers;
     let mut ran = Vec::new();
@@ -314,7 +292,7 @@ fn run_tick_with(app: &AppPaths, sources: &[&dyn WatchSync], force: bool) -> Vec
             continue;
         }
         log::info!("{}: pulling now", sync.id());
-        let result = run(app, *sync);
+        let result = run(app, *sync, force);
         if let Err(error) = &result {
             log::warn!("{}: the pull failed: {error:#}", sync.id());
         }
@@ -339,7 +317,13 @@ pub fn run_with(app: &AppPaths, sync: &dyn WatchSync, ctx: &Ctx<'_>) -> Result<R
     if stale && !stored.snapshot.is_null() {
         log::info!("{provider}: the saved cursor predates this build's pull; fetching the whole history once");
     }
-    let since = (!stale && !stored.snapshot.is_null()).then(|| stored.snapshot.clone());
+    let mut since = (!stale && !stored.snapshot.is_null()).then(|| stored.snapshot.clone());
+    // The shelf entry left with the press, and the cursor keeps ids only: the
+    // provider's own row is what names the title to take off its list.
+    if since.is_some() && owes_removal(app, provider, &stored.list_ids) {
+        log::info!("{provider}: a title taken off a list here is still on it there; asking for the whole lists");
+        since = None;
+    }
 
     match since.as_ref() {
         Some(stamp) => {
@@ -351,25 +335,28 @@ pub fn run_with(app: &AppPaths, sync: &dyn WatchSync, ctx: &Ctx<'_>) -> Result<R
     if let Some(since) = since.as_ref() {
         if sync.unchanged(since, &now) {
             log::info!("{provider}: nothing moved since the last pull; not fetching anything");
-            // The cheap path: one request, and the pull did not even run.
+            // The cheap path: one request, and the pull did not even run. What
+            // moved **here** is still owed there: an answer about nothing.
+            let (report, seen) = apply_with(app, provider, &Pulled::default(), stored.last_pull_at, &stored.list_ids, None)?;
             cursor::update(app, provider, |cursor| {
+                cursor.list_ids = seen;
                 cursor.last_pull_at = Some(Utc::now());
                 Ok(())
             })?;
-            return Ok(Report { unchanged: true, ..Report::default() });
+            return Ok(Report { unchanged: true, ..report });
         }
     }
 
     let pulled = sync.pull(ctx, since.as_ref(), &now)?;
     let (report, seen) = apply_with(app, provider, &pulled, stored.last_pull_at, &stored.list_ids, Some(ctx.http))?;
     log::info!(
-        "{provider} pull: {} watched, {} positions, {} skipped, {} added to a list, {} removed, {} list changes delivered",
+        "{provider} pull: {} watched, {} positions, {} skipped, {} added to a list, {} removed, {} list changes to send",
         report.watched,
         report.positions,
         report.skipped,
         report.lists_added,
         report.lists_removed,
-        report.lists_delivered
+        report.lists_push
     );
     // Last, and only now: a failed apply leaves the cursor where it was, so the
     // next run asks for the same window again.
@@ -382,6 +369,56 @@ pub fn run_with(app: &AppPaths, sync: &dyn WatchSync, ctx: &Ctx<'_>) -> Result<R
         Ok(())
     })?;
     Ok(report)
+}
+
+/// Whether the person took something off a list that this provider still holds.
+fn owes_removal(app: &AppPaths, provider: &str, last_seen: &BTreeMap<String, Vec<String>>) -> bool {
+    let library = heronite_watch_state::personal::read(app);
+    let refused = last_seen.get(REFUSED).cloned().unwrap_or_default();
+    [WATCHLIST, FAVOURITES].into_iter().filter(|kind| !(anime_only(provider) && *kind == FAVOURITES)).any(|kind| {
+        last_seen
+            .get(kind)
+            .into_iter()
+            .flatten()
+            .any(|id| library.local_membership(kind, id) == Some(Membership::Out) && !refused.contains(&refusal(kind, false, id)))
+    })
+}
+
+/// How a refused list change is remembered.
+fn refusal(kind: &str, member: bool, name: &str) -> String {
+    format!("{}{kind}:{name}", if member { '+' } else { '-' })
+}
+
+/// Every id a title goes by, completed with what the import has learned.
+fn names(title: &TrackedTitle, bridge: &Bridge) -> Vec<String> {
+    let anime = title.anime.iter().flat_map(|ids| Bridge::spaces(&bridge.enrich(ids)));
+    title.imdb.iter().cloned().chain(anime).collect()
+}
+
+/// [`names`] of a title known by its local key alone.
+fn names_of_key(key: &str, bridge: &Bridge) -> Vec<String> {
+    let mut all = vec![key.to_owned()];
+    all.extend(AnimeIds::of_id(key).iter().flat_map(|ids| Bridge::spaces(&bridge.enrich(ids))));
+    all
+}
+
+/// The provider was just told this title is not watched: it no longer counts as
+/// held under another status there.
+pub(crate) fn no_longer_elsewhere(app: &AppPaths, provider: &str, title: &TrackedTitle) {
+    let gone = names(title, &Bridge::default());
+    let held = |cursor: &cursor::Cursor| cursor.list_ids.get(ELSEWHERE).is_some_and(|ids| ids.iter().any(|id| gone.contains(id)));
+    if !held(&cursor::read(app, provider)) {
+        return;
+    }
+    let kept = cursor::update(app, provider, |cursor| {
+        if let Some(ids) = cursor.list_ids.get_mut(ELSEWHERE) {
+            ids.retain(|id| !gone.contains(id));
+        }
+        Ok(())
+    });
+    if let Err(error) = kept {
+        log::warn!("{provider}: {error:#}");
+    }
 }
 
 /// [`apply_with`] without a network: what a test of the merge rules needs.
@@ -412,10 +449,15 @@ fn apply_with(
     let mut report = Report { skipped: pulled.skipped, ..Report::default() };
 
     // The guards read the outbox, which is a different file: settled before the
-    // movies lock is taken.
+    // movies lock is taken, and read once.
+    let outbox = tracking::read(app);
     let mut watches: Vec<&RemoteWatch> = Vec::new();
     for watch in &pulled.watches {
-        if blocked(app, &watch.title, &watch.view) {
+        // "Watched" passes even while a push for the title waits: a delta names it
+        // once, and it only ever confirms or completes what is here. Not when the
+        // waiting push is the person saying it is *not* watched, nor when it is our
+        // own "watched" coming back.
+        if answered_here(&outbox, &watch.title, &watch.view) {
             report.blocked += 1;
         } else {
             watches.push(watch);
@@ -423,7 +465,7 @@ fn apply_with(
     }
     let mut positions: Vec<&RemotePosition> = Vec::new();
     for position in &pulled.positions {
-        if blocked(app, &position.title, &position.view) {
+        if blocked(&outbox, &position.title, &position.view) {
             report.blocked += 1;
         } else {
             positions.push(position);
@@ -511,7 +553,11 @@ fn apply_with(
                 continue;
             };
             if !anime {
-                present.push((imdb.to_owned(), kind));
+                if import_only(record) {
+                    missing.push((imdb.to_owned(), kind, watch.title.title.clone(), watch.title.year.clone()));
+                } else {
+                    present.push((imdb.to_owned(), kind));
+                }
             }
             // A title marked "not watched" here stays that way: the person said so.
             if record.unwatched {
@@ -587,7 +633,7 @@ fn apply_with(
                 }
                 continue;
             };
-            if !anime {
+            if !anime && !import_only(record) {
                 present.push((imdb.to_owned(), kind));
             }
             if let TrackedView::Episode { season, number } = position.view {
@@ -618,19 +664,14 @@ fn apply_with(
 
     // A title no source here has becomes a library entry of its own: it appears
     // where titles appear, greyed, and leaves when the library gains it.
-    for session in notes.played {
-        if let Err(error) = sessions::append(app, session) {
-            log::warn!("import: keeping a session of what was imported: {error:#}");
-        }
+    if let Err(error) = sessions::append_all(app, notes.played) {
+        log::warn!("import: keeping the sessions of what was imported: {error:#}");
     }
-
-    for (imdb, kind, title, year) in missing {
-        placeholders::upsert(app, Placeholder { imdb, kind, title, year, provider: provider.to_owned(), first_seen: Some(now) })?;
-        report.no_local += 1;
-    }
-    for (imdb, kind) in present {
-        placeholders::remove(app, &imdb, &kind)?;
-    }
+    let found = missing
+        .into_iter()
+        .map(|(imdb, kind, title, year)| Placeholder { imdb, kind, title, year, provider: provider.to_owned(), first_seen: Some(now) })
+        .collect();
+    report.no_local = placeholders::apply(app, found, &present)?;
 
     report.watched = watched;
     report.positions = placed;
@@ -656,7 +697,20 @@ fn apply_lists(
     now: DateTime<Utc>,
     bridge: &Bridge,
 ) -> Result<(usize, usize, Vec<ListChange>, BTreeMap<String, Vec<String>>)> {
-    let mut library = heronite_watch_state::personal::read(app);
+    // Under the shelf's lock from the read to the write: a press meanwhile waits,
+    // and is applied to what this leaves.
+    heronite_watch_state::personal::update(app, |library| reconcile_lists(library, provider, pulled, last_seen, now, bridge))
+}
+
+/// [`apply_lists`] on the shelf it is given.
+fn reconcile_lists(
+    library: &mut PersonalLibrary,
+    provider: &str,
+    pulled: &Pulled,
+    last_seen: &BTreeMap<String, Vec<String>>,
+    now: DateTime<Utc>,
+    bridge: &Bridge,
+) -> (usize, usize, Vec<ListChange>, BTreeMap<String, Vec<String>>) {
     let mut added = 0usize;
     let mut removed = 0usize;
     let mut pushes: Vec<ListChange> = Vec::new();
@@ -669,6 +723,16 @@ fn apply_lists(
             remote.entry(membership.list.clone()).or_default().push(membership);
         }
     }
+    // What it holds under another status: a whole answer names them all, a delta
+    // adds to what is known, and a title planned again leaves.
+    let mut elsewhere: BTreeSet<String> = pulled.elsewhere.iter().flat_map(|title| names(title, bridge)).collect();
+    if !whole {
+        elsewhere.extend(last_seen.get(ELSEWHERE).into_iter().flatten().cloned());
+        for row in remote.get(WATCHLIST).into_iter().flatten() {
+            names(&row.title, bridge).iter().for_each(|name| _ = elsewhere.remove(name));
+        }
+    }
+    let refused: Vec<String> = last_seen.get(REFUSED).cloned().unwrap_or_default();
     // Both kinds, always: a local entry the provider has never mentioned is a
     // change to push, so the loop cannot depend on what was reported.
     let mut held_now: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -686,7 +750,7 @@ fn apply_lists(
                 rows.iter()
                     .filter_map(|m| {
                         let local =
-                            |ids: &AnimeIds| local_match(bridge, ids, local_items(&library, kind).iter().map(|item| item.id.as_str()));
+                            |ids: &AnimeIds| local_match(bridge, ids, local_items(library, kind).iter().map(|item| item.id.as_str()));
                         key_of(&m.title, bridge, local).map(|key| (key, *m))
                     })
                     .collect()
@@ -700,7 +764,7 @@ fn apply_lists(
         // this each would be "absent there" and pushed on every tick.
         let row_ids: Vec<AnimeIds> =
             remote.get(kind).into_iter().flatten().filter_map(|m| m.title.anime.as_ref()).map(|ids| bridge.enrich(ids)).collect();
-        for item in local_items(&library, kind) {
+        for item in local_items(library, kind) {
             if let Some(own) = AnimeIds::of_id(&item.id).map(|own| bridge.enrich(&own)) {
                 if row_ids.iter().any(|ids| ids.shares(&own)) {
                     now_ids.push(item.id.clone());
@@ -714,7 +778,7 @@ fn apply_lists(
         // local add with nothing remote must be pushed, not dropped).
         let mut universe: BTreeSet<String> = now_ids.iter().cloned().collect();
         universe.extend(was.iter().cloned());
-        for item in local_items(&library, kind) {
+        for item in local_items(library, kind) {
             universe.insert(item.id.clone());
         }
         // An anime-only provider has no say about a title known by its IMDb id.
@@ -729,7 +793,11 @@ fn apply_lists(
                 None => Local::Unset,
             };
             let seen = if was.iter().any(|id| id == &imdb) { Seen::In } else { Seen::Absent };
-            let is = if now_ids.iter().any(|id| id == &imdb) { Remote::In } else { Remote::Absent };
+            let known_as = names_of_key(&imdb, bridge);
+            let away = kind == WATCHLIST && known_as.iter().any(|name| elsewhere.contains(name));
+            // A delta that does not name a title leaves it where it was last seen.
+            let silent = !whole && seen == Seen::In && !away;
+            let is = if silent || now_ids.iter().any(|id| id == &imdb) { Remote::In } else { Remote::Absent };
             let title = there.iter().find(|(key, _)| *key == imdb).map(|(_, m)| m.title.clone());
 
             let decision = |state: Membership| ListDecision {
@@ -766,9 +834,17 @@ fn apply_lists(
                 }
                 // A local decision the provider has not been told about yet.
                 Action::PushAdd | Action::PushRemove => {
-                    let target = title.clone().or_else(|| local_tracked(&library, kind, &imdb, bridge));
+                    let member = matches!(action, Action::PushAdd);
+                    // Watching or watched there: "plan to watch" would take that back.
+                    if member && away {
+                        continue;
+                    }
+                    if known_as.iter().any(|name| refused.contains(&refusal(kind, member, name))) {
+                        continue;
+                    }
+                    let target = title.clone().or_else(|| local_tracked(library, kind, &imdb, bridge));
                     if let Some(target) = target {
-                        pushes.push(ListChange { title: target, list: kind.to_owned(), member: matches!(action, Action::PushAdd) });
+                        pushes.push(ListChange { title: target, list: kind.to_owned(), member });
                     }
                 }
                 // Both moved: the local state wins on both sides.
@@ -781,15 +857,17 @@ fn apply_lists(
         // read the titles it left out as removed.
         let mut held: BTreeSet<String> = now_ids.iter().cloned().collect();
         if !whole {
-            held.extend(was.iter().cloned());
+            let gone = |id: &&String| kind == WATCHLIST && names_of_key(id, bridge).iter().any(|name| elsewhere.contains(name));
+            held.extend(was.iter().filter(|id| !gone(id)).cloned());
         }
         held_now.insert(kind.to_owned(), held.into_iter().collect());
     }
 
-    if added + removed > 0 {
-        heronite_watch_state::personal::write(app, &library)?;
+    held_now.insert(ELSEWHERE.to_owned(), elsewhere.into_iter().collect());
+    if !refused.is_empty() {
+        held_now.insert(REFUSED.to_owned(), refused);
     }
-    Ok((added, removed, pushes, held_now))
+    (added, removed, pushes, held_now)
 }
 
 /// The id the media provider uses: a record or session written here belongs to it,
@@ -1099,8 +1177,36 @@ fn view_of(view: &TrackedView) -> (String, TrackedView) {
 }
 
 /// Whether the outbox or the echo window says "leave this title alone".
-fn blocked(app: &AppPaths, title: &TrackedTitle, view: &TrackedView) -> bool {
-    trackers::pending_for(app, title, view) || trackers::pushed_within(app, title, view, ECHO)
+fn blocked(outbox: &tracking::TrackingFile, title: &TrackedTitle, view: &TrackedView) -> bool {
+    let now = Utc::now();
+    tracking::pending_for(outbox, title, view, now) || tracking::pushed_within(outbox, title, view, ECHO, now)
+}
+
+/// Whether a "watched" for this is already settled here: the outbox still owes
+/// somebody "not watched", or it is what we sent a moment ago.
+fn answered_here(outbox: &tracking::TrackingFile, title: &TrackedTitle, view: &TrackedView) -> bool {
+    let now = Utc::now();
+    let ours = |sent: &tracking::PushedRecord| {
+        sent.watched
+            && sent.view == *view
+            && now.signed_duration_since(sent.delivered_at) < ECHO
+            && tracking::same_title(&sent.title, title)
+    };
+    outbox.pushed.iter().any(ours)
+        || outbox.events.iter().any(|queued| {
+            queued.event.watch == TrackedWatch::Unwatched && queued.event.view == *view && tracking::same_title(&queued.event.title, title)
+        })
+}
+
+/// Whether a record says no more than an import wrote. The title is then still one
+/// nothing here plays, and keeps its placeholder: the record alone draws nothing.
+fn import_only(record: &MovieProgress) -> bool {
+    let imported = if record.episodes.is_empty() {
+        record.origin == Origin::Imported
+    } else {
+        record.episodes.values().all(|episode| episode.origin == Origin::Imported)
+    };
+    imported && record.duration_ms == 0 && record.position_ms == 0
 }
 
 /// The record a remote fact is about: the local one carrying the same IMDb id.
@@ -1168,8 +1274,7 @@ mod tests {
     use super::*;
     use heronite_watch_core::http::Transport;
     use heronite_watch_core::provider::{Credentials, Secret};
-    use heronite_watch_core::tracker::{TrackEvent, TrackedWatch};
-    use heronite_watch_state::tracking;
+    use heronite_watch_core::tracker::TrackEvent;
     use serde_json::Value;
 
     fn app(root: &std::path::Path) -> AppPaths {
@@ -1316,19 +1421,45 @@ mod tests {
         assert!(placeholders::read(&app).items.is_empty(), "the library has it now");
     }
 
+    fn queued(app: &AppPaths, imdb: &str, watch: TrackedWatch) {
+        tracking::enqueue(app, TrackEvent { seq: 0, at: Utc::now(), title: title(imdb), view: TrackedView::Movie, watch }).unwrap();
+    }
+
     #[test]
-    fn a_pending_push_blocks_the_title() {
+    fn a_waiting_position_does_not_swallow_the_news_that_it_was_watched() {
+        // A delta names the title once: held back now, it would never be heard.
         let root = tempfile::tempdir().unwrap();
         let app = app(root.path());
         record(&app, "tt1", 6_000_000);
-        tracking::enqueue(
-            &app,
-            TrackEvent { seq: 0, at: Utc::now(), title: title("tt1"), view: TrackedView::Movie, watch: TrackedWatch::Watched },
-        )
-        .unwrap();
+        queued(&app, "tt1", TrackedWatch::InProgress { position_ms: 1, duration_ms: 6_000_000 });
+        let pulled = Pulled { watches: vec![watch("tt1")], positions: vec![position("tt1", 40.0)], ..Default::default() };
+        let report = apply(&app, "simkl", &pulled, None, &BTreeMap::new()).unwrap().0;
+        assert_eq!((report.watched, report.blocked), (1, 1), "the position is ours to say: {report:?}");
+        assert!(stored(&app, "tt1").finished);
+    }
+
+    #[test]
+    fn a_waiting_unmark_holds_the_old_answer_back() {
+        let root = tempfile::tempdir().unwrap();
+        let app = app(root.path());
+        record(&app, "tt1", 6_000_000);
+        queued(&app, "tt1", TrackedWatch::Unwatched);
         let report = apply(&app, "simkl", &Pulled { watches: vec![watch("tt1")], ..Default::default() }, None, &BTreeMap::new()).unwrap().0;
         assert_eq!(report.blocked, 1, "{report:?}");
         assert!(!stored(&app, "tt1").finished);
+    }
+
+    #[test]
+    fn a_series_only_an_import_knows_keeps_its_placeholder() {
+        let root = tempfile::tempdir().unwrap();
+        let app = app(root.path());
+        // Two episodes in one answer: the first makes the record the second finds.
+        let pulled = Pulled { watches: vec![episode("tt9", 1, 1), episode("tt9", 1, 2)], ..Default::default() };
+        for _ in 0..2 {
+            apply(&app, "simkl", &pulled, None, &BTreeMap::new()).unwrap();
+            assert_eq!(placeholders::read(&app).items.len(), 1, "the record alone draws nothing");
+        }
+        assert_eq!(stored(&app, "tt9").episodes.len(), 2);
     }
 
     #[test]
@@ -1703,16 +1834,6 @@ mod tests {
     }
 
     #[test]
-    fn a_burst_of_presses_shares_one_pull_and_the_last_one_is_not_lost() {
-        assert!(take_forced_pull(), "the first press pulls");
-        assert!(!take_forced_pull(), "a press while it runs asks for another pass, never a parallel pull");
-        assert!(next_forced_pass(true), "and that pass is taken, not dropped");
-        assert!(!next_forced_pass(true), "then the forced pull is over");
-        assert!(take_forced_pull(), "the next press starts another");
-        assert!(!next_forced_pass(false), "a pass with nothing pressed lands nothing more");
-    }
-
-    #[test]
     fn a_cursor_from_an_older_build_is_fetched_as_a_baseline() {
         let root = tempfile::tempdir().unwrap();
         let app = app(root.path());
@@ -1725,7 +1846,7 @@ mod tests {
         .unwrap();
 
         let sync = Recording { pulled: Pulled::default(), since: Default::default() };
-        let _ = run(&app, &sync).unwrap();
+        let _ = run(&app, &sync, true).unwrap();
         assert!(sync.since.lock().unwrap().is_none(), "an old cursor must not narrow the pull to a delta");
         assert_eq!(cursor::read(&app, "simkl").schema, CURSOR_SCHEMA, "and the cursor is stamped");
     }
@@ -1744,7 +1865,7 @@ mod tests {
 
         set_enabled(&app, "simkl", true).unwrap();
         let sync = Recording { pulled: Pulled::default(), since: Default::default() };
-        let _ = run(&app, &sync).unwrap();
+        let _ = run(&app, &sync, true).unwrap();
         assert!(sync.since.lock().unwrap().is_none(), "on means the whole history, not a window");
     }
 
@@ -1882,7 +2003,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let app = app(root.path());
         let sync = Refused { looks: 0.into(), refreshed: 0.into() };
-        let report = run(&app, &sync).expect("the second look succeeds");
+        let report = run(&app, &sync, true).expect("the second look succeeds");
         assert!(!report.unchanged);
         assert_eq!(sync.looks.load(Ordering::Relaxed), 2, "one refused look, one retry");
         assert_eq!(sync.refreshed.load(Ordering::Relaxed), 1, "the session was replaced once");
@@ -2209,5 +2330,80 @@ mod tests {
             let lists: Vec<&str> = report.pushes.iter().map(|push| push.list.as_str()).collect();
             assert_eq!(lists, ["watchlist"], "{provider}: favourites are not theirs; a plan they lack is");
         }
+    }
+
+    /// The provider's side unmoved, and a baseline behind it that saw `there`.
+    fn quiet(app: &AppPaths, there: &[&str]) -> FakeSync {
+        let snapshot = serde_json::json!({"all": "2026-01-01T00:00:00Z"});
+        cursor::update(app, "fake", |cursor| {
+            cursor.schema = CURSOR_SCHEMA;
+            cursor.snapshot = snapshot.clone();
+            cursor.list_ids = BTreeMap::from([("watchlist".to_owned(), there.iter().map(|id| (*id).to_owned()).collect())]);
+            Ok(())
+        })
+        .unwrap();
+        FakeSync { snapshot, pulled: whole(Pulled { memberships: there.iter().map(|id| membership(id)).collect(), ..Default::default() }) }
+    }
+
+    #[test]
+    fn a_shelf_press_reaches_a_provider_where_nothing_moved() {
+        let root = tempfile::tempdir().unwrap();
+        let app = app(root.path());
+        let sync = quiet(&app, &[]);
+        keep_local(&app, "tt1");
+        let report = run_with(&app, &sync, &Ctx { http: &NoNet, credentials: &NoCreds }).unwrap();
+        assert!(report.unchanged);
+        assert_eq!(report.pushes.len(), 1, "{report:?}");
+        assert!(report.pushes[0].member);
+    }
+
+    #[test]
+    fn a_title_taken_off_the_shelf_is_taken_off_there_though_nothing_moved() {
+        let root = tempfile::tempdir().unwrap();
+        let app = app(root.path());
+        let sync = quiet(&app, &["tt1", "tt2"]);
+        let shelf = ShelfTitle { id: "tt1".into(), kind: "movie".into(), name: "A Film".into(), ..ShelfTitle::default() };
+        assert!(crate::personal::toggle_watchlist(&app, &shelf).unwrap());
+        assert!(!crate::personal::toggle_watchlist(&app, &shelf).unwrap());
+
+        let ctx = Ctx { http: &NoNet, credentials: &NoCreds };
+        let report = run_with(&app, &sync, &ctx).unwrap();
+        assert_eq!(report.pushes.len(), 1, "{report:?}");
+        assert!(!report.pushes[0].member);
+        assert_eq!(report.pushes[0].title, title("tt1"), "named by the provider's own row");
+
+        // Refused for good: not asked about, nor looked up, on every tick after.
+        cursor::update(&app, "fake", |cursor| {
+            cursor.list_ids.insert(REFUSED.into(), vec![refusal(WATCHLIST, false, "tt1")]);
+            Ok(())
+        })
+        .unwrap();
+        let after = run_with(&app, &sync, &ctx).unwrap();
+        assert!(after.unchanged && after.pushes.is_empty(), "{after:?}");
+    }
+
+    #[test]
+    fn a_title_already_watched_there_is_not_sent_back_to_planned() {
+        let root = tempfile::tempdir().unwrap();
+        let app = app(root.path());
+        keep_local(&app, "tt1");
+        let pulled = Pulled { elsewhere: vec![title("tt1")], ..Default::default() };
+        let (report, seen) = apply(&app, "simkl", &pulled, None, &BTreeMap::new()).unwrap();
+        assert!(report.pushes.is_empty(), "{report:?}");
+        // The next answers do not name it, and it is still watched there.
+        let (report, seen) = apply(&app, "simkl", &Pulled::default(), None, &seen).unwrap();
+        assert!(report.pushes.is_empty(), "{report:?}");
+        assert_eq!(watchlist(&app), ["tt1"], "the shelf is the person's");
+
+        // Un-marked there by this app, it may be planned again.
+        cursor::update(&app, "simkl", |cursor| {
+            cursor.list_ids = seen;
+            Ok(())
+        })
+        .unwrap();
+        no_longer_elsewhere(&app, "simkl", &title("tt1"));
+        let seen = cursor::read(&app, "simkl").list_ids;
+        let (report, _) = apply(&app, "simkl", &Pulled::default(), None, &seen).unwrap();
+        assert_eq!(report.pushes.len(), 1, "{report:?}");
     }
 }

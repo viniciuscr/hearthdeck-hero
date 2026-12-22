@@ -1078,7 +1078,18 @@ fn set_tracker(d: &mut SettingsPage, id: &str, on: bool, cx: &mut Context<Settin
             let sent = cx.background_spawn(async move { heronite_watch::trackers::backfill_for(&app, &switched) }).await;
             this.update(cx, |d, cx| {
                 match sent {
-                    Ok(count) if count > 0 => d.watch.notice = Some(tr!("Queued {n} watch sessions.", n = count).into()),
+                    Ok(count) if count > 0 => {
+                        d.watch.notice = Some(tr!("Queued {n} watch sessions.", n = count).into());
+                        // The first part goes now, the rest a part a minute while
+                        // Watch is open.
+                        let app = d.ctx.app.clone();
+                        cx.background_spawn(async move {
+                            if let Err(error) = heronite_watch::trackers::drain_due(&app) {
+                                log::warn!("trackers: {error:#}");
+                            }
+                        })
+                        .detach();
+                    }
                     Ok(_) => {}
                     Err(error) => {
                         log::warn!("trackers: {error:#}");

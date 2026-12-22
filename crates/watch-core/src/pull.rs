@@ -77,6 +77,11 @@ pub struct Pulled {
     /// lets the caller read an absent title as removed there — the rule
     /// `docs/WATCH-SYNC-RULES.md` calls "absence never removes by itself".
     pub lists: ListAnswer,
+    /// Titles this pull says the provider holds under **another** status than "plan
+    /// to watch" (watching, watched, on hold, dropped). They are not on its
+    /// watchlist, and a local watchlist entry must not be sent for them: the
+    /// provider would move them back to "plan to watch".
+    pub elsewhere: Vec<TrackedTitle>,
     /// Items the provider had that cannot be used here (no IMDb id, a
     /// show-level fact): counted, so a pull can say what it left behind.
     pub skipped: usize,

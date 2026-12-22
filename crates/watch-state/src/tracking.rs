@@ -22,7 +22,7 @@ use serde_json::{Map, Value};
 
 use heronite_data::json_store;
 use heronite_data::paths::AppPaths;
-use heronite_watch_core::tracker::{TrackEvent, TrackedTitle, TrackedView};
+use heronite_watch_core::tracker::{TrackEvent, TrackedTitle, TrackedView, TrackedWatch, NOT_THEIRS};
 
 /// The file, under the app's config folder, like `movies.json`.
 pub const FILE: &str = "watch-tracking.json";
@@ -69,8 +69,39 @@ pub struct TrackingFile {
     /// since then, never the whole history again.
     #[serde(default)]
     pub backfilled: BTreeMap<String, DateTime<Utc>>,
+    /// Histories still on their way to a tracker, a batch at a time: the outbox is
+    /// bounded, and a whole history queued at once pushed its own oldest part out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub backfills: BTreeMap<String, Backfill>,
+    /// Trackers that asked to be left alone, or refused the sign-in.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub paused: BTreeMap<String, Pause>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// How far one tracker's history has been queued.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Backfill {
+    /// When it was switched on: what happened later is queued as it happens.
+    pub until: DateTime<Utc>,
+    /// The last session queued: when it ended, its title and its episode. Many
+    /// imported sessions share one time, so the time alone would skip some.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<(DateTime<Utc>, String, String)>,
+}
+
+/// Why, and until when, a tracker is not asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pause {
+    pub until: DateTime<Utc>,
+    /// The service named the wait (a rate limit, a daily quota): asking anyway
+    /// spends the quota it is short of. Otherwise it is our own caution, and a
+    /// person's press goes through — they may just have signed in again.
+    #[serde(default)]
+    pub theirs: bool,
 }
 
 /// One event and what every tracker said about it.
@@ -100,6 +131,10 @@ pub struct PushedRecord {
     pub delivered_at: DateTime<Utc>,
     pub title: heronite_watch_core::tracker::TrackedTitle,
     pub view: heronite_watch_core::tracker::TrackedView,
+    /// It said "watched": hearing that back is no news. A position sent is no
+    /// reason to miss that the title was finished elsewhere.
+    #[serde(default)]
+    pub watched: bool,
 }
 
 /// A tracker's standing on one event.
@@ -164,17 +199,24 @@ pub fn queue(file: &mut TrackingFile, mut event: TrackEvent) -> TrackEvent {
     file.next_seq = file.next_seq.max(1);
     event.seq = file.next_seq;
     file.next_seq += 1;
-    // Only an event nobody has consumed yet can be replaced: once a tracker has
-    // it, the pair are two things that happened.
-    let waiting =
-        file.events.iter().position(|queued| queued.event.same_target(&event) && queued.trackers.values().all(|state| !state.done));
-    let fresh = QueuedEvent { event: event.clone(), trackers: BTreeMap::new(), queued_at: Some(Utc::now()) };
-    match waiting {
-        Some(index) => file.events[index] = fresh,
-        None => file.events.push(fresh),
-    }
+    // The newest state of a thing is the only one worth sending. An older one that
+    // some tracker already has goes too: another tracker still owed it (waiting out
+    // a failure) would get it *after* this one, and "watched" would win over "not
+    // watched". Two watches are the exception — both happened, in either order.
+    file.events.retain(|queued| {
+        let had = queued.trackers.values().any(|state| state.done);
+        let both_watched = queued.event.watch == TrackedWatch::Watched && event.watch == TrackedWatch::Watched;
+        !queued.event.same_target(&event) || (had && both_watched)
+    });
+    file.events.push(QueuedEvent { event: event.clone(), trackers: BTreeMap::new(), queued_at: Some(Utc::now()) });
     trim(file);
     event
+}
+
+/// Whether `tracker` is to be left alone now. `pressed`: a person asked for this
+/// send, rather than a timer.
+pub fn paused(file: &TrackingFile, tracker: &str, pressed: bool, now: DateTime<Utc>) -> bool {
+    file.paused.get(tracker).is_some_and(|pause| pause.until > now && (pause.theirs || !pressed))
 }
 
 /// Whether `tracker` should be asked about `queued` now.
@@ -216,7 +258,7 @@ pub fn unmatched(file: &mut TrackingFile, seq: u64, tracker: &str, reason: &str,
     let failure = Failure { attempts: 1, next_at: now, error: reason.to_owned(), permanent: true };
     queued.trackers.insert(tracker.to_owned(), TrackerState { done: true, failure: Some(failure) });
     let notice = format!("{}: {reason}", queued.event.title.title);
-    if !file.notices.iter().any(|known| known == &notice) {
+    if reason != NOT_THEIRS && !file.notices.iter().any(|known| known == &notice) {
         file.notices.insert(0, notice);
         file.notices.truncate(MAX_NOTICES);
     }
@@ -254,7 +296,8 @@ fn trim(file: &mut TrackingFile) {
 /// Notes a delivery: the import ignores a provider fact for this target while it
 /// is recent (our own write coming back).
 pub fn record_pushed(file: &mut TrackingFile, event: &TrackEvent, at: DateTime<Utc>) {
-    file.pushed.push(PushedRecord { delivered_at: at, title: event.title.clone(), view: event.view.clone() });
+    let watched = event.watch == TrackedWatch::Watched;
+    file.pushed.push(PushedRecord { delivered_at: at, title: event.title.clone(), view: event.view.clone(), watched });
     trim(file);
 }
 
@@ -265,7 +308,7 @@ pub fn record_pushed(file: &mut TrackingFile, event: &TrackEvent, at: DateTime<U
 /// An anime has no IMDb id, and the name a tracker reports (English, romaji) is
 /// not the one the Anime tab sent, so the echo of what we delivered would look
 /// like news by name alone. One shared id (`anilist` 21 on both sides) is enough.
-fn same_title(one: &TrackedTitle, other: &TrackedTitle) -> bool {
+pub fn same_title(one: &TrackedTitle, other: &TrackedTitle) -> bool {
     if one.imdb.is_none() || other.imdb.is_none() {
         if let (Some(one), Some(other)) = (&one.anime, &other.anime) {
             if one.shares(other) {
@@ -383,6 +426,27 @@ mod tests {
         enqueue(&app, event(TrackedView::Episode { season: 1, number: 3 }, TrackedWatch::Watched)).unwrap();
         enqueue(&app, event(TrackedView::Movie, TrackedWatch::Watched)).unwrap();
         assert_eq!(read(&app).events.len(), 3, "another episode, another title");
+    }
+
+    #[test]
+    fn an_older_state_is_never_sent_after_a_newer_one() {
+        let mut file = TrackingFile::default();
+        queue(&mut file, event(TrackedView::Movie, TrackedWatch::Watched));
+        delivered(&mut file.events[0], "anilist");
+        retry(&mut file.events[0], "simkl", "HTTP 500", None, Utc::now());
+        queue(&mut file, event(TrackedView::Movie, TrackedWatch::Unwatched));
+        assert_eq!(file.events.len(), 1, "Simkl would have been told \"watched\" once its wait was over");
+        assert_eq!(file.events[0].event.watch, TrackedWatch::Unwatched);
+        assert!(due(&file.events[0], "anilist", Utc::now()) && due(&file.events[0], "simkl", Utc::now()));
+    }
+
+    #[test]
+    fn a_title_that_is_not_theirs_is_settled_without_a_notice() {
+        let mut file = TrackingFile::default();
+        let seq = queue(&mut file, event(TrackedView::Movie, TrackedWatch::Watched)).seq;
+        unmatched(&mut file, seq, "mal", NOT_THEIRS, Utc::now());
+        assert!(!due(&file.events[0], "mal", Utc::now()));
+        assert!(file.notices.is_empty(), "eight notices are for refusals a person can act on");
     }
 
     #[test]

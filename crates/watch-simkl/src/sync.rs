@@ -29,6 +29,14 @@ pub const APP_NAME: &str = "hearthdeck-hero";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Simkl marks watched at 80 % on its own: below it, a stop keeps the position.
 const PAUSED_LIMIT: u8 = 79;
+/// What a title with no id is told: a name alone could write onto another title.
+const NO_ID: &str = "this title has no id Simkl knows";
+/// The wait after a burst limit: it clears in seconds.
+const BURST_WAIT: i64 = 10;
+/// The wait after the 20-second write lock.
+const LOCK_WAIT: i64 = 5;
+/// The wait for a spent daily quota that names none.
+const QUOTA_WAIT: i64 = 60 * 60;
 
 /// The delivery side of one signed-in account.
 pub struct Sync<'a> {
@@ -63,7 +71,7 @@ impl<'a> Sync<'a> {
         if watched {
             episode["watched_at"] = json!(event.at.to_rfc3339());
         }
-        let mut item = self.item(event);
+        let Some(mut item) = self.item(event) else { return Ok(Delivery::Unmatched(NO_ID.into())) };
         let anime = anime_path(&event.title);
         let body = match event.view {
             TrackedView::Movie => {
@@ -98,7 +106,7 @@ impl<'a> Sync<'a> {
     /// `403 premium_only` is reported as `Unmatched`, never as a broken session.
     /// Custom lists are not wired: their read side needs the account's user id.
     fn list(&self, change: &ListChange) -> Result<Delivery> {
-        let ids = self.ids(&change.title);
+        let Some(ids) = self.ids(&change.title) else { return Ok(Delivery::Unmatched(NO_ID.into())) };
         // An anime known only by its anime ids goes in the `anime` array, the same
         // `ids` shape as history (https://api.simkl.org/guides/anime: add-to-list
         // has "same shape and flags" as /sync/history).
@@ -122,6 +130,15 @@ impl<'a> Sync<'a> {
         self.classify(&self.url(path)?, &json!({ (bucket): [item] }))
     }
 
+    /// An un-marked film the person still plans to watch: moving it back to "plan
+    /// to watch" keeps it on the list, which a history removal would not.
+    fn replan(&self, event: &TrackEvent) -> Result<Delivery> {
+        let Some(mut item) = self.item(event) else { return Ok(Delivery::Unmatched(NO_ID.into())) };
+        item["to"] = json!("plantowatch");
+        let bucket = if anime_path(&event.title) { "anime" } else { "movies" };
+        self.classify(&self.url("/sync/add-to-list")?, &json!({ (bucket): [item] }))
+    }
+
     /// A half-watched title: Simkl stores it as a paused playback. Below its 80 %
     /// line nothing enters the history, which is exactly what we want.
     ///
@@ -132,7 +149,7 @@ impl<'a> Sync<'a> {
         if duration_ms == 0 {
             return Ok(Delivery::Unmatched("the length of the title is unknown".into()));
         }
-        let ids = self.ids(&event.title);
+        let Some(ids) = self.ids(&event.title) else { return Ok(Delivery::Unmatched(NO_ID.into())) };
         let body = match event.view {
             TrackedView::Movie if anime_path(&event.title) => {
                 json!({ "progress": percent(position_ms, duration_ms), "anime": { "ids": ids } })
@@ -157,24 +174,24 @@ impl<'a> Sync<'a> {
 
     /// What identifies the title: the IMDb id Watch resolves titles by, plus the
     /// name and year as the fallback for a title Simkl has no id for.
-    fn item(&self, event: &TrackEvent) -> Value {
-        let mut item = json!({ "ids": self.ids(&event.title) });
+    fn item(&self, event: &TrackEvent) -> Option<Value> {
+        let mut item = json!({ "ids": self.ids(&event.title)? });
         if !event.title.title.trim().is_empty() {
             item["title"] = json!(event.title.title.trim());
         }
         if let Some(year) = year_of(&event.title) {
             item["year"] = json!(year);
         }
-        item
+        Some(item)
     }
 
     /// The IMDb id when there is one (the path every non-anime title takes, and
     /// kept for an anime that has one: Simkl then numbers it by TV seasons as
     /// before). Otherwise the anime ids, numbers as Simkl documents them.
-    fn ids(&self, title: &TrackedTitle) -> Value {
+    fn ids(&self, title: &TrackedTitle) -> Option<Value> {
         match title.imdb.as_deref().map(str::trim).filter(|imdb| !imdb.is_empty()) {
-            Some(imdb) => json!({ "imdb": imdb }),
-            None => anime_ids(title).unwrap_or_else(|| json!({})),
+            Some(imdb) => Some(json!({ "imdb": imdb })),
+            None => anime_ids(title),
         }
     }
 
@@ -215,15 +232,22 @@ impl<'a> Sync<'a> {
             // A malformed request will not fix itself; a rate limit will.
             // The docs print both spellings; the lock is a sub-second condition,
             // not a quota.
-            400 if code.as_deref().is_some_and(|code| code.eq_ignore_ascii_case("RATE_LIMIT")) => {
-                Ok(Delivery::Retry { reason: "Simkl is rate limiting requests".into(), after: None })
-            }
+            400 if code.as_deref().is_some_and(|code| code.eq_ignore_ascii_case("RATE_LIMIT")) => Ok(rate_limited(LOCK_WAIT)),
             400 => Ok(Delivery::Unmatched(
                 code.map_or_else(|| "Simkl refused the write".into(), |code| format!("Simkl refused the write ({code})")),
             )),
             404 => Ok(Delivery::Unmatched("Simkl does not know this title".into())),
-            // The daily quota or the per-second window: the header is the truth.
-            429 => Ok(Delivery::Retry { reason: "Simkl's daily quota is used up".into(), after: retry_after(&answer) }),
+            // Two limits share the status. A burst (`rate_limit`) carries the
+            // daily reset in `Retry-After`, so its header is ignored.
+            429 if code.as_deref() == Some("rate_limit") => Ok(rate_limited(BURST_WAIT)),
+            429 if matches!(code.as_deref(), Some("user_limit_exceeded" | "app_limit_exceeded")) => Ok(Delivery::Retry {
+                reason: "Simkl's daily quota is used up".into(),
+                after: retry_after(&answer).or_else(|| Some(chrono::Duration::seconds(QUOTA_WAIT))),
+            }),
+            429 => Ok(Delivery::Retry {
+                reason: "Simkl is rate limiting requests".into(),
+                after: retry_after(&answer).or_else(|| Some(chrono::Duration::seconds(BURST_WAIT))),
+            }),
             status => Ok(Delivery::Retry { reason: format!("Simkl answered HTTP {status}"), after: None }),
         }
     }
@@ -259,6 +283,22 @@ impl WatchTracker for SimklTracker<'_> {
     fn sync_list(&self, change: &ListChange) -> Result<Delivery> {
         Sync::new(self.http, &self.client_id, &self.token).list(change)
     }
+
+    fn unwatch_planned(&self, event: &TrackEvent) -> Result<Delivery> {
+        match (&event.view, &event.watch) {
+            (TrackedView::Movie, TrackedWatch::Unwatched) => Sync::new(self.http, &self.client_id, &self.token).replan(event),
+            _ => self.deliver(event),
+        }
+    }
+
+    /// Simkl takes one POST a second.
+    fn pace(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(1)
+    }
+}
+
+fn rate_limited(seconds: i64) -> Delivery {
+    Delivery::Retry { reason: "Simkl is rate limiting requests".into(), after: Some(chrono::Duration::seconds(seconds)) }
 }
 
 /// How far in, 1..=79: the paused-playback range. Simkl's own line is 80, above
@@ -570,6 +610,13 @@ mod tests {
         sync(&fake).deliver(&event).unwrap();
         let post = fake.posts().remove(0);
         assert!(post.contains(r#""shows":[{"ids":{"imdb":"tt1"}"#) && post.contains(r#""seasons""#) && !post.contains("mal"), "{post}");
+
+        let fake = Fake::delivered();
+        let mut change = list_change("series", "watchlist", true);
+        change.title.anime = Some(AnimeIds { mal: Some(21), ..Default::default() });
+        SimklTracker::new(&fake, "client-1", "tok").sync_list(&change).unwrap();
+        let post = fake.posts().remove(0);
+        assert!(post.contains(r#""shows":[{"ids":{"imdb":"tt1"}"#) && !post.contains("mal"), "{post}");
     }
 
     #[test]
@@ -705,5 +752,56 @@ mod tests {
         let fake = Fake::new(404, r#"{"error":"id_err"}"#);
         let event = movie(TrackedWatch::InProgress { position_ms: 1_000, duration_ms: 2_000 });
         assert!(matches!(sync(&fake).deliver(&event).unwrap(), Delivery::Unmatched(_)));
+    }
+
+    #[test]
+    fn a_burst_limit_waits_seconds_and_the_daily_quota_waits_as_named() {
+        let after = |status: u16, body: &str| {
+            // The header of a burst answer carries the daily reset.
+            let fake = Fake::new(status, body).naming("retry-after", "40000");
+            match sync(&fake).deliver(&movie(TrackedWatch::Watched)).unwrap() {
+                Delivery::Retry { after, .. } => after.map(|wait| wait.num_seconds()),
+                other => panic!("a limit is a retry, not {other:?}"),
+            }
+        };
+        assert_eq!(after(429, r#"{"error":"rate_limit"}"#), Some(10));
+        assert_eq!(after(429, r#"{"error":"user_limit_exceeded"}"#), Some(40000));
+        assert_eq!(after(400, r#"{"error":"RATE_LIMIT"}"#), Some(5));
+
+        let bare = Fake::new(429, "{}");
+        let delivery = sync(&bare).deliver(&movie(TrackedWatch::Watched)).unwrap();
+        assert!(matches!(delivery, Delivery::Retry { after: Some(wait), .. } if wait.num_seconds() == 10), "{delivery:?}");
+        assert_eq!(SimklTracker::new(&bare, "client-1", "tok").pace(), std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn an_unmarked_planned_film_goes_back_to_plan_to_watch() {
+        let fake = Fake::delivered();
+        let tracker = SimklTracker::new(&fake, "client-1", "tok");
+        assert_eq!(tracker.unwatch_planned(&movie(TrackedWatch::Unwatched)).unwrap(), Delivery::Delivered);
+        let post = fake.posts().remove(0);
+        assert!(post.contains("/sync/add-to-list?") && post.contains(r#""movies":[{"#), "{post}");
+        assert!(post.contains(r#""to":"plantowatch""#) && post.contains(r#""imdb":"tt1""#), "{post}");
+
+        // An episode is un-marked the usual way.
+        tracker.unwatch_planned(&episode(TrackedWatch::Unwatched)).unwrap();
+        assert!(fake.posts()[1].contains("/sync/history/remove?"), "{:?}", fake.posts());
+    }
+
+    #[test]
+    fn a_title_with_no_id_is_never_sent_by_name() {
+        let fake = Fake::delivered();
+        let tracker = SimklTracker::new(&fake, "client-1", "tok");
+        let unmatched = Delivery::Unmatched(NO_ID.into());
+        for watch in [TrackedWatch::Watched, TrackedWatch::Unwatched, TrackedWatch::InProgress { position_ms: 1, duration_ms: 2 }] {
+            let mut event = movie(watch);
+            event.title.imdb = None;
+            assert_eq!(tracker.deliver(&event).unwrap(), unmatched);
+            assert_eq!(tracker.unwatch_planned(&event).unwrap(), unmatched);
+        }
+        let mut change = list_change("movie", "watchlist", true);
+        change.title.imdb = Some("  ".into());
+        assert_eq!(tracker.sync_list(&change).unwrap(), unmatched);
+        assert!(fake.posts().is_empty(), "{:?}", fake.posts());
     }
 }

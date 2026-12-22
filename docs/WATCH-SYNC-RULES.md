@@ -39,11 +39,27 @@ itself):
 A press writes both: the list, and a `ListDecision { state, changedAt, origin:
 Local }` under no provider (`decide` with `provider = ""`). The app then asks for
 a pull at once (`import::tick_now`), which is the send side: the same
-reconciliation derives `PushAdd` / `PushRemove` and `trackers::deliver_list`
-hands it to each enabled tracker. A tracker that cannot answer now stays owed —
-the ledger still says so — and the next tick derives it again. One provider never
-has two forced pulls at once; a press during one gets the second pass, and the
-pass count is bounded (`FORCED_PASSES`).
+reconciliation derives `PushAdd` / `PushRemove` and `trackers::deliver_lists`
+hands it to the service it was found against, never to the others. A tracker that
+cannot answer now stays owed — the ledger still says so — and the next tick
+derives it again.
+
+- **Nothing moved there** is no reason to stop: the shelf is still compared with
+  what the last pull saw. A title a delta does not name is where it was last seen.
+- **A removal needs the provider's own row** (the shelf entry is gone and the
+  cursor keeps ids only), so one that is owed makes the next pull a whole one.
+- **Held under another status there** (watching, watched, on hold, dropped):
+  `Pulled::elsewhere`, remembered in the cursor. "Plan to watch" is never sent for
+  such a title, because it would move it back.
+- **Refused for good**: remembered in the cursor and not asked again.
+
+## One sync at a time
+
+An import, a send and a list push take turns (`crates/watch/src/turn.rs`), so an
+older mark is never sent beside or after a newer one, and an event is looked up in
+the outbox once more right before it is sent. One of each kind may wait; a second
+leaves, because the one waiting reads the files when its turn comes. The shelf has
+one lock (`watch_state::personal::update`) for presses and imports alike.
 
 TABLE 2 is **not implemented**: a membership carries no remote stamp here, so
 `Conflict` (`Out` here, `In` there, never `seen`) resolves to "the person's
@@ -127,9 +143,13 @@ fn on_remote_position(t, pct, at) {
 ## Echo
 
 ```rust
-on_delivered(event) { pushed.push({ target: event.target, at: now() }); trim(64, 24h) }
-on_import(target)   { if pushed.contains(target, within 5m) { ignore remote stamps for target } }
+on_delivered(event)  { pushed.push({ target: event.target, at: now(), watched: event.watched }); trim(64, 24h) }
+on_position(target)  { if pending(target) || pushed.contains(target, within 5m) { ignore } }
+on_watched(target)   { if pending_unwatched(target) || pushed.contains(target, watched, within 5m) { ignore } }
 ```
+
+A "watched" passes while only a position of ours waits or was just sent: a delta
+names it once, so what is skipped then is never heard again.
 
 `pushed` lives on the outbox (`TrackingFile`), not on `TrackerState`; it must survive
 `prune`, which erases delivered events.
@@ -172,7 +192,7 @@ Trigger `tick` on: app start, Watch opened, playback ended, mark/list change, ti
 401                       -> SignInRequired        stop; keep queued events
 412 client_id_failed      -> Stop                 (suspended client id)
 403 premium_only          -> CapabilityDenied     disable that list kind only
-429 rate_limit            -> Retry 1s             ignore Retry-After
+429 rate_limit            -> Retry 10s            ignore Retry-After; stops the run
 429 user_limit_exceeded   -> Wait Retry-After     until reset
 400 RATE_LIMIT            -> Retry 5s             write lock, not a quota
 400 max_items             -> Split(type → status → original)
@@ -236,7 +256,7 @@ provider import switch off          -> no request
 nothing changed                     -> exactly 1 request, next tick scheduled
 network fails mid-pull              -> snapshot unchanged, same date_from next time
 401                                 -> SignInRequired, no retry loop
-429 rate_limit                      -> retry ~1 s
+429 rate_limit                      -> retry after 10 s
 429 user_limit_exceeded             -> wait Retry-After
 400 RATE_LIMIT                      -> retry ~5 s
 ```

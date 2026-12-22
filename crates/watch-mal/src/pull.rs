@@ -185,6 +185,9 @@ impl Row {
         };
         let at =
             list_status.updated_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at.trim()).ok()).map(|at| at.with_timezone(&Utc));
+        if !matches!(list_status.status.as_str(), "" | "plan_to_watch") {
+            pulled.elsewhere.push(title.clone());
+        }
         match list_status.status.as_str() {
             "plan_to_watch" => pulled.memberships.push(RemoteMembership { title, list: "watchlist".into(), member: true }),
             "completed" if movie => pulled.watches.push(RemoteWatch { title, view: TrackedView::Movie, at }),
@@ -315,6 +318,9 @@ mod tests {
         assert_eq!(episode.at.map(|at| at.to_rfc3339()), Some("2026-01-01T10:00:00+00:00".to_owned()));
         let film = pulled.watches.iter().find(|watch| watch.title.title.starts_with("Sen")).unwrap();
         assert_eq!((film.view.clone(), film.title.kind.as_str()), (TrackedView::Movie, "movie"));
+
+        let elsewhere: Vec<_> = pulled.elsewhere.iter().map(|title| title.anime.as_ref().and_then(|ids| ids.mal).unwrap()).collect();
+        assert_eq!(elsewhere, [21, 199, 5, 9, 11], "all but the planned one");
 
         assert_eq!(pulled.memberships.len(), 1);
         assert_eq!(pulled.memberships[0].title.title, "Shingeki no Kyojin");

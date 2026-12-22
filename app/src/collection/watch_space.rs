@@ -49,12 +49,17 @@ const RAILS_CHECK: Duration = Duration::from_secs(5);
 /// How often the import pull is asked to catch up while Watch is on screen.
 const IMPORT_EVERY: Duration = Duration::from_secs(15 * 60);
 
+/// How often what the trackers are still owed is tried again. Costs a file read
+/// when nothing waits, and a retry keeps its own schedule.
+const SEND_EVERY: Duration = Duration::from_secs(60);
+
 /// When each job last ran, and whether the rails job is running now.
 #[derive(Default)]
 pub(super) struct WatchJobs {
     rails_checked_at: Option<Instant>,
     rails_running: bool,
     import_at: Option<Instant>,
+    send_at: Option<Instant>,
 }
 
 impl WatchJobs {
@@ -66,6 +71,11 @@ impl WatchJobs {
     /// Whether the import pull should be asked now.
     fn import_wanted(&self) -> bool {
         self.import_at.is_none_or(|at| at.elapsed() >= IMPORT_EVERY)
+    }
+
+    /// Whether the outbox should be tried now.
+    fn send_wanted(&self) -> bool {
+        self.send_at.is_none_or(|at| at.elapsed() >= SEND_EVERY)
     }
 }
 
@@ -81,6 +91,10 @@ impl CollectionView {
         if self.watch.jobs.import_wanted() {
             self.watch.jobs.import_at = Some(Instant::now());
             self.watch_tick_imports(cx);
+        }
+        if self.watch.jobs.send_wanted() {
+            self.watch.jobs.send_at = Some(Instant::now());
+            self.watch_send_due(cx);
         }
     }
 
@@ -133,5 +147,15 @@ mod tests {
         assert!(!jobs.import_wanted());
         jobs.import_at = Some(Instant::now() - IMPORT_EVERY);
         assert!(jobs.import_wanted());
+    }
+
+    #[test]
+    fn what_the_trackers_are_owed_is_tried_again_every_minute() {
+        let mut jobs = WatchJobs::default();
+        assert!(jobs.send_wanted(), "what a previous run left waiting");
+        jobs.send_at = Some(Instant::now());
+        assert!(!jobs.send_wanted());
+        jobs.send_at = Some(Instant::now() - SEND_EVERY);
+        assert!(jobs.send_wanted());
     }
 }

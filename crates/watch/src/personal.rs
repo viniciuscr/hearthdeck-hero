@@ -5,8 +5,6 @@
 //! The app reads the shelf once into its state and draws from that value; it does
 //! not re-read the file per frame (the same rule the TMDB key follows).
 
-use std::sync::Mutex;
-
 use anyhow::Result;
 use heronite_data::paths::AppPaths;
 
@@ -15,10 +13,6 @@ pub use heronite_watch_core::personal::{same_title, PersonalLibrary, PersonalLis
 /// The shelf as stored: empty when the file is missing or unreadable.
 pub fn read(app: &AppPaths) -> PersonalLibrary {
     heronite_watch_state::personal::read(app)
-}
-
-pub fn write(app: &AppPaths, library: &PersonalLibrary) -> Result<()> {
-    heronite_watch_state::personal::write(app, library)
 }
 
 /// Adds or removes the title, and says where it stands afterwards: `true` = in.
@@ -31,15 +25,10 @@ pub fn toggle_favourite(app: &AppPaths, item: &ShelfTitle) -> Result<bool> {
     change(app, |library| library.toggle_favourite(item))
 }
 
-/// Reads, changes, writes: every write takes this path, so two toggles cannot
-/// interleave a read-modify-write and lose one of them.
+/// Under the shelf's one lock, which an import takes too: a press while one runs is
+/// not written over.
 fn change(app: &AppPaths, edit: impl FnOnce(&mut PersonalLibrary) -> bool) -> Result<bool> {
-    static WRITES: Mutex<()> = Mutex::new(());
-    let _writing = WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut library = heronite_watch_state::personal::read(app);
-    let state = edit(&mut library);
-    heronite_watch_state::personal::write(app, &library)?;
-    Ok(state)
+    heronite_watch_state::personal::update(app, edit)
 }
 
 #[cfg(test)]
@@ -66,6 +55,21 @@ mod tests {
 
         assert!(!toggle_watchlist(&app, &matrix).unwrap(), "the second press takes it out");
         assert!(!read(&app).watchlisted(&matrix));
+    }
+
+    #[test]
+    fn presses_and_imports_at_the_same_time_lose_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        std::thread::scope(|scope| {
+            scope.spawn(|| (0..40).for_each(|n| assert!(toggle_watchlist(&app, &item("movie", &format!("tt1{n}"))).unwrap())));
+            scope.spawn(|| {
+                for n in 0..40 {
+                    heronite_watch_state::personal::update(&app, |shelf| shelf.add_watchlist(&item("movie", &format!("tt2{n}")))).unwrap();
+                }
+            });
+        });
+        assert_eq!(read(&app).watchlist.len(), 80);
     }
 
     #[test]

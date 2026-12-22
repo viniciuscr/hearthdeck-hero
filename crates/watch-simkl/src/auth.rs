@@ -15,6 +15,8 @@
 //! logged. The tokens that come back are, like TMDB's session, kept in the
 //! credential store and never in a message.
 
+use std::sync::Mutex;
+
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
@@ -188,16 +190,16 @@ pub fn session_tokens(http: &dyn Transport, credentials: &dyn Credentials, margi
     if tokens.expires_at > Utc::now() + margin {
         return Ok(Some((client_id, tokens)));
     }
-    refreshed(http, credentials, &client_id, &tokens).map(Some)
+    refreshed(http, credentials, &tokens)
 }
 
 /// [`session_tokens`] ignoring the stored expiry: what a call that was just
 /// refused sends, so a token rejected before its stamp said so is replaced once.
 pub fn refreshed_session(http: &dyn Transport, credentials: &dyn Credentials) -> Result<Option<(String, Tokens)>> {
-    let Some((client_id, tokens)) = stored_session(credentials)? else {
+    let Some((_, tokens)) = stored_session(credentials)? else {
         return Ok(None);
     };
-    refreshed(http, credentials, &client_id, &tokens).map(Some)
+    refreshed(http, credentials, &tokens)
 }
 
 /// The credential's client id and tokens, when the person signed in.
@@ -214,11 +216,23 @@ fn stored_session(credentials: &dyn Credentials) -> Result<Option<(String, Token
     Ok(Some((client_id, tokens)))
 }
 
+/// One refresh at a time in the process: a refresh token is spent once.
+static REFRESHING: Mutex<()> = Mutex::new(());
+
 /// Trades the refresh token for a new pair and keeps it beside the client id.
-fn refreshed(http: &dyn Transport, credentials: &dyn Credentials, client_id: &str, tokens: &Tokens) -> Result<(String, Tokens)> {
-    let fresh = refresh(http, client_id, &tokens.refresh_token)?;
-    credentials.set(crate::PROVIDER, &secret_with_tokens(client_id, &fresh)).context("keeping the refreshed Simkl session")?;
-    Ok((client_id.to_owned(), fresh))
+/// `seen` is the pair the caller read: when another thread has replaced it in
+/// the meantime, that new one is the answer and nothing is asked.
+fn refreshed(http: &dyn Transport, credentials: &dyn Credentials, seen: &Tokens) -> Result<Option<(String, Tokens)>> {
+    let _one = REFRESHING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some((client_id, stored)) = stored_session(credentials)? else {
+        return Ok(None);
+    };
+    if stored.access_token != seen.access_token {
+        return Ok(Some((client_id, stored)));
+    }
+    let fresh = refresh(http, &client_id, &stored.refresh_token)?;
+    credentials.set(crate::PROVIDER, &secret_with_tokens(&client_id, &fresh)).context("keeping the refreshed Simkl session")?;
+    Ok(Some((client_id, fresh)))
 }
 
 /// The tokens a token answer carries; one parser for the sign-in and the refresh.
@@ -643,5 +657,36 @@ mod tests {
         let fake = Fake::new(200, TOKEN_BODY);
         assert!(session_tokens(&fake, &Store::empty(), REFRESH_BEFORE).unwrap().is_none());
         assert!(fake.seen.lock().unwrap().is_empty());
+    }
+
+    /// Two calls that both read the expiring pair must spend one refresh token once.
+    #[test]
+    fn a_session_another_thread_just_refreshed_costs_no_request() {
+        struct Raced {
+            old: Secret,
+            new: Secret,
+            reads: Mutex<u32>,
+        }
+        impl Credentials for Raced {
+            fn get(&self, _: &str) -> Result<Option<Secret>> {
+                let mut reads = self.reads.lock().unwrap();
+                *reads += 1;
+                Ok(Some(if *reads == 1 { self.old.clone() } else { self.new.clone() }))
+            }
+            fn set(&self, _: &str, _: &Secret) -> Result<()> {
+                unreachable!("nothing was refreshed here")
+            }
+            fn clear(&self, _: &str) -> Result<()> {
+                unreachable!()
+            }
+        }
+        let pair = |access: &str, expires_at| {
+            let tokens = Tokens { access_token: access.into(), refresh_token: "r".into(), scope: "media:read".into(), expires_at };
+            secret_with_tokens("client-1", &tokens)
+        };
+        let raced = Raced { old: pair("old", Utc::now()), new: pair("new", Utc::now() + Duration::days(7)), reads: Mutex::new(0) };
+        let fake = Fake::new(500, "{}");
+        let (_, tokens) = session_tokens(&fake, &raced, REFRESH_BEFORE).unwrap().expect("signed in");
+        assert_eq!(tokens.access_token, "new");
     }
 }

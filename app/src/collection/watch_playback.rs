@@ -1405,6 +1405,18 @@ impl CollectionView {
         .detach();
     }
 
+    /// The timer's send: a mark a tracker could not take gets another try without
+    /// waiting for the next mark.
+    pub(super) fn watch_send_due(&self, cx: &mut Context<Self>) {
+        let app = self.app_paths.clone();
+        cx.background_spawn(async move {
+            if let Err(error) = heronite_watch::trackers::drain_due(&app) {
+                log::warn!("trackers: {error:#}");
+            }
+        })
+        .detach();
+    }
+
     /// The picker's selection for `key`: the episode the stored progress points
     /// at, else the first episode of the first season.
     pub(super) fn watch_ensure_selection(&mut self, key: &str, details: &TitleDetails) -> Selection {

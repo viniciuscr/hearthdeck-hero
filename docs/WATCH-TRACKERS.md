@@ -82,8 +82,8 @@ registry (`adapters()`, `import::providers()`), and the screens ask for names
 
 `Delivery::Retry { reason, after }`: `after` carries the provider's own
 `Retry-After` (Simkl's daily quota resets at midnight US Eastern), and the outbox
-uses it instead of the 1/5/30 ladder. The 20-second write lock stays on the
-ladder — that is a lock, not a quota.
+uses it instead of the 1/5/30 ladder. The 20-second write lock names 5 seconds —
+that is a lock, not a quota.
 
 ## The outbox
 
@@ -91,20 +91,27 @@ ladder — that is a lock, not a quota.
 
 - **Folding.** The same title and episode (by IMDb id, or by name when there is
   none) still waiting is replaced by the newest state: a half-watched entry may
-  not survive a later finished one. An event a tracker already consumed is never
-  folded — what happened twice is two things once one of them was sent.
+  not survive a later finished one. An older state goes even when another tracker
+  already took it, or the one still owed would hear it after the newer. Only two
+  watches stay two: once one was sent, what happened twice is two things.
 - **Retries.** `Retry` sets the next attempt 1, 5, then 30 minutes out (and stays
-  there); the next app start drains anyway. `Unmatched` ends the event for that
+  there). While Watch is on screen the app tries what is due every minute. An
+  answer that is not a yes or a no ends that tracker's run; a wait the service names
+  (`paused`) holds even for a press, a refused sign-in keeps only the timer away for
+  30 minutes. `Unmatched` ends the event for that
   tracker and puts `"{title}: {reason}"` in `notices`, which the card shows
   **beside** the sync state: a refused title is not a sync fault, so it never
-  hides "everything is sent", and signing out of the account clears it.
+  hides "everything is sent", and signing out of the account clears it. A title that
+  is not the tracker's kind (`NOT_THEIRS`: a film on AniList) leaves no notice.
 - **Pruning.** An event leaves the file when every *enabled* tracker is done with
   it. An event a disabled tracker still owes stays, so turning a tracker back on
   does not lose those days.
 - **Bounds.** 500 events, 8 notices, owned sequence numbers never reused. Unknown
   fields are preserved, like every other Watch file.
 - **Only while something is listening.** Nothing is queued when no tracker is
-  signed in and enabled; the history from before is `backfill`'s job.
+  signed in and enabled, nor for a title with no IMDb or anime id. The history from
+  before is `backfill_for`'s job: 120 titles and episodes at a time, each once, so a
+  long one does not push its own oldest part out of the 500.
 
 ## Simkl
 
@@ -135,6 +142,9 @@ Answers are read by status: `200/201` → check `not_found` (→ `Unmatched`);
 network faults → `Retry`; `401/403` → `Err` with "sign in again"; other `400`/`404`
 → `Unmatched`.
 
+An un-marked film that is on the watchlist here goes back to "plan to watch"
+(`WatchTracker::unwatch_planned`) instead of leaving Simkl altogether.
+
 ### Lists, outbound
 
 Adding sends `POST /sync/add-to-list` with `to: plantowatch`. Removing sends
@@ -158,8 +168,9 @@ read side needs the account's user id, which nothing else here does.
 - after a mark by hand;
 - when Simkl is signed in on the TV;
 - once each time Settings → Watch → Sources is opened;
-- **Sync now**, and **Send my history** (`trackers::backfill`: every finished
-  session in `watch-sessions.json`, with its own timestamp).
+- every minute while Watch is on screen, for what is still owed (`drain_due`);
+- **Sync now**, and switching a tracker on (`trackers::backfill_for`: every finished
+  title and episode in `watch-sessions.json`, with its own timestamp).
 
 All of them are background tasks; none of them blocks a screen or a playback.
 
@@ -178,8 +189,8 @@ All of them are background tasks; none of them blocks a screen or a playback.
 
 ## When it runs
 
-The outbox drains when Sources is opened, after a session ends, and on the row's
-own switch being turned on. The import ticks on the same two moments: its cursor's
+The outbox drains when Sources is opened, after a session ends, on the row's own
+switch being turned on, and every minute while Watch is on screen. The import ticks on the same two moments: its cursor's
 `next_at` decides whether the tick does anything, so a visit inside the interval
 spends nothing and one after it makes a single change query when nothing moved.
 

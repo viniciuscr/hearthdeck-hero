@@ -17,7 +17,7 @@ use serde_json::json;
 
 use heronite_watch_animeids::resolve;
 use heronite_watch_core::http::Transport;
-use heronite_watch_core::tracker::{Delivery, ListChange, TrackEvent, TrackedTitle, TrackedView, TrackedWatch, WatchTracker};
+use heronite_watch_core::tracker::{Delivery, ListChange, TrackEvent, TrackedTitle, TrackedView, TrackedWatch, WatchTracker, NOT_THEIRS};
 
 use crate::client::{graphql, refused, Refused};
 
@@ -87,6 +87,9 @@ enum Write<'a> {
 impl AnilistTracker<'_> {
     fn event(&self, event: &TrackEvent) -> Result<Delivery> {
         let (view, watch) = (&event.view, &event.watch);
+        if !is_anime(&event.title) {
+            return Ok(unknown(&event.title));
+        }
         if matches!(watch, TrackedWatch::InProgress { .. }) {
             // Before any request: nothing to look up for a thing AniList cannot keep.
             return Ok(Delivery::Unmatched("AniList keeps no positions".into()));
@@ -103,12 +106,20 @@ impl AnilistTracker<'_> {
                 // A watch never moves progress backwards: replaying episode 3
                 // of a show at episode 10 leaves the list alone — whatever the
                 // status, so a paused or dropped entry keeps the count it has.
-                let ahead = entry.is_some_and(|entry| entry.progress >= number);
+                // A completed entry is all watched even when it counts 0, and a
+                // rewatch stays a rewatch: neither becomes "watching".
+                let ahead = entry.is_some_and(|entry| entry.progress >= number || entry.status == "COMPLETED");
                 if ahead {
                     Write::Nothing
                 } else {
                     let done = found.episodes.is_some_and(|total| total > 0 && number >= total);
-                    Write::Save { status: if done { "COMPLETED" } else { "CURRENT" }, progress: number }
+                    let rewatch = entry.is_some_and(|entry| entry.status == "REPEATING");
+                    let status = match (done, rewatch) {
+                        (true, _) => "COMPLETED",
+                        (false, true) => "REPEATING",
+                        (false, false) => "CURRENT",
+                    };
+                    Write::Save { status, progress: number }
                 }
             }
             // Un-watching a film puts a completed entry back to planning rather
@@ -142,6 +153,9 @@ impl AnilistTracker<'_> {
     }
 
     fn list(&self, change: &ListChange) -> Result<Delivery> {
+        if !is_anime(&change.title) {
+            return Ok(unknown(&change.title));
+        }
         if change.list != "watchlist" {
             return Ok(Delivery::Unmatched("AniList keeps only a watchlist (its Planning list)".into()));
         }
@@ -209,11 +223,13 @@ impl AnilistTracker<'_> {
     }
 }
 
+/// Whether the title names an anime database: anything else is not AniList's.
+fn is_anime(title: &TrackedTitle) -> bool {
+    title.anime.as_ref().is_some_and(|ids| !ids.is_empty())
+}
+
 fn unknown(title: &TrackedTitle) -> Delivery {
-    match &title.anime {
-        Some(ids) if !ids.is_empty() => Delivery::Unmatched("AniList does not know this anime".into()),
-        _ => Delivery::Unmatched("AniList needs an anime id (AniList, MyAnimeList, Kitsu or AniDB) and this title has none".into()),
-    }
+    Delivery::Unmatched(if is_anime(title) { "AniList does not know this anime".into() } else { NOT_THEIRS.into() })
 }
 
 /// What a failed call means for the outbox: a refusal of the request will not fix
@@ -363,11 +379,16 @@ mod tests {
     }
 
     #[test]
-    fn a_title_without_anime_ids_is_unmatched_without_a_request() {
+    fn a_title_without_anime_ids_is_not_theirs_and_costs_no_request() {
         let fake = Fake::new(vec![]);
         for anime in [None, Some(AnimeIds::default())] {
-            let delivered = deliver(&fake, &event(anime, episode(1), TrackedWatch::Watched));
-            assert!(matches!(delivered, Delivery::Unmatched(text) if text.contains("anime id")));
+            let not_theirs = Delivery::Unmatched(NOT_THEIRS.into());
+            let half = TrackedWatch::InProgress { position_ms: 1, duration_ms: 2 };
+            for watch in [TrackedWatch::Watched, half] {
+                assert_eq!(deliver(&fake, &event(anime.clone(), episode(1), watch)), not_theirs);
+            }
+            assert_eq!(sync(&fake, &change(anime.clone(), "watchlist", true)), not_theirs);
+            assert_eq!(sync(&fake, &change(anime, "favourites", true)), not_theirs);
         }
         assert_eq!(fake.requests(), 0);
     }
@@ -456,5 +477,25 @@ mod tests {
         assert_eq!(fake.requests(), 0);
         let tracker = AnilistTracker::new(&fake, "tok");
         assert_eq!((tracker.id(), tracker.name()), ("anilist", "AniList"));
+    }
+
+    #[test]
+    fn a_completed_or_rewatched_entry_never_goes_back_to_watching() {
+        let fake = Fake::new(vec![found(Some(24), Some(("COMPLETED", 0)))]);
+        assert_eq!(deliver(&fake, &event(anilist(21), episode(1), TrackedWatch::Watched)), Delivery::Delivered);
+        assert_eq!(fake.requests(), 1, "only the lookup");
+
+        let fake = Fake::new(vec![found(Some(24), Some(("REPEATING", 0))), Reply::ok(SAVED)]);
+        deliver(&fake, &event(anilist(21), episode(1), TrackedWatch::Watched));
+        assert_eq!(fake.variables(1), json!({"id": 21, "status": "REPEATING", "progress": 1}));
+
+        // Planning leaves both as they are.
+        for status in ["COMPLETED", "REPEATING"] {
+            for member in [true, false] {
+                let fake = Fake::new(vec![found(Some(24), Some((status, 0)))]);
+                assert_eq!(sync(&fake, &change(anilist(21), "watchlist", member)), Delivery::Delivered);
+                assert_eq!(fake.requests(), 1, "{status}");
+            }
+        }
     }
 }

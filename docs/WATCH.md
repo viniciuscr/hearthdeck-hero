@@ -495,8 +495,8 @@ the rules that apply while building it.
 > delivers it to the provider it was found against (since 2026-12-22; never to the
 > other trackers, `docs/WATCH-IMPORT.md` §10) — local first, then the provider,
 > with no second outbox. Presses are never lost and never pile up: two pulls for one
-> provider never run at once, a press during a pull gets one more pass (two
-> passes at most per burst), and a press after it starts another. A tracker
+> provider never run at once, and the presses made during a pull share the one
+> that waits behind it. A tracker
 > that cannot answer now reads the same ledger next tick. The pull also asks for
 > the **whole** listing whenever a list's own activity stamp moved, so a removal
 > there is still found; `CURSOR_SCHEMA` is 2, so every existing cursor refetches a

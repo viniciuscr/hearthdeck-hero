@@ -191,8 +191,9 @@ Source: `https://api.simkl.org/guides/sync`, `.../resources/rate-limits`,
 ### 6a. Episodes
 
 A show is never one fact. The pull asks `extended=full&episode_watched_at=yes`, and
-the first pull also `include_all_episodes=yes`, so every watched episode arrives
-with its season, number and stamp; a later delta asks only for what moved.
+`include_all_episodes=yes`, so every watched episode arrives with its season,
+number and stamp; a later delta asks the same of the titles that moved (without the
+flag a show finished elsewhere lists no episodes).
 `episode_watched_at=yes` shares the show's last-watched stamp across its episodes —
 honest for a one-time baseline, which is why the flag is not `original` there.
 
@@ -899,7 +900,7 @@ it decides nothing — a **GAP** number (listed at the end with a recommendation
 | O4 | Tracker switched off with events pending | events are kept for it (prune spares it) and delivered if switched on again |
 | O5 | Provider refuses permanently (`Unmatched`) | dropped once, one notice, never retried |
 | O6 | Provider says `400 RATE_LIMIT` (write lock) | retry shortly — *not* a quota |
-| O7 | `429 rate_limit` (burst) | retry ~1 s, ignore `Retry-After` |
+| O7 | `429 rate_limit` (burst) | retry after 10 s, ignore `Retry-After` |
 | O8 | `429 user_limit_exceeded` | wait `Retry-After` (next US-Eastern midnight) |
 | O9 | `401` | stop, "sign in again", keep the event |
 | O10 | Same film watched twice on this machine | folded per title: the newest state is delivered once |

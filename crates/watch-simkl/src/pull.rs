@@ -67,8 +67,12 @@ impl WatchSync for SimklPull {
         if whole && unreachable == 0 {
             pulled.lists = ListAnswer::Whole;
         }
+        let mut unreadable = 0;
         for answer in answers {
-            for movie in answer.movies {
+            for movie in rows::<MovieRow>(answer.movies, "film", &mut unreadable) {
+                if held_elsewhere(&movie.status) {
+                    pulled.elsewhere.extend(movie.movie.clone().into_title_and_view().map(|(title, _)| title));
+                }
                 match movie.status.as_str() {
                     // A plan-to-watch row is list membership, not a watch.
                     "plantowatch" => match movie.membership() {
@@ -81,23 +85,31 @@ impl WatchSync for SimklPull {
                     },
                 }
             }
-            for show in answer.shows.into_iter().chain(answer.anime) {
-                let (membership, episodes, missing) = show.into_parts();
+            let shows = answer.shows.into_iter().chain(answer.anime).collect();
+            for show in rows::<ShowRow>(shows, "show", &mut unreadable) {
+                let (membership, elsewhere, episodes, missing) = show.into_parts();
+                pulled.elsewhere.extend(elsewhere);
                 pulled.memberships.extend(membership);
                 pulled.watches.extend(episodes);
                 pulled.skipped += missing;
             }
         }
 
+        // A row nobody could read may be on a list: its absence proves nothing.
+        if unreadable > 0 {
+            pulled.lists = ListAnswer::Delta;
+        }
+
         let url = api_url(&client_id, "/sync/playback")?;
         let body = ctx.http.get_bearer(&url, &token).context("Simkl playback")?;
-        let sessions: Vec<Playback> = serde_json::from_slice(&body).context("Simkl playback")?;
-        for session in sessions {
+        let sessions: Vec<Value> = serde_json::from_slice(&body).context("Simkl playback")?;
+        for session in rows::<Playback>(sessions, "playback", &mut unreadable) {
             match session.position() {
                 Some(position) => pulled.positions.push(position),
                 None => pulled.skipped += 1,
             }
         }
+        pulled.skipped += unreadable;
         Ok(pulled)
     }
 
@@ -203,16 +215,12 @@ fn items_url(client_id: &str, path: &str, since: Option<&str>) -> Result<Url> {
     let mut url = api_url(client_id, path)?;
     url.query_pairs_mut().append_pair("extended", "full");
     url.query_pairs_mut().append_pair("episode_watched_at", "yes");
-    match since {
-        // The exact stamp the snapshot gave, never one of ours.
-        Some(all) => {
-            url.query_pairs_mut().append_pair("date_from", all);
-        }
-        // The first pull wants every episode, so a show finished elsewhere
-        // arrives whole.
-        None => {
-            url.query_pairs_mut().append_pair("include_all_episodes", "yes");
-        }
+    // Without it a completed or dropped show lists no episodes, so a season
+    // finished elsewhere would be missed, on an update as on the first pull.
+    url.query_pairs_mut().append_pair("include_all_episodes", "yes");
+    // The exact stamp the snapshot gave, never one of ours.
+    if let Some(all) = since {
+        url.query_pairs_mut().append_pair("date_from", all);
     }
     Ok(url)
 }
@@ -248,14 +256,36 @@ fn at(raw: Option<&str>) -> Option<DateTime<Utc>> {
     (!raw.is_empty()).then(|| DateTime::parse_from_rfc3339(raw).ok().map(|at| at.with_timezone(&Utc)))?
 }
 
+/// The rows stay raw here: one bad row must not fail the whole pull.
 #[derive(Deserialize, Default)]
 struct AllItems {
     #[serde(default)]
-    movies: Vec<MovieRow>,
+    movies: Vec<Value>,
     #[serde(default)]
-    shows: Vec<ShowRow>,
+    shows: Vec<Value>,
     #[serde(default)]
-    anime: Vec<ShowRow>,
+    anime: Vec<Value>,
+}
+
+/// The rows this build can read; the rest are counted. The parse error is not
+/// logged: it can quote the row.
+fn rows<T: serde::de::DeserializeOwned>(raw: Vec<Value>, kind: &str, unreadable: &mut usize) -> Vec<T> {
+    let mut read = Vec::with_capacity(raw.len());
+    for row in raw {
+        match serde_json::from_value(row) {
+            Ok(row) => read.push(row),
+            Err(_) => {
+                log::warn!("Simkl: skipping a {kind} row that cannot be read");
+                *unreadable += 1;
+            }
+        }
+    }
+    read
+}
+
+/// Whether a row's status is a list other than "plan to watch".
+fn held_elsewhere(status: &str) -> bool {
+    !status.is_empty() && status != "plantowatch"
 }
 
 /// One show in the pull, with the episodes Simkl lists under it.
@@ -302,13 +332,13 @@ impl ShowRow {
     /// a delta asks for it too — an episode that moved carries its own date.
     ///
     /// An episode nobody watched is **not** a skipped row: it is simply not a fact.
-    fn into_parts(self) -> (Option<RemoteMembership>, Vec<RemoteWatch>, usize) {
+    fn into_parts(self) -> (Option<RemoteMembership>, Option<TrackedTitle>, Vec<RemoteWatch>, usize) {
         let ShowRow { status, anime_type, last_watched_at, show, seasons } = self;
         let film = show.ids.imdb.as_deref().is_none_or(|imdb| imdb.trim().is_empty()) && anime_type.as_deref() == Some("movie");
         let Some(mut title) = series_title(show) else {
             // Without a title anybody can be shown, its episodes are not facts we
             // can place: counted, not guessed.
-            return (None, Vec::new(), seasons.iter().map(|season| season.episodes.len()).sum());
+            return (None, None, Vec::new(), seasons.iter().map(|season| season.episodes.len()).sum());
         };
         // An anime film Simkl keeps under `anime` is one fact, not an episode.
         if film {
@@ -316,13 +346,14 @@ impl ShowRow {
         }
         let membership =
             (status == "plantowatch").then(|| RemoteMembership { title: title.clone(), list: "watchlist".into(), member: true });
+        let elsewhere = held_elsewhere(&status).then(|| title.clone());
         let mut watches = Vec::new();
         let mut missing = 0;
         if film {
             if status == "completed" {
                 watches.push(RemoteWatch { title, view: TrackedView::Movie, at: at(last_watched_at.as_deref()) });
             }
-            return (membership, watches, missing);
+            return (membership, elsewhere, watches, missing);
         }
         for season in seasons {
             let Some(season_number) = season.number else {
@@ -344,7 +375,7 @@ impl ShowRow {
                 }
             }
         }
-        (membership, watches, missing)
+        (membership, elsewhere, watches, missing)
     }
 }
 
@@ -356,10 +387,12 @@ impl ShowRow {
 /// a title with no IMDb id rather than a row we cannot place.
 fn series_title(media: Media) -> Option<TrackedTitle> {
     let imdb = media.ids.imdb.as_deref().map(str::trim).unwrap_or_default().to_owned();
-    if !imdb.is_empty() {
-        return Some(TrackedTitle { imdb: Some(imdb), kind: "series".into(), title: media.title, year: None, anime: None });
-    }
     let anime = media.ids.anime();
+    if !imdb.is_empty() {
+        // Both sets: the Anime tab and the anime trackers key by the anime ids.
+        let anime = (!anime.is_empty()).then_some(anime);
+        return Some(TrackedTitle { imdb: Some(imdb), kind: "series".into(), title: media.title, year: None, anime });
+    }
     let name = media.title.trim();
     (!anime.is_empty() && !name.is_empty()).then(|| TrackedTitle {
         imdb: None,
@@ -397,7 +430,7 @@ impl MovieRow {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Media {
     #[serde(default)]
     title: String,
@@ -405,7 +438,7 @@ struct Media {
     ids: Ids,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 struct Ids {
     #[serde(default)]
     imdb: Option<String>,
@@ -439,11 +472,12 @@ fn number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Res
 
 impl Media {
     fn into_title_and_view(self) -> Option<(TrackedTitle, TrackedView)> {
+        let anime = Some(self.ids.anime()).filter(|anime| !anime.is_empty());
         let imdb = self.ids.imdb?.trim().to_owned();
         if imdb.is_empty() {
             return None;
         }
-        Some((TrackedTitle { imdb: Some(imdb), kind: "movie".into(), title: self.title, year: None, anime: None }, TrackedView::Movie))
+        Some((TrackedTitle { imdb: Some(imdb), kind: "movie".into(), title: self.title, year: None, anime }, TrackedView::Movie))
     }
 }
 
@@ -743,7 +777,7 @@ mod tests {
     }
 
     #[test]
-    fn the_baseline_asks_for_every_episode_and_a_delta_does_not() {
+    fn every_pull_asks_for_every_episode() {
         let fake = Fake::new();
         let credentials = credentials();
         let ctx = Ctx { http: &fake, credentials: &credentials };
@@ -762,7 +796,7 @@ mod tests {
         let seen = fake.asked();
         let delta: Vec<&String> = seen.iter().filter(|url| url.contains("date_from=")).collect();
         assert!(!delta.is_empty(), "{seen:?}");
-        assert!(delta.iter().all(|url| !url.contains("include_all_episodes")), "a delta asks for what moved: {seen:?}");
+        assert!(delta.iter().all(|url| url.contains("include_all_episodes=yes")), "completed shows too: {seen:?}");
     }
 
     #[test]
@@ -893,9 +927,10 @@ mod tests {
         let planned = pulled.memberships.iter().find(|membership| membership.title.title == "Planned").expect("the plan");
         assert_eq!(planned.title.anime.as_ref().and_then(|ids| ids.mal), Some(5));
 
-        // An IMDb id keeps being the identity, exactly as before.
+        // An IMDb id keeps being the identity, and the anime ids stay beside it.
         let imdb = pulled.watches.iter().find(|watch| watch.title.title == "With Imdb").unwrap();
-        assert_eq!((imdb.title.imdb.as_deref(), imdb.title.anime.clone()), (Some("tt7"), None));
+        assert_eq!(imdb.title.imdb.as_deref(), Some("tt7"));
+        assert_eq!(imdb.title.anime, Some(AnimeIds { mal: Some(9), ..AnimeIds::default() }));
         // Only the row with no identity at all is still a skip.
         assert_eq!(pulled.skipped, 1, "{pulled:?}");
     }
@@ -934,5 +969,56 @@ mod tests {
         let ctx = Ctx { http: &fake, credentials: &credentials };
         let error = SimklPull.snapshot(&ctx).unwrap_err();
         assert!(format!("{error:#}").contains("sign in"), "{error:#}");
+    }
+
+    #[test]
+    fn a_bad_row_is_skipped_and_the_rest_arrives() {
+        let mut fake = Fake::new();
+        fake.answers.insert(
+            "/sync/all-items",
+            r#"{"movies":[
+              {"status":null,"movie":{"title":"Null status","ids":{"imdb":"tt1"}}},
+              {"status":"plantowatch","movie":{"title":"Dune","ids":{"imdb":"tt2"}}}],
+             "shows":[{"status":"watching","show":{"title":7,"ids":{"imdb":"tt3"}}}],"anime":[]}"#,
+        );
+        fake.answers.insert(
+            "/sync/playback",
+            r#"[{"progress":"x","movie":{"title":"Bad","ids":{"imdb":"tt4"}}},{"progress":5,"movie":{"title":"Good","ids":{"imdb":"tt5"}}}]"#,
+        );
+        let credentials = credentials();
+        let ctx = Ctx { http: &fake, credentials: &credentials };
+        let pulled = SimklPull.pull(&ctx, None, &Value::Null).unwrap();
+        assert_eq!(pulled.memberships.len(), 1);
+        assert_eq!(pulled.positions.len(), 1);
+        assert_eq!(pulled.skipped, 3, "{pulled:?}");
+        assert_eq!(pulled.lists, ListAnswer::Delta, "an unread row could be on a list");
+
+        fake.answers.insert("/sync/all-items", r#"{"movies":"none"}"#);
+        let ctx = Ctx { http: &fake, credentials: &credentials };
+        assert!(SimklPull.pull(&ctx, None, &Value::Null).is_err(), "not the expected shape at all");
+    }
+
+    #[test]
+    fn titles_held_under_another_status_are_reported() {
+        let mut fake = Fake::new();
+        fake.answers.insert(
+            "/sync/all-items",
+            r#"{"movies":[
+              {"status":"completed","movie":{"title":"Seen","ids":{"imdb":"tt1"}}},
+              {"status":"plantowatch","movie":{"title":"Planned","ids":{"imdb":"tt2"}}},
+              {"status":"dropped","movie":{"title":"Dropped","ids":{"imdb":"tt3"}}}],
+             "shows":[{"status":"hold","show":{"title":"Held","ids":{"imdb":"tt4"}},"seasons":[]}],
+             "anime":[{"status":"watching","anime_type":"tv","show":{"title":"Anime","ids":{"imdb":"tt5","mal":"9"}},"seasons":[]}]}"#,
+        );
+        let credentials = credentials();
+        let ctx = Ctx { http: &fake, credentials: &credentials };
+        let delta = serde_json::json!({"all": "2026-01-01T00:00:00Z"});
+        for since in [None, Some(&delta)] {
+            let pulled = SimklPull.pull(&ctx, since, &Value::Null).unwrap();
+            let names: Vec<_> = pulled.elsewhere.iter().map(|title| title.title.as_str()).collect();
+            assert_eq!(names, ["Seen", "Dropped", "Held", "Anime"]);
+            assert_eq!(pulled.elsewhere[3].anime.as_ref().and_then(|ids| ids.mal), Some(9));
+            assert_eq!(pulled.elsewhere[3].imdb.as_deref(), Some("tt5"));
+        }
     }
 }

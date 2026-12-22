@@ -190,6 +190,11 @@ pub struct ListChange {
     pub member: bool,
 }
 
+/// The [`Delivery::Unmatched`] reason of a title that is simply not this tracker's
+/// (an ordinary film, sent to an anime tracker): settled like any refusal, and not
+/// worth a notice.
+pub const NOT_THEIRS: &str = "not a title this tracker keeps";
+
 /// How one delivery went.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Delivery {
@@ -212,6 +217,18 @@ pub trait WatchTracker: Send + Sync {
     fn name(&self) -> &'static str;
     /// Delivers one event. Blocking: the facade calls it off the UI thread.
     fn deliver(&self, event: &TrackEvent) -> Result<Delivery>;
+
+    /// Delivers an un-mark of a film that is on the person's watchlist here. A
+    /// tracker whose un-mark takes the whole entry away (Simkl) puts it back to
+    /// "plan to watch" instead; one that keeps the entry has nothing to add.
+    fn unwatch_planned(&self, event: &TrackEvent) -> Result<Delivery> {
+        self.deliver(event)
+    }
+
+    /// The least time between two writes this service accepts.
+    fn pace(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 
     /// Delivers one list membership change. A tracker that keeps no lists — or
     /// not that kind of list — answers [`Delivery::Unmatched`] instead of

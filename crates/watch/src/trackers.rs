@@ -7,7 +7,7 @@
 //! what it cannot deliver into a pending count a screen can show.
 //!
 //! A tracker nobody signed in to is not queued for: the outbox only grows while
-//! a destination exists, and [`backfill`] is there for the history from before.
+//! a destination exists, and [`backfill_for`] is there for the history from before.
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -123,18 +123,6 @@ pub fn record_manual(app: &AppPaths, title: TrackedTitle, view: TrackedView, wat
     queue(app, TrackEvent { seq: 0, at: Utc::now(), title, view, watch });
 }
 
-/// Whether the outbox is still working on this title or episode: a pull skips it
-/// rather than racing our own write.
-pub fn pending_for(app: &AppPaths, title: &TrackedTitle, view: &TrackedView) -> bool {
-    tracking::pending_for(&tracking::read(app), title, view, Utc::now())
-}
-
-/// Whether this target was delivered inside `window` — the echo test a pull uses
-/// to recognise its own write.
-pub fn pushed_within(app: &AppPaths, title: &TrackedTitle, view: &TrackedView, window: chrono::Duration) -> bool {
-    tracking::pushed_within(&tracking::read(app), title, view, window, Utc::now())
-}
-
 /// What is waiting, for a screen to show.
 pub fn pending(app: &AppPaths) -> Pending {
     let enabled = enabled(app);
@@ -152,57 +140,97 @@ pub fn clear_notices(app: &AppPaths) -> Result<()> {
     tracking::clear_notices(app)
 }
 
-/// Sends what is due, and reports what is left. Blocking: call it off the UI
-/// thread. A tracker that answers "wrong token" stops for this run rather than
-/// hammering the API — the card says to sign in again.
+/// How long a tracker that refuses the sign-in is left alone by the timer.
+const REFUSED: chrono::Duration = chrono::Duration::minutes(30);
+
+/// Sends what is due because the person did something, and reports what is left.
+/// Blocking: call it off the UI thread.
 pub fn drain(app: &AppPaths) -> Result<Report> {
+    drain_with(app, true)
+}
+
+/// [`drain`] for a timer: costs a file read when nothing waits, and leaves alone a
+/// tracker that refused the sign-in a moment ago.
+pub fn drain_due(app: &AppPaths) -> Result<Report> {
+    let file = tracking::read(app);
+    if file.events.is_empty() && file.backfills.is_empty() {
+        return Ok(Report::default());
+    }
+    drain_with(app, false)
+}
+
+fn drain_with(app: &AppPaths, pressed: bool) -> Result<Report> {
     let enabled = enabled(app);
-    let mut report = Report::default();
+    let left = || Report { pending: tracking::pending(&tracking::read(app), &enabled), ..Report::default() };
     if enabled.is_empty() {
-        report.pending = tracking::pending(&tracking::read(app), &enabled);
-        return Ok(report);
+        return Ok(left());
     }
+    // One send at a time, and none beside an import. Another send already waiting
+    // reads the outbox after this moment: it takes what this one came for.
+    let Some(_turn) = crate::turn::take(app, crate::turn::Kind::Send) else { return Ok(left()) };
 
-    let http = UreqTransport::new();
-    let deliverers = deliverers(app, &http, &enabled);
-    if deliverers.is_empty() {
-        report.pending = tracking::pending(&tracking::read(app), &enabled);
-        return Ok(report);
+    if !tracking::read(app).backfills.is_empty() {
+        let history = history(&sessions::read(app).sessions);
+        tracking::update(app, |file| {
+            feed(file, &history, &enabled);
+            Ok(())
+        })?;
     }
-
     // What to send, from a snapshot: the file is not held open while the network
     // answers, so a mark queued meanwhile is applied to the same file afterwards.
     let now = Utc::now();
     let snapshot = tracking::read(app);
-    let mut results: Vec<(&'static str, u64, Delivery)> = Vec::new();
-    let mut failed: Option<String> = None;
-    for (id, tracker) in &deliverers {
-        let (sent, failure) = send_due(id, tracker.as_ref(), &snapshot, now);
-        results.extend(sent.into_iter().map(|(seq, delivery)| (*id, seq, delivery)));
-        failed = failure.or(failed);
+    let asked: Vec<String> = enabled.iter().filter(|id| !tracking::paused(&snapshot, id, pressed, now)).cloned().collect();
+    let http = UreqTransport::new();
+    let deliverers = deliverers(app, &http, &asked);
+    if deliverers.is_empty() {
+        return Ok(left());
     }
+    let live = Live {
+        // The person may have changed their mind since the snapshot: what is no
+        // longer in the outbox was replaced by something newer.
+        owed: &|seq| tracking::read(app).events.iter().any(|queued| queued.event.seq == seq),
+        planned: &|event| on_watchlist(app, &event.title),
+    };
+    let sent: Vec<(&'static str, Sent)> =
+        deliverers.iter().map(|(id, tracker)| (*id, send_due(id, tracker.as_ref(), &snapshot, now, &live))).collect();
 
-    report.delivered = results.iter().filter(|(_, _, delivery)| matches!(delivery, Delivery::Delivered)).count();
-    report.unmatched = results.iter().filter(|(_, _, delivery)| matches!(delivery, Delivery::Unmatched(_))).count();
-    report.failed = failed;
+    let mut report = Report::default();
+    for (id, sent) in &sent {
+        report.delivered += sent.results.iter().filter(|(_, delivery)| matches!(delivery, Delivery::Delivered)).count();
+        report.unmatched += sent.results.iter().filter(|(_, delivery)| matches!(delivery, Delivery::Unmatched(_))).count();
+        report.failed = sent.failed.clone().or(report.failed);
+        for (seq, _) in sent.results.iter().filter(|(_, delivery)| matches!(delivery, Delivery::Delivered)) {
+            let event = snapshot.events.iter().map(|queued| &queued.event).find(|event| event.seq == *seq);
+            if let Some(event) = event.filter(|event| event.watch == TrackedWatch::Unwatched && event.view == TrackedView::Movie) {
+                // It no longer counts as watched there, so a later "plan to watch"
+                // for it may be sent again.
+                crate::import::no_longer_elsewhere(app, id, &event.title);
+            }
+        }
+    }
     if report.delivered + report.unmatched > 0 {
         log::info!("trackers: {} delivered, {} unmatched", report.delivered, report.unmatched);
     }
 
+    let now = Utc::now();
     tracking::update(app, |file| {
         let mut delivered: Vec<TrackEvent> = Vec::new();
-        for (id, seq, delivery) in results {
-            match delivery {
-                Delivery::Delivered => {
-                    if let Some(queued) = queued_mut(file, seq) {
-                        tracking::delivered(queued, id);
-                        delivered.push(queued.event.clone());
+        for (id, sent) in sent {
+            note_pause(file, id, sent.pause, sent.results.iter().any(|(_, delivery)| !matches!(delivery, Delivery::Retry { .. })));
+            for (seq, delivery) in sent.results {
+                match delivery {
+                    Delivery::Delivered => {
+                        if let Some(queued) = queued_mut(file, seq) {
+                            tracking::delivered(queued, id);
+                            delivered.push(queued.event.clone());
+                        }
                     }
-                }
-                Delivery::Unmatched(reason) => tracking::unmatched(file, seq, id, &reason, now),
-                Delivery::Retry { reason, after } => {
-                    if let Some(queued) = queued_mut(file, seq) {
-                        tracking::retry(queued, id, &reason, after, now);
+                    Delivery::Unmatched(reason) => tracking::unmatched(file, seq, id, &reason, now),
+                    Delivery::Retry { reason, after } => {
+                        if let Some(queued) = queued_mut(file, seq) {
+                            tracking::retry(queued, id, &reason, after, now);
+                        }
                     }
                 }
             }
@@ -219,118 +247,204 @@ pub fn drain(app: &AppPaths) -> Result<Report> {
     Ok(report)
 }
 
-/// Sends one tracker what it is owed, up to [`MAX_PER_RUN`], and says what each
-/// event came to and the last failure. One tracker at a time, with a limit of its
-/// own: a sign-in one of them refuses, or a long backlog, is no reason for the
-/// others to hear nothing.
-fn send_due(
-    id: &str,
-    tracker: &dyn WatchTracker,
-    snapshot: &tracking::TrackingFile,
-    now: DateTime<Utc>,
-) -> (Vec<(u64, Delivery)>, Option<String>) {
-    let mut results = Vec::new();
-    let mut failed = None;
-    for queued in snapshot.events.iter().filter(|queued| tracking::due(queued, id, now)).take(MAX_PER_RUN) {
-        let event = &queued.event;
-        match tracker.deliver(event) {
-            Ok(delivery) => {
-                // One line per attempt: the only place a person can see that the
-                // remote tracker took the mark, or why it did not.
-                match &delivery {
-                    Delivery::Delivered => log::info!("{id} took {}", describe(event)),
-                    Delivery::Unmatched(reason) => log::warn!("{id} could not match {}: {reason}", describe(event)),
-                    Delivery::Retry { reason, after } => {
-                        let wait = after.map(|wait| format!(", again in {} min", wait.num_minutes())).unwrap_or_default();
-                        log::warn!("{id} did not take {}: {reason}{wait}", describe(event));
-                        failed = Some(reason.clone());
-                    }
-                }
-                results.push((event.seq, delivery));
-            }
-            // The tracker cannot be used (a dead token, no header): stop this one
-            // for the run and keep the rest of its events pending.
-            Err(error) => {
-                let reason = format!("{error:#}");
-                log::warn!("tracker {id}: {reason}");
-                failed = Some(reason.clone());
-                results.push((event.seq, Delivery::Retry { reason, after: None }));
-                break;
-            }
+/// Keeps a new pause; an answer that settled something lifts the old one.
+fn note_pause(file: &mut tracking::TrackingFile, id: &str, pause: Option<tracking::Pause>, answered: bool) {
+    match pause {
+        Some(pause) => {
+            file.paused.insert(id.to_owned(), pause);
         }
+        None if answered => {
+            file.paused.remove(id);
+        }
+        None => {}
     }
-    (results, failed)
 }
 
-/// Queues the history already on this machine (every finished session), then
-/// drains it: what makes a library that predates the tracker show up there. A
-/// tracker receives each title/episode once — rewatch counts are Simkl's own.
+/// Whether the person means to watch this title: it is on the shelf's watchlist.
+fn on_watchlist(app: &AppPaths, title: &TrackedTitle) -> bool {
+    heronite_watch_state::personal::read(app).watchlist.iter().any(|item| {
+        title.imdb.as_deref() == Some(item.id.as_str())
+            || title.anime.as_ref().is_some_and(|ids| anime_of(&item.id).is_some_and(|own| own.shares(ids)))
+    })
+}
+
+/// What a send asks of the files while it runs.
+struct Live<'a> {
+    /// Whether the event is still in the outbox.
+    owed: &'a dyn Fn(u64) -> bool,
+    /// Whether its title is on the watchlist here.
+    planned: &'a dyn Fn(&TrackEvent) -> bool,
+}
+
+/// What one tracker made of its events.
+#[derive(Default)]
+struct Sent {
+    results: Vec<(u64, Delivery)>,
+    /// The last failure.
+    failed: Option<String>,
+    /// How long to leave it alone.
+    pause: Option<tracking::Pause>,
+}
+
+/// Sends one tracker what it is owed, up to [`MAX_PER_RUN`], at the pace it takes.
+/// One tracker at a time, with a limit of its own: a sign-in one of them refuses,
+/// or a long backlog, is no reason for the others to hear nothing.
+///
+/// The first event it does not take now ends its run: a dead sign-in, a rate limit
+/// and a network that is down all say the same to the next event.
+fn send_due(id: &str, tracker: &dyn WatchTracker, snapshot: &tracking::TrackingFile, now: DateTime<Utc>, live: &Live<'_>) -> Sent {
+    let mut sent = Sent::default();
+    for queued in snapshot.events.iter().filter(|queued| tracking::due(queued, id, now)).take(MAX_PER_RUN) {
+        let event = &queued.event;
+        if !sent.results.is_empty() {
+            std::thread::sleep(tracker.pace());
+        }
+        if !(live.owed)(event.seq) {
+            continue;
+        }
+        let unwatched_film = event.watch == TrackedWatch::Unwatched && event.view == TrackedView::Movie;
+        let answer = if unwatched_film && (live.planned)(event) { tracker.unwatch_planned(event) } else { tracker.deliver(event) };
+        let (delivery, pause) = settle(answer);
+        // One line per attempt: the only place a person can see that the remote
+        // tracker took the mark, or why it did not.
+        match &delivery {
+            Delivery::Delivered => log::info!("{id} took {}", describe(event)),
+            Delivery::Unmatched(reason) => log::info!("{id} could not match {}: {reason}", describe(event)),
+            Delivery::Retry { reason, after } => {
+                let wait = after.map(|wait| format!(", again in {} s", wait.num_seconds())).unwrap_or_default();
+                log::warn!("{id} did not take {}: {reason}{wait}", describe(event));
+                sent.failed = Some(reason.clone());
+            }
+        }
+        sent.pause = pause;
+        let stop = matches!(delivery, Delivery::Retry { .. });
+        sent.results.push((event.seq, delivery));
+        if stop {
+            break;
+        }
+    }
+    sent
+}
+
+/// One answer as a delivery, and how long it asks us to stay away. An `Err` is an
+/// account that cannot be used (a dead token): owed, and not asked every minute.
+fn settle(answer: Result<Delivery>) -> (Delivery, Option<tracking::Pause>) {
+    let now = Utc::now();
+    match answer {
+        Ok(Delivery::Retry { reason, after: Some(wait) }) => {
+            let until = now.checked_add_signed(wait).unwrap_or(now + REFUSED);
+            (Delivery::Retry { reason, after: Some(wait) }, Some(tracking::Pause { until, theirs: true }))
+        }
+        Ok(delivery) => (delivery, None),
+        Err(error) => {
+            let delivery = Delivery::Retry { reason: format!("{error:#}"), after: None };
+            (delivery, Some(tracking::Pause { until: now + REFUSED, theirs: false }))
+        }
+    }
+}
+
 /// Queues the finished history already on this machine for **one** tracker: the
-/// one just switched on. The others were told already; the outbox marks these
-/// events done for them, so nothing is re-sent and nothing is delivered twice.
+/// one just switched on. It goes over in batches ([`feed`]), so a long one does
+/// not push its own oldest part out of the outbox. Returns how many titles and
+/// episodes that is.
 pub fn backfill_for(app: &AppPaths, tracker: &str) -> Result<usize> {
     let on = enabled(app);
     if !on.iter().any(|id| id == tracker) {
         return Ok(0);
     }
-    let sessions = sessions::read(app).sessions;
-    let queued = tracking::update(app, |file| {
-        // Only what happened since the last backfill for this tracker: a switch off
-        // and on again must not re-send the whole history.
-        let since = file.backfilled.get(tracker).copied();
-        let mut queued = 0;
-        let mut appended = Vec::new();
-        for session in sessions.iter().filter(|session| session.finished) {
-            if since.is_some_and(|since| session.ended_at <= since) {
-                continue;
-            }
-            let Some(event) = event_of_session(session) else { continue };
-            let before = file.events.len();
-            let event = tracking::queue(file, event);
-            // A *fold* keeps the event owed to whoever still owed it, so only an
-            // appended event may be marked "had" for the other trackers.
-            if file.events.len() > before {
-                appended.push(event.seq);
-            }
-            queued += 1;
+    let history = history(&sessions::read(app).sessions);
+    tracking::update(app, |file| {
+        // One still on its way goes on from where it was.
+        let after = file.backfills.get(tracker).and_then(|known| known.after.clone());
+        file.backfills.insert(tracker.to_owned(), tracking::Backfill { until: Utc::now(), after });
+        let total = remaining(file, tracker, &history).count();
+        feed(file, &history, &on);
+        Ok(total)
+    })
+}
+
+/// How much of a history waits in the outbox at a time, per tracker.
+const BATCH: usize = 120;
+
+/// Room the histories leave for what happens now ([`tracking::MAX_EVENTS`]).
+const HISTORY_SHARE: usize = tracking::MAX_EVENTS * 3 / 4;
+
+/// One finished thing of the history: where it stands in it, and what to send.
+type Past = ((DateTime<Utc>, String, String), TrackEvent);
+
+/// The finished sessions as events, oldest first, each title and episode once (its
+/// latest): a tracker receives each once, rewatch counts are its own.
+fn history(sessions: &[WatchSession]) -> Vec<Past> {
+    let mut latest: std::collections::HashMap<(&str, Option<&str>), &WatchSession> = Default::default();
+    for session in sessions.iter().filter(|session| session.finished) {
+        let known = latest.entry((&session.id, session.video_id.as_deref())).or_insert(session);
+        if session.ended_at >= known.ended_at {
+            *known = session;
         }
-        for seq in appended {
-            if let Some(entry) = queued_mut(file, seq) {
-                for other in on.iter().filter(|id| id.as_str() != tracker) {
-                    tracking::done_for(entry, other);
+    }
+    let mut past: Vec<Past> = latest
+        .into_values()
+        .filter_map(|session| {
+            let place = (session.ended_at, session.id.clone(), session.video_id.clone().unwrap_or_default());
+            Some((place, event_of_session(session)?))
+        })
+        .collect();
+    past.sort_by(|a, b| a.0.cmp(&b.0));
+    past
+}
+
+/// What `tracker`'s backfill has not queued yet. Only what happened since its last
+/// one: a switch off and on again must not re-send the whole history.
+fn remaining<'a>(file: &tracking::TrackingFile, tracker: &str, history: &'a [Past]) -> impl Iterator<Item = &'a Past> {
+    let since = file.backfilled.get(tracker).copied();
+    let state = file.backfills.get(tracker).cloned();
+    history.iter().filter(move |(place, _)| {
+        state.as_ref().is_some_and(|state| place.0 <= state.until && state.after.as_ref().is_none_or(|after| place > after))
+            && since.is_none_or(|since| place.0 > since)
+    })
+}
+
+/// Tops the outbox up with the next part of each history on its way.
+fn feed(file: &mut tracking::TrackingFile, history: &[Past], on: &[String]) {
+    let trackers: Vec<String> = file.backfills.keys().filter(|id| on.contains(id)).cloned().collect();
+    for tracker in trackers {
+        let owes = |queued: &tracking::QueuedEvent| queued.trackers.get(&tracker).is_none_or(|state| !state.done);
+        let waiting = file.events.iter().filter(|queued| owes(queued)).count();
+        let room = BATCH.saturating_sub(waiting).min(HISTORY_SHARE.saturating_sub(file.events.len()));
+        let mut rest = remaining(file, &tracker, history);
+        let next: Vec<&Past> = rest.by_ref().take(room).collect();
+        let done = rest.next().is_none();
+        drop(rest);
+        for (place, event) in next {
+            // Not when it is owed already, nor over something said since. One of the
+            // same moment that this tracker does not owe is another's history.
+            let newer = |queued: &tracking::QueuedEvent| queued.event.at > event.at || queued.event.watch != TrackedWatch::Watched;
+            let known = file.events.iter().any(|queued| queued.event.same_target(event) && (owes(queued) || newer(queued)));
+            if !known {
+                let seq = tracking::queue(file, event.clone()).seq;
+                // The others were told when it happened, or have a history of their
+                // own on its way.
+                if let Some(entry) = queued_mut(file, seq) {
+                    on.iter().filter(|id| **id != tracker).for_each(|id| tracking::done_for(entry, id));
                 }
             }
+            if let Some(state) = file.backfills.get_mut(&tracker) {
+                state.after = Some(place.clone());
+            }
         }
-        file.backfilled.insert(tracker.to_owned(), Utc::now());
-        Ok(queued)
-    })?;
-    Ok(queued)
-}
-
-/// Queues the finished history for every tracker that is on.
-pub fn backfill(app: &AppPaths) -> Result<usize> {
-    if enabled(app).is_empty() {
-        return Ok(0);
+        if done {
+            if let Some(state) = file.backfills.remove(&tracker) {
+                file.backfilled.insert(tracker, state.until);
+            }
+        }
     }
-    let sessions = sessions::read(app).sessions;
-    let queued = tracking::update(app, |file| {
-        let mut queued = 0;
-        for session in sessions.iter().filter(|session| session.finished) {
-            let Some(event) = event_of_session(session) else { continue };
-            tracking::queue(file, event);
-            queued += 1;
-        }
-        Ok(queued)
-    })?;
-    let report = drain(app)?;
-    log::info!("sent {queued} watch sessions to the trackers, {} still waiting", report.pending);
-    Ok(queued)
 }
 
-/// Delivers one list change to the service it was found against, when that service
-/// is a tracker the person turned on; `None` when there is nobody to tell.
+/// Delivers the list changes found against one service, when that service is a
+/// tracker the person turned on, and says what it made of each; those it was not
+/// asked about are not in the answer. The caller holds the sync's turn.
 ///
-/// Never to the others. The change is the difference between the shelf and **this
+/// Never to the others. A change is the difference between the shelf and **this
 /// provider's** list, which says nothing about where the title stands elsewhere:
 /// "no longer planned on MyAnimeList" sent to Simkl deletes the title's history
 /// there. Each service's own pull finds what that service is owed.
@@ -338,13 +452,37 @@ pub fn backfill(app: &AppPaths) -> Result<usize> {
 /// There is no list outbox: a change a tracker did not take stays owed (the ledger
 /// still says `in`/`out`, the provider's list still says otherwise) and the next
 /// import derives it again. That is why a failure here is a log line, not state.
-pub fn deliver_list(app: &AppPaths, provider: &str, change: &ListChange) -> Option<Delivery> {
+pub(crate) fn deliver_lists(app: &AppPaths, provider: &str, changes: Vec<ListChange>, pressed: bool) -> Vec<(ListChange, Delivery)> {
+    let Some(to) = list_receiver(&enabled(app), provider).filter(|_| !changes.is_empty()) else { return Vec::new() };
+    if tracking::paused(&tracking::read(app), provider, pressed, Utc::now()) {
+        return Vec::new();
+    }
     let http = UreqTransport::new();
-    let to = list_receiver(&enabled(app), provider)?;
-    let (_, tracker) = deliverers(app, &http, &[to]).pop()?;
-    // A tracker that cannot be used (a dead token, no session) is a retry,
-    // exactly like a watch event: the change is derived again next tick.
-    Some(tracker.sync_list(change).unwrap_or_else(|error| Delivery::Retry { reason: format!("{error:#}"), after: None }))
+    let Some((_, tracker)) = deliverers(app, &http, &[to]).pop() else { return Vec::new() };
+    let mut told = Vec::new();
+    let mut stay_away = None;
+    for change in changes {
+        if !told.is_empty() {
+            std::thread::sleep(tracker.pace());
+        }
+        let (delivery, pause) = settle(tracker.sync_list(&change));
+        let stop = matches!(delivery, Delivery::Retry { .. });
+        told.push((change, delivery));
+        stay_away = pause;
+        if stop {
+            break;
+        }
+    }
+    if stay_away.is_some() {
+        let kept = tracking::update(app, |file| {
+            note_pause(file, provider, stay_away, false);
+            Ok(())
+        });
+        if let Err(error) = kept {
+            log::warn!("{provider}: keeping how long to wait: {error:#}");
+        }
+    }
+    told
 }
 
 /// Who hears about a list change found against `provider`: that service alone.
@@ -371,11 +509,16 @@ fn queued_mut(file: &mut tracking::TrackingFile, seq: u64) -> Option<&mut tracki
 }
 
 /// Queues `event`, when there is somewhere to send it. A tracker turned on later
-/// gets the history through [`backfill`], not by replaying an unbounded log.
+/// gets the history through [`backfill_for`], not by replaying an unbounded log.
 fn queue(app: &AppPaths, event: TrackEvent) {
     let on = enabled(app);
     // Named before the event is moved into the outbox.
     let what = describe(&event);
+    if event.title.imdb.is_none() && event.title.anime.is_none() {
+        // By name alone a tracker guesses, and it can guess another title.
+        log::info!("{what} stays here: no id a tracker could know it by");
+        return;
+    }
     if on.is_empty() {
         log::info!("{what} stays here: no tracker is on");
         return;
@@ -615,14 +758,16 @@ mod tests {
             tracking::queue(&mut file, TrackEvent { seq: 0, at: Utc::now(), title, view, watch: TrackedWatch::Watched });
         }
         let dead = Fake { answer: || Err(anyhow::anyhow!("sign in again")), asked: Default::default() };
-        let (results, failed) = send_due("dead", &dead, &file, Utc::now());
+        let live = Live { owed: &|_| true, planned: &|_| false };
+        let Sent { results, failed, pause } = send_due("dead", &dead, &file, Utc::now(), &live);
+        assert!(pause.is_some_and(|pause| !pause.theirs), "the timer leaves it alone, a press does not");
         assert_eq!(dead.asked.into_inner(), 1, "one refusal is enough to stop asking");
         assert!(matches!(results.as_slice(), [(_, Delivery::Retry { .. })]), "nothing is settled: {results:?}");
         assert_eq!(failed.as_deref(), Some("sign in again"));
 
         // The next tracker is asked all the same, with a limit of its own.
         let alive = Fake { answer: || Ok(Delivery::Delivered), asked: Default::default() };
-        let (results, failed) = send_due("alive", &alive, &file, Utc::now());
+        let Sent { results, failed, .. } = send_due("alive", &alive, &file, Utc::now(), &live);
         assert_eq!((results.len(), failed), (MAX_PER_RUN, None));
     }
 
@@ -713,11 +858,163 @@ mod tests {
             };
             heronite_watch_state::sessions::append(&app, session).unwrap();
         }
-        let queued = backfill(&app).unwrap();
+        let queued = backfill_for(&app, "simkl").unwrap();
         assert_eq!(queued, 1, "only the finished one is history");
         let file = tracking::read(&app);
-        assert_eq!(file.events.len(), 1, "the delivery failed (no network in tests), so it waits");
+        assert_eq!(file.events.len(), 1);
         assert_eq!(file.events[0].event.view, TrackedView::Episode { season: 1, number: 1 });
         assert_eq!(file.events[0].event.title.title, "A Show");
+    }
+
+    fn film(id: &str, watch: TrackedWatch) -> TrackEvent {
+        let title = TrackedTitle { imdb: Some(id.into()), kind: "movie".into(), title: id.into(), year: None, anime: None };
+        TrackEvent { seq: 0, at: Utc::now(), title, view: TrackedView::Movie, watch }
+    }
+
+    fn past(count: usize) -> Vec<Past> {
+        let start = Utc::now() - chrono::Duration::days(1);
+        (0..count)
+            .map(|n| {
+                let mut event = film(&format!("tt{n}"), TrackedWatch::Watched);
+                event.at = start;
+                // One time for all of them, as an import writes them.
+                ((start, format!("tt{n:05}"), String::new()), event)
+            })
+            .collect()
+    }
+
+    /// Everything the outbox owes `tracker`, taken from it as a send would.
+    fn take_all(file: &mut tracking::TrackingFile, tracker: &str, on: &[String]) -> Vec<String> {
+        let mut taken = Vec::new();
+        for queued in file.events.iter_mut().filter(|queued| tracking::due(queued, tracker, Utc::now())) {
+            taken.push(queued.event.title.title.clone());
+            tracking::done_for(queued, tracker);
+        }
+        tracking::prune(file, on);
+        taken
+    }
+
+    #[test]
+    fn a_long_history_reaches_each_tracker_whole_even_two_at_once() {
+        let history = past(1_300);
+        let on = ["simkl".to_owned(), "mal".to_owned()];
+        let mut file = tracking::TrackingFile::default();
+        for id in &on {
+            file.backfills.insert(id.clone(), tracking::Backfill { until: Utc::now(), after: None });
+        }
+        let mut got: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
+        for _ in 0..40 {
+            feed(&mut file, &history, &on);
+            assert!(file.events.len() < tracking::MAX_EVENTS, "nothing is pushed out");
+            got.entry("simkl").or_default().extend(take_all(&mut file, "simkl", &on));
+            got.entry("mal").or_default().extend(take_all(&mut file, "mal", &on));
+        }
+        for (id, mut titles) in got {
+            assert_eq!(titles.len(), 1_300, "{id}: every one, once");
+            titles.sort();
+            titles.dedup();
+            assert_eq!(titles.len(), 1_300, "{id}");
+        }
+        assert!(file.backfills.is_empty() && file.backfilled.len() == 2, "both are over");
+    }
+
+    #[test]
+    fn history_never_replaces_what_the_person_said_since() {
+        let history = past(1);
+        let on = ["simkl".to_owned()];
+        let mut file = tracking::TrackingFile::default();
+        tracking::queue(&mut file, film("tt0", TrackedWatch::Unwatched));
+        file.backfills.insert("simkl".into(), tracking::Backfill { until: Utc::now(), after: None });
+        feed(&mut file, &history, &on);
+        assert_eq!(file.events.len(), 1);
+        assert_eq!(file.events[0].event.watch, TrackedWatch::Unwatched);
+    }
+
+    #[test]
+    fn an_event_replaced_while_the_send_runs_is_not_sent() {
+        let mut file = tracking::TrackingFile::default();
+        let old = tracking::queue(&mut file, film("tt1", TrackedWatch::Watched)).seq;
+        tracking::queue(&mut file, film("tt2", TrackedWatch::Watched));
+        let tracker = Fake { answer: || Ok(Delivery::Delivered), asked: Default::default() };
+        let live = Live { owed: &|seq| seq != old, planned: &|_| false };
+        let sent = send_due("fake", &tracker, &file, Utc::now(), &live);
+        assert_eq!(sent.results.len(), 1, "the person changed their mind about the first");
+        assert_eq!(tracker.asked.into_inner(), 1);
+    }
+
+    #[test]
+    fn a_rate_limit_ends_the_run_and_even_a_press_waits_it_out() {
+        let mut file = tracking::TrackingFile::default();
+        tracking::queue(&mut file, film("tt1", TrackedWatch::Watched));
+        tracking::queue(&mut file, film("tt2", TrackedWatch::Watched));
+        let limited = Fake {
+            answer: || Ok(Delivery::Retry { reason: "slow down".into(), after: Some(chrono::Duration::hours(2)) }),
+            asked: Default::default(),
+        };
+        let sent = send_due("fake", &limited, &file, Utc::now(), &Live { owed: &|_| true, planned: &|_| false });
+        assert_eq!(limited.asked.into_inner(), 1);
+        note_pause(&mut file, "fake", sent.pause, false);
+        assert!(tracking::paused(&file, "fake", true, Utc::now()), "asking again spends the quota it is short of");
+        note_pause(&mut file, "fake", None, true);
+        assert!(!tracking::paused(&file, "fake", false, Utc::now()), "an answer lifts it");
+    }
+
+    #[test]
+    fn a_film_unmarked_while_on_the_watchlist_goes_back_to_planned() {
+        /// Refuses the plain way, so only the planned one can deliver.
+        struct Planner;
+        impl WatchTracker for Planner {
+            fn id(&self) -> &'static str {
+                "fake"
+            }
+            fn name(&self) -> &'static str {
+                "Fake"
+            }
+            fn deliver(&self, _: &TrackEvent) -> Result<Delivery> {
+                Ok(Delivery::Unmatched("removed".into()))
+            }
+            fn unwatch_planned(&self, _: &TrackEvent) -> Result<Delivery> {
+                Ok(Delivery::Delivered)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        let shelf = heronite_watch_core::personal::ShelfTitle { id: "tt1".into(), kind: "movie".into(), ..Default::default() };
+        crate::personal::toggle_watchlist(&app, &shelf).unwrap();
+        let mut file = tracking::TrackingFile::default();
+        tracking::queue(&mut file, film("tt1", TrackedWatch::Unwatched));
+        tracking::queue(&mut file, film("tt2", TrackedWatch::Unwatched));
+        tracking::queue(&mut file, film("tt1", TrackedWatch::Unwatched));
+        let live = Live { owed: &|_| true, planned: &|event| on_watchlist(&app, &event.title) };
+        let sent = send_due("fake", &Planner, &file, Utc::now(), &live);
+        let kinds: Vec<bool> = sent.results.iter().map(|(_, delivery)| *delivery == Delivery::Delivered).collect();
+        assert_eq!(kinds, [false, true], "tt2 is removed, tt1 is planned again");
+    }
+
+    #[test]
+    fn a_title_without_any_id_is_not_sent_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        sign_in(&app);
+        let mut nameless = film("tt1", TrackedWatch::Watched).title;
+        nameless.imdb = None;
+        record_manual(&app, nameless.clone(), TrackedView::Movie, TrackedWatch::Watched);
+        assert!(tracking::read(&app).events.is_empty());
+        nameless.anime = anime_of("kitsu:12");
+        record_manual(&app, nameless, TrackedView::Movie, TrackedWatch::Watched);
+        assert_eq!(tracking::read(&app).events.len(), 1, "an anime id is an id");
+    }
+
+    #[test]
+    fn an_anime_marked_by_hand_names_its_anime_id() {
+        use crate::progress::{set_watched, Mark, MarkTarget};
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        sign_in(&app);
+        let target = MarkTarget::Episode { video_id: "kitsu:12:5", season: 1, number: 5 };
+        let mark = Mark { provider: "stremio", id: "kitsu:12", imdb: None, kind: "series", name: "One Piece", year: None, target };
+        set_watched(&app, &mark, true).unwrap();
+        let title = &tracking::read(&app).events[0].event.title;
+        assert_eq!(title.anime, anime_of("kitsu:12"), "AniList and MyAnimeList match by nothing else");
     }
 }

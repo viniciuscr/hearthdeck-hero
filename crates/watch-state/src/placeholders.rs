@@ -76,6 +76,28 @@ pub fn upsert(app: &AppPaths, placeholder: Placeholder) -> Result<()> {
     })
 }
 
+/// Everything one import has to say about the placeholders, in one write — none
+/// when it changes nothing. `gone` is by id and kind. Returns how many are new.
+pub fn apply(app: &AppPaths, found: Vec<Placeholder>, gone: &[(String, String)]) -> Result<usize> {
+    let change = |placeholders: &mut Placeholders| {
+        placeholders.items.retain(|known| !gone.iter().any(|(imdb, kind)| known.imdb == *imdb && known.kind == *kind));
+        let before = placeholders.items.len();
+        for placeholder in &found {
+            if !placeholders.items.iter().any(|known| known.imdb == placeholder.imdb && known.kind == placeholder.kind) {
+                placeholders.items.push(placeholder.clone());
+            }
+        }
+        placeholders.items.len() - before
+    };
+    let stored = read(app);
+    let mut next = stored.clone();
+    change(&mut next);
+    if next == stored {
+        return Ok(0);
+    }
+    json_store::update(&path(app), |placeholders: &mut Placeholders| Ok(change(placeholders)))
+}
+
 /// Forgets one: the library has the title now, or nothing lists it any more.
 pub fn remove(app: &AppPaths, imdb: &str, kind: &str) -> Result<()> {
     json_store::update(&path(app), |placeholders: &mut Placeholders| {

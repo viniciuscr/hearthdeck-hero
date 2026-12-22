@@ -19,7 +19,7 @@ use url::Url;
 
 use heronite_watch_animeids::resolve;
 use heronite_watch_core::http::Transport;
-use heronite_watch_core::tracker::{Delivery, ListChange, TrackEvent, TrackedTitle, TrackedView, TrackedWatch, WatchTracker};
+use heronite_watch_core::tracker::{Delivery, ListChange, TrackEvent, TrackedTitle, TrackedView, TrackedWatch, WatchTracker, NOT_THEIRS};
 
 /// MAL's API root.
 pub const API: &str = "https://api.myanimelist.net/v2";
@@ -96,7 +96,7 @@ impl<'a> MalTracker<'a> {
     /// The MAL id: the title's own, else ARM's answer for the ids it has.
     fn anime_id(&self, title: &TrackedTitle) -> std::result::Result<u64, Delivery> {
         let Some(ids) = title.anime.as_ref().filter(|ids| !ids.is_empty()) else {
-            return Err(Delivery::Unmatched("this title has no anime database id for MyAnimeList".into()));
+            return Err(Delivery::Unmatched(NOT_THEIRS.into()));
         };
         if let Some(mal) = ids.mal {
             return Ok(mal);
@@ -127,7 +127,15 @@ impl<'a> MalTracker<'a> {
     fn watched_episode(&self, anime: u64, number: u32) -> std::result::Result<Delivery, Stop> {
         let found = self.read(anime)?;
         let current = found.watched();
-        if current >= number {
+        let entry = found.my_list_status.as_ref();
+        let rewatching = entry.is_some_and(|entry| entry.is_rewatching);
+        // A completed entry is all watched even when it counts 0.
+        if current >= number || (!rewatching && entry.is_some_and(|entry| entry.status == "completed")) {
+            return Ok(Delivery::Delivered);
+        }
+        // A rewatch stays a rewatch: only its count moves.
+        if rewatching {
+            self.write(anime, &[("num_watched_episodes", &number.to_string())])?;
             return Ok(Delivery::Delivered);
         }
         let status = if found.num_episodes > 0 && number >= found.num_episodes { "completed" } else { "watching" };
@@ -152,6 +160,10 @@ impl<'a> MalTracker<'a> {
             )));
         }
         let count = number - 1;
+        if found.my_list_status.as_ref().is_some_and(|entry| entry.is_rewatching) {
+            self.write(anime, &[("num_watched_episodes", &count.to_string())])?;
+            return Ok(Delivery::Delivered);
+        }
         let status = match found.my_list_status.as_ref().map(|entry| entry.status.as_str()) {
             _ if count == 0 => "plan_to_watch",
             Some(kept @ ("on_hold" | "dropped")) => kept,
@@ -173,10 +185,12 @@ impl<'a> MalTracker<'a> {
     }
 
     fn list(&self, change: &ListChange) -> std::result::Result<Delivery, Stop> {
-        if change.list != "watchlist" {
+        // The id first: a title that is no anime is not told about lists either.
+        let anime = self.anime_id(&change.title);
+        if change.list != "watchlist" && !matches!(&anime, Err(Delivery::Unmatched(why)) if why == NOT_THEIRS) {
             return Err(Delivery::Unmatched("MyAnimeList keeps a plan-to-watch list, no other".into()).into());
         }
-        let anime = self.anime_id(&change.title)?;
+        let anime = anime?;
         let found = self.read(anime)?;
         if change.member {
             // An entry that exists is the person's own doing; a plan must not
@@ -263,6 +277,8 @@ struct ListStatus {
     status: String,
     #[serde(default)]
     num_episodes_watched: u32,
+    #[serde(default)]
+    is_rewatching: bool,
 }
 
 impl Anime {
@@ -459,7 +475,12 @@ mod tests {
         assert!(matches!(tracker(&down).deliver(&unknown).unwrap(), Delivery::Retry { .. }));
         let mut none = unknown.clone();
         none.title.anime = None;
-        assert!(matches!(tracker(&down).deliver(&none).unwrap(), Delivery::Unmatched(_)));
+        let not_theirs = Delivery::Unmatched(NOT_THEIRS.into());
+        assert_eq!(tracker(&down).deliver(&none).unwrap(), not_theirs);
+        for list in ["watchlist", "favourites"] {
+            let change = ListChange { title: none.title.clone(), list: list.into(), member: true };
+            assert_eq!(tracker(&down).sync_list(&change).unwrap(), not_theirs);
+        }
     }
 
     #[test]
@@ -519,5 +540,31 @@ mod tests {
     fn it_names_itself() {
         let fake = Fake::default();
         assert_eq!((tracker(&fake).id(), tracker(&fake).name()), ("mal", "MyAnimeList"));
+    }
+
+    #[test]
+    fn a_completed_or_rewatched_entry_never_goes_back_to_watching() {
+        const DONE: &str = r#"{"num_episodes":12,"my_list_status":{"status":"completed","num_episodes_watched":0}}"#;
+        const AGAIN: &str = r#"{"num_episodes":12,"my_list_status":{"status":"completed","num_episodes_watched":0,"is_rewatching":true}}"#;
+        let fake = Fake::with(DONE);
+        assert_eq!(tracker(&fake).deliver(&event(episode(1), TrackedWatch::Watched)).unwrap(), Delivery::Delivered);
+        assert_eq!(fake.seen().len(), 1, "only the read: {:?}", fake.seen());
+
+        let fake = Fake::with(AGAIN);
+        tracker(&fake).deliver(&event(episode(1), TrackedWatch::Watched)).unwrap();
+        assert_eq!(fake.seen()[1], "PUT /v2/anime/52991/my_list_status num_watched_episodes=1");
+
+        let fake =
+            Fake::with(r#"{"num_episodes":12,"my_list_status":{"status":"completed","num_episodes_watched":3,"is_rewatching":true}}"#);
+        tracker(&fake).deliver(&event(episode(3), TrackedWatch::Unwatched)).unwrap();
+        assert_eq!(fake.seen()[1], "PUT /v2/anime/52991/my_list_status num_watched_episodes=2");
+
+        for entry in [DONE, AGAIN] {
+            for member in [true, false] {
+                let fake = Fake::with(entry);
+                tracker(&fake).sync_list(&change("watchlist", member)).unwrap();
+                assert_eq!(fake.seen().len(), 1, "planning leaves it: {:?}", fake.seen());
+            }
+        }
     }
 }

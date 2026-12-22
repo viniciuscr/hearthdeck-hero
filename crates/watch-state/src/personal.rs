@@ -40,6 +40,21 @@ pub fn read(app: &AppPaths) -> PersonalLibrary {
     }
 }
 
+/// Reads, changes and writes the shelf under one lock, and only writes when
+/// something changed. **Every** change takes this path — a press, an import — so
+/// neither can write back a copy it read before the other's.
+pub fn update<R>(app: &AppPaths, edit: impl FnOnce(&mut PersonalLibrary) -> R) -> Result<R> {
+    static WRITES: Mutex<()> = Mutex::new(());
+    let _writing = WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = read(app);
+    let mut library = before.clone();
+    let result = edit(&mut library);
+    if library != before {
+        write(app, &library)?;
+    }
+    Ok(result)
+}
+
 pub fn write(app: &AppPaths, library: &PersonalLibrary) -> Result<()> {
     let path = path(app);
     keep_unreadable(&path);

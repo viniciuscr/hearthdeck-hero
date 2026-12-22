@@ -13,6 +13,7 @@
 //! shown in `Debug` and never logged.
 //! <https://myanimelist.net/apiconfig/references/authorization>
 
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -296,6 +297,9 @@ fn text(value: &serde_json::Value, key: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// Held while a refresh token is being spent.
+static REFRESHING: Mutex<()> = Mutex::new(());
+
 /// The stored session, renewed (and stored again) when [`Tokens::needs_refresh`].
 /// `Ok(None)` when nobody is signed in. The client id is the entry's own, else
 /// the build's.
@@ -305,6 +309,13 @@ pub fn session_tokens(http: &dyn Transport, credentials: &dyn Credentials) -> Re
     let client_id = client_id_of(&secret)
         .or_else(|| crate::built_in_client_id().map(str::to_owned))
         .ok_or_else(|| anyhow!("MyAnimeList needs this app's client id"))?;
+    if !tokens.needs_refresh(Utc::now()) {
+        return Ok(Some((client_id, tokens)));
+    }
+    // One refresh at a time, and the stored pair read again inside: another
+    // thread may have spent the single-use refresh token meanwhile.
+    let _one = REFRESHING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(tokens) = credentials.get(PROVIDER)?.as_ref().and_then(tokens_of) else { return Ok(None) };
     if !tokens.needs_refresh(Utc::now()) {
         return Ok(Some((client_id, tokens)));
     }
@@ -453,5 +464,37 @@ mod tests {
         assert!((back.expires_at - tokens.expires_at).num_seconds().abs() <= 1);
         assert!(tokens_of(&secret_with_client_id("cid")).is_none());
         assert!(!format!("{tokens:?}").contains("\"a\""));
+    }
+
+    /// Two calls that both read the expiring pair must spend one refresh token once.
+    #[test]
+    fn a_session_another_thread_just_refreshed_costs_no_request() {
+        struct Raced {
+            old: Secret,
+            new: Secret,
+            reads: Mutex<u32>,
+        }
+        impl Credentials for Raced {
+            fn get(&self, _: &str) -> heronite_watch_core::Result<Option<Secret>> {
+                let mut reads = self.reads.lock().unwrap();
+                *reads += 1;
+                Ok(Some(if *reads == 1 { self.old.clone() } else { self.new.clone() }))
+            }
+            fn set(&self, _: &str, _: &Secret) -> heronite_watch_core::Result<()> {
+                unreachable!("nothing was refreshed here")
+            }
+            fn clear(&self, _: &str) -> heronite_watch_core::Result<()> {
+                unreachable!()
+            }
+        }
+        let pair = |access: &str, days| {
+            let tokens = Tokens { access_token: access.into(), refresh_token: "r".into(), expires_at: Utc::now() + Duration::days(days) };
+            secret_with_tokens("cid", &tokens)
+        };
+        let raced = Raced { old: pair("old", 1), new: pair("new", 30), reads: Mutex::new(0) };
+        let fake = Fake { status: 500, ..Default::default() };
+        let (_, tokens) = session_tokens(&fake, &raced).unwrap().expect("signed in");
+        assert_eq!(tokens.access_token, "new");
+        assert!(fake.seen.lock().unwrap().is_empty());
     }
 }

@@ -12,7 +12,7 @@ use anyhow::Result;
 use chrono::Utc;
 use heronite_data::paths::AppPaths;
 pub use heronite_watch_core::progress::WatchedState;
-use heronite_watch_core::tracker::{TrackedTitle, TrackedView, TrackedWatch};
+use heronite_watch_core::tracker::{AnimeIds, TrackedTitle, TrackedView, TrackedWatch};
 pub use heronite_watch_core::types::{EpisodeProgress, MovieProgress};
 use heronite_watch_state::store;
 
@@ -172,7 +172,8 @@ pub fn set_watched(app: &AppPaths, mark: &Mark<'_>, watched: bool) -> Result<()>
             kind: mark.kind.to_owned(),
             title: mark.name.to_owned(),
             year: mark.year.map(str::to_owned),
-            anime: None,
+            // What an anime tracker matches by: `kitsu:12` names no IMDb title.
+            anime: AnimeIds::of_id(mark.id),
         },
         mark.target.view(),
         if watched { TrackedWatch::Watched } else { TrackedWatch::Unwatched },
