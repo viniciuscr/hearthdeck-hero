@@ -786,8 +786,8 @@ the rules that apply while building it.
 >
 > **A recap, from a session log** (2026-11-16): every playback appends one record
 > to `watch-sessions.json` (`crates/watch-state`): provider, kind, title, episode,
-> start and end, the time that session *covered* (the distance the position
-> moved — resuming at 40 min and stopping at 55 is fifteen minutes), the length
+> start and end, the time the picture *moved* (counted by the player since
+> 2026-12-22: a skip ahead or a pause adds nothing, a rewatch adds all of it), the length
 > and whether it reached the finished threshold. Under 45 s is not recorded; a
 > title keeps its newest 2000; the file is never read to play anything, so it can
 > be deleted without losing a position. `heronite-watch-stats` turns the log into
@@ -1323,17 +1323,34 @@ Envelope, source `stremio-core`:
   peers). The person can pick another stream from the same list; the app never
   silently opens another application.
 
+### 5b. From Play to the first frame
+
+A press on Play shows what a starting game shows (F-031, `watch_loading.rs`): the
+console's launch screen, or the desktop panel's launch step. The steps are
+"Finding streams…", "Starting the Stremio service…" and "Starting...", and the
+screen leaves when mpv reports its first position. B, a click or Cancel calls the
+play off; a failure is said on the screen, or as a notice when none is up. A
+series waits for its episode list first. The service has one state,
+`Down / Starting { wanted } / Up`: the latest press is the one that plays.
+
 ### 6. Progress
 
-- Position is milliseconds; resume uses the stored `position_ms` when it is
-  older than the finished threshold and less than the duration.
+- Position is milliseconds. A film or episode resumes until **95 %**
+  (`RESUME_UNTIL_PERCENT`), even though it counts as watched from 70 %: stopped at
+  80 %, it still has its ending to show. A rewatch keeps the watched mark and
+  resumes from its own position. A title ticked by an import does not resume from
+  an older position kept here.
 - Mark finished at Stremio's 70 % threshold (`WATCHED_THRESHOLD_COEF`) but do not
   set `flagged_watched`/`times_watched` unless the user marks it watched.
 - A series' record stays keyed by the series id and carries the episode in
-  `video_id` (the video id the addons used); resume applies only when the stored
-  pointer names the episode being played, and another episode starts at zero.
-- Local `movies.json` is the source of truth between writes; Stremio is the
-  cross-device source. The picker opens on the stored pointer and ticks it.
+  `video_id` (the video id the addons used). An episode resumes from its **own**
+  entry (`MovieProgress::spot`); the title's position belongs to the episode the
+  pointer names. An imported position is placed in its episode the same way.
+- A play starts from the **later** of the record here and Stremio's own (waited for
+  4 s at most, so offline still plays). The position is saved here every 20 s while
+  it plays and when it ends; Stremio is written once, at the end and last.
+- A record created at Stremio carries the title's kind; a show an older build
+  created as a movie is read, and repaired on the next write, as a series.
 
 ### 7. Metadata sources (verified 2026-11-15)
 

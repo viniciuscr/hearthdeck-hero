@@ -224,6 +224,8 @@ pub(super) fn graceful_quit(cx: &mut App) {
         relaunch_if_requested();
         std::process::exit(0);
     });
+    // Fork-Seam: F-030 — mpv stops and saves its position, then our Stremio service. Begun now so no step below can leave it out; awaited before the end.
+    let watch = cx.background_spawn(async { crate::fork::watch::quit::finish() });
     cx.spawn(async move |cx| {
         // First, so no slow step below can leave it out.
         if let Some(start) = stop_hook {
@@ -253,6 +255,7 @@ pub(super) fn graceful_quit(cx: &mut App) {
                 cx.background_executor().timer(Duration::from_millis(50)).await;
             }
         }
+        watch.await;
         log::info!("goodbye");
         cx.update(|cx| cx.quit());
     })

@@ -102,6 +102,8 @@ with a red gate.
 
 The machine-checked list of those seams is `app/src/fork/seams.rs`. For the
 Watch space its files are `app/src/collection/console/game/mod.rs`,
+`app/src/collection/console/launch_screen.rs`,
+`app/src/collection/launch_progress.rs`, `app/src/system/hub/quit.rs`,
 `app/src/collection/console/mod.rs`, `app/src/collection/mod.rs`,
 `app/src/collection/console/game/tabs.rs`,
 `app/src/collection/console/game/hero.rs`,
@@ -168,6 +170,8 @@ implementation rules live in `docs/WATCH.md`.
 | F-025 | `app/src/collection/console/{filters,sources,watch_panel}.rs`, `app/src/collection/console/layouts/grid.rs`, `app/src/fork/watch/space_theme.rs`, `app/src/collection/console/watch_page/{mod.rs,sections/extensions.rs}` | **the v2.1.0 extension surfaces in Watch.** A Watch filter row with a list opens its values in upstream's picker (A; ◀ ▶ still step) — genre and provider with a count per value — and the grid's chip bar over the tiles **is** that panel's row list, so a catalogue tab's chips are its source's catalogs, orders and the three key filters it declares (genre, year, rating) rather than the console's fixed set or a source's whole form; the Home draws the console shelves extensions publish (the titles this library has, in the published order, with their surface) and a console theme may declare one (`ext:<id>.<shelf>` is the only shelf kind `validate(Watch)` keeps), both behind the per-shelf switch in Settings → Extensions; a film page offers the extensions' console widgets for the title as rows that open the widget's surface, and draws the extensions' Focus widgets in its Details tab through upstream's own widget host (`build_ext_widgets`), placed by Settings → Appearance → Game sections or each widget's `default_anchor` (mapped onto the page's own sections), with upstream's `grid::ext_data_rows` kept only for data-only extensions | active |
 
 | F-027 | `app/Cargo.toml`, `crates/data/Cargo.toml` | the fork's dependencies (`heronite-watch`, `fork-brand`, `fast_qr`; the binary's name is F-003). `924f25e3` had also moved upstream's `signal-hook` and `libc` under `cfg(unix)` with no fork need; reverted 2026-12-06, so only the fork's own lines remain | active |
+| F-030 | `app/src/system/hub/quit.rs` | **a quit does not lose a film.** `fork/watch/quit.rs` keeps the running playbacks and the Stremio service this app started where the quit can reach them: mpv is asked to stop, its position is saved (up to 7 s) and our service is stopped, alongside upstream's own steps and inside its 15 s watchdog | active |
+| F-031 | `app/src/collection/console/launch_screen.rs`, `app/src/collection/launch_progress.rs` | **a title starts like a game.** From Play to mpv's first frame a title has upstream's launch screen (console) or launch step with Cancel (desktop), driven by `watch_loading.rs` through `preparing`; the "Starting the Stremio service…" and "Opening the trailer…" notices are gone. B, a click or Cancel calls the play off (for a game they only put the screen away); a failure is said on the screen | active |
 | F-029 | `.gitignore` | the fork's own ignores: `.cache/` and a person's film list (`filmow-dump*.json`); upstream ignores `__pycache__/` itself since v2.3.0 | active |
 
 `scripts/fork/check-register.py` checks this table against the tree: every

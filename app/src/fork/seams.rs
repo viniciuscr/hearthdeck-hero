@@ -89,6 +89,24 @@ const SEAMS: &[Seam] = &[
         why: "the focus is built for the space on screen, so a film's rows are its own",
     },
     Seam {
+        file: "app/src/collection/console/launch_screen.rs",
+        register: &["F-031"],
+        sites: &["Fork-Seam: F-031", "fn cover_watch", "self.watch_cancel_loading()"],
+        why: "a title on its way to its first frame has the launch screen a game has, and B calls it off",
+    },
+    Seam {
+        file: "app/src/collection/launch_progress.rs",
+        register: &["F-031"],
+        sites: &["Fork-Seam: F-031"],
+        why: "Cancel on the desktop's launch step calls a loading title off",
+    },
+    Seam {
+        file: "app/src/system/hub/quit.rs",
+        register: &["F-030"],
+        sites: &["Fork-Seam: F-030", "crate::fork::watch::quit::finish()"],
+        why: "a quit stops a playing title, waits for its position to be saved, and stops the Stremio service this app started",
+    },
+    Seam {
         file: "app/src/collection/console/game/hero.rs",
         register: &["F-012"],
         sites: &["pub(crate) fn facts_table"],

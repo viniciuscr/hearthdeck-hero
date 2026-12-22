@@ -109,6 +109,7 @@ pub mod stage;
 mod vm;
 pub(crate) mod watch_catalog;
 mod watch_facts;
+mod watch_loading;
 mod watch_personal;
 mod watch_playback;
 mod watch_service;

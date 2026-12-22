@@ -305,6 +305,34 @@ impl CollectionView {
         });
     }
 
+    // Fork-Seam: F-031 — Watch's plays use this screen (`watch_loading.rs`).
+
+    /// The screen for a title on its way to its first frame.
+    pub(in crate::collection) fn cover_watch(&mut self, game: &CollectionGame, cx: &mut Context<Self>) {
+        if covers(cx) {
+            self.show_cover(game, false);
+        }
+    }
+
+    /// The title plays, or was called off: its screen fades out.
+    pub(in crate::collection) fn uncover_watch(&mut self, app_name: &str) {
+        let launch = &mut self.console.launch;
+        let Some(c) = launch.cover.as_mut().filter(|c| c.app_name == app_name && c.leaving.is_none()) else { return };
+        if motion::on() {
+            c.leaving = Some(Instant::now());
+        } else {
+            launch.cover = None;
+        }
+    }
+
+    /// Says why the title could not play; `false` when its screen is not up.
+    pub(in crate::collection) fn fail_watch_cover(&mut self, app_name: &str, message: SharedString) -> bool {
+        let cover = self.console.launch.cover.as_mut().filter(|c| c.app_name == app_name && c.leaving.is_none());
+        let Some(c) = cover else { return false };
+        c.failed = Some((message, Instant::now()));
+        true
+    }
+
     /// The screen fades to black and out.
     fn leave_launch_screen(&mut self, ready: bool, cx: &mut Context<Self>) {
         let Some(c) = self.console.launch.cover.as_mut() else { return };
@@ -332,6 +360,8 @@ impl CollectionView {
             return self.now_playing_pad(pad, cx);
         }
         if pad == Pad::B {
+            // Fork-Seam: F-031 — putting it away calls a loading title off.
+            self.watch_cancel_loading();
             self.leave_launch_screen(false, cx);
         }
         true
@@ -615,11 +645,13 @@ impl CollectionView {
         // Nothing under it takes a click; a click puts it away.
         let dismiss = self.console_click(move |this, _, cx| {
             if !playing {
+                this.watch_cancel_loading();
                 this.leave_launch_screen(false, cx);
             }
         });
         let dismiss_right = self.console_click(|this, _, cx| {
             if !this.now_playing_pad(Pad::B, cx) {
+                this.watch_cancel_loading();
                 this.leave_launch_screen(false, cx);
             }
         });

@@ -49,6 +49,11 @@ impl CollectionView {
 
     /// Stops a launch that has not started the game yet.
     pub(super) fn cancel_launch(&mut self, app_name: &str, cx: &mut Context<Self>) {
+        // Fork-Seam: F-031 — a title on its way is Watch's to call off.
+        if self.space == super::Space::Watch && self.watch_cancel_loading() {
+            cx.notify();
+            return;
+        }
         if let Some(step) = self.preparing.get_mut(app_name) {
             step.cancelling = true;
         }

@@ -3,6 +3,7 @@
 pub mod filters;
 pub mod page_config;
 pub mod prefs;
+pub mod quit;
 pub mod rails;
 pub mod settings;
 pub mod sources;

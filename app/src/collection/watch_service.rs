@@ -10,88 +10,182 @@
 
 use std::io::BufRead;
 use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context as _, Result};
 use gpui_kit::prelude::*;
 use heronite_i18n::tr;
+use heronite_watch::types::StreamChoice;
 
 use super::CollectionView;
+use crate::fork::watch::quit;
+use crate::fork::watch::quit::stop_process as stop;
 
-/// The service's state, and the play waiting for it.
-#[derive(Default)]
-pub(super) struct WatchService {
-    /// The process this app started, while it runs. `None` when the service is
-    /// down, or was running before this app asked (it is not ours then).
-    child: Option<Child>,
-    /// The service answered: ours, or the person's.
-    up: bool,
-    /// A start is in flight (the play that asked waits for it).
-    pub(super) starting: bool,
-    /// What to play once the service answers: the Collection key and the index
-    /// of the stream in the picked list.
-    pending: Option<(String, usize)>,
+/// Where the service stands, as far as the view knows. The process this app
+/// started is kept in `fork::watch::quit`, where a quit can reach it.
+#[derive(Debug, Default, PartialEq)]
+pub(super) enum WatchService {
+    /// Not asked yet, or stopped.
+    #[default]
+    Down,
+    /// A check, and a start when it needs one, is in flight. `wanted` is the
+    /// play that waits for it; `None` once it was called off.
+    Starting { wanted: Option<Box<Wanted>> },
+    /// It answered last time: ours, or the person's. It may have died since,
+    /// so a play still checks, only without saying it is starting.
+    Up,
+}
+
+/// The play that waits for the service: exactly this stream, of this title and
+/// episode.
+#[derive(Debug, PartialEq)]
+pub(super) struct Wanted {
+    /// The Collection key.
+    pub key: String,
+    /// The episode, for a series.
+    pub video: Option<String>,
+    /// The stream's place in the list, for the page's selection.
+    pub index: usize,
+    pub stream: StreamChoice,
+}
+
+impl Wanted {
+    /// Whether the page still shows what was asked for: `item` and `video` name
+    /// the loaded stream list, `picked` the picker's episode when it has one.
+    pub(super) fn still_shown(&self, item: Option<&str>, video: Option<&str>, picked: Option<&str>) -> bool {
+        item == Some(self.key.as_str()) && video == self.video.as_deref() && picked.is_none_or(|picked| video == Some(picked))
+    }
+}
+
+/// The check a play has to begin.
+#[derive(Debug, PartialEq)]
+pub(super) struct Begin {
+    /// The service was not known to be up, so the person is told it starts.
+    pub announce: bool,
+}
+
+impl WatchService {
+    /// A torrent play asks for the service. The latest press wins; `None` when
+    /// a check is already in flight, which will answer this one.
+    pub(super) fn want(&mut self, next: Wanted) -> Option<Begin> {
+        let begin = match self {
+            Self::Starting { .. } => None,
+            Self::Down => Some(Begin { announce: true }),
+            Self::Up => Some(Begin { announce: false }),
+        };
+        *self = Self::Starting { wanted: Some(Box::new(next)) };
+        begin
+    }
+
+    /// Calls off the waiting play; a start in flight goes on.
+    pub(super) fn cancel(&mut self) {
+        if let Self::Starting { wanted } = self {
+            *wanted = None;
+        }
+    }
+
+    /// The check came back: what still waits for it.
+    pub(super) fn answered(&mut self, up: bool) -> Option<Wanted> {
+        let before = std::mem::replace(self, if up { Self::Up } else { Self::Down });
+        match before {
+            Self::Starting { wanted } => wanted.map(|wanted| *wanted),
+            _ => None,
+        }
+    }
+
+    /// Whether a play waits for the answer.
+    pub(super) fn waited_for(&self) -> bool {
+        matches!(self, Self::Starting { wanted: Some(_) })
+    }
+
+    pub(super) fn starting(&self) -> bool {
+        matches!(self, Self::Starting { .. })
+    }
 }
 
 impl CollectionView {
-    /// Whether the service answered already (no need to look again).
-    pub(super) fn watch_service_ready(&self) -> bool {
-        self.watch.service.up
-    }
-
-    /// Starts the service if it is down, then plays `index` of `key`'s current
-    /// streams. Runs off the UI thread; the caller is the play that needed it.
-    pub(super) fn watch_service_start(&mut self, key: String, index: usize, cx: &mut Context<Self>) {
-        self.watch.service.starting = true;
-        self.watch.service.pending = Some((key.clone(), index));
+    /// A torrent play: makes sure the service answers (starting it off the UI
+    /// thread when it is down), then plays `wanted` if the page still shows it.
+    pub(super) fn watch_service_play(&mut self, wanted: Wanted, cx: &mut Context<Self>) {
+        let game = self.lib.as_ref().and_then(|lib| lib.get(wanted.key.as_str())).cloned();
+        let begin = self.watch.service.want(wanted);
+        // A press while it starts takes its place, and waits for the same start.
+        if let Some(game) = game.filter(|_| begin.as_ref().is_none_or(|begin| begin.announce)) {
+            self.watch_loading_step(&game, tr!("Starting the Stremio service…"), cx);
+        }
+        if begin.is_none() {
+            return;
+        }
         cx.notify();
         let endpoints = heronite_watch::Endpoints::default();
+        let app = self.app_paths.clone();
+        // Listed, so a quit ends the start instead of leaving the process behind.
+        let quitting = Arc::new(AtomicBool::new(false));
+        let job = quit::running(quitting.clone());
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { start(&endpoints) }).await;
-            this.update(cx, |this, cx| {
-                this.watch.service.starting = false;
-                this.watch.service.pending = None;
+            let owner = app.clone();
+            let result = cx
+                .background_spawn(async move {
+                    let _job = job;
+                    // `None`: it was already running, so it is not ours to stop.
+                    start(&endpoints, &quitting).map(|child| {
+                        if let Some(child) = child {
+                            quit::own_service(quit::Owned { child, app: owner });
+                        }
+                    })
+                })
+                .await;
+            let seen = this.update(cx, |this, cx| {
+                let wanted = this.watch.service.answered(result.is_ok());
                 match result {
-                    Ok(child) => {
-                        // `None`: it was already running, so it is not ours to stop.
-                        this.watch.service.child = child;
-                        this.watch.service.up = true;
-                        if let Some(game) = this.lib.as_ref().and_then(|lib| lib.get(key.as_str())).cloned() {
-                            this.watch_play_stream(&game, index, cx);
+                    Ok(()) => {
+                        if let Some(wanted) = wanted {
+                            this.watch_play_waiting(wanted, cx);
                         }
                     }
                     Err(error) => {
                         log::warn!("watch service: {error:#}");
-                        this.show_toast(tr!("Could not start the Stremio service: {error}", error = format!("{error:#}")), true, cx);
+                        if wanted.is_some() {
+                            this.watch_loading_failed(
+                                tr!("Could not start the Stremio service: {error}", error = format!("{error:#}")),
+                                cx,
+                            );
+                        }
                     }
                 }
+                // Started for a play that did not happen: the same rule as the
+                // end of a session.
+                this.watch_service_finished(cx);
+                this.watch_loading_settle();
                 cx.notify();
-            })
-            .ok();
+            });
+            // The view is gone, and with it whoever wanted the service.
+            if seen.is_err() {
+                quit::stop_service_if_done(&app);
+            }
         })
         .detach();
     }
 
     /// The session ended: stop the service this app started, unless the person
-    /// asked to keep it warm.
+    /// asked to keep it warm, or a play is waiting for it or running.
     pub(super) fn watch_service_finished(&mut self, cx: &mut Context<Self>) {
-        let Some(mut child) = self.watch.service.child.take() else { return };
-        self.watch.service.up = false;
-        if !heronite_watch::settings::read(&self.app_paths).stop_service_when_done {
-            // Dropping the handle leaves it running; the next play finds it.
-            log::debug!("watch service: left running (Settings → Watch)");
+        if self.watch.service.starting() || self.watch_is_playing() {
             return;
         }
-        // Signalling and waiting a grace period must not hold the UI thread.
-        std::thread::Builder::new().name("watch-service-stop".into()).spawn(move || stop(&mut child)).ok();
-        cx.notify();
+        if quit::stop_service_if_done(&self.app_paths) {
+            self.watch.service = WatchService::Down;
+            cx.notify();
+        }
     }
 }
 
 /// Makes the local service answer: `Ok(None)` when it already did, `Ok(Some)`
-/// with the process this app started otherwise.
-pub(super) fn start(endpoints: &heronite_watch::Endpoints) -> Result<Option<Child>> {
+/// with the process this app started otherwise. `quitting` ends the wait, and
+/// the process with it.
+pub(super) fn start(endpoints: &heronite_watch::Endpoints, quitting: &AtomicBool) -> Result<Option<Child>> {
     endpoints.validate()?;
     let base = &endpoints.streaming_server;
     if heronite_watch::service::is_up(base) {
@@ -108,6 +202,9 @@ pub(super) fn start(endpoints: &heronite_watch::Endpoints) -> Result<Option<Chil
     // only if that fails. Each failure is kept for the report.
     let mut failures: Vec<String> = Vec::new();
     for launch in launches {
+        if quitting.load(Ordering::Relaxed) {
+            bail!("the app is quitting");
+        }
         let mut command = launch.command();
         heronite_platform::process::new_group(&mut command);
         let mut child = match heronite_data::proc::spawn(&mut command).with_context(|| format!("starting {}", launch.name())) {
@@ -121,6 +218,10 @@ pub(super) fn start(endpoints: &heronite_watch::Endpoints) -> Result<Option<Chil
         let errors = Tail::follow(&mut child);
         let deadline = Instant::now() + heronite_watch::service::ATTEMPT;
         loop {
+            if quitting.load(Ordering::Relaxed) {
+                stop(&mut child);
+                bail!("the app is quitting");
+            }
             if heronite_watch::service::is_up(base) {
                 return Ok(Some(child));
             }
@@ -142,29 +243,6 @@ pub(super) fn start(endpoints: &heronite_watch::Endpoints) -> Result<Option<Chil
         }
     }
     bail!("the Stremio service did not start ({})", failures.join("; "))
-}
-
-/// Ends the service this app started: its whole process group (the launcher
-/// starts the runtime as a child of its own), asked first and killed after a
-/// grace period.
-pub(super) fn stop(child: &mut Child) {
-    use heronite_platform::process::{group_alive, signal_group, Signal};
-    let pid = child.id();
-    if pid <= 1 {
-        return;
-    }
-    signal_group(pid, Signal::Term);
-    for _ in 0..30 {
-        if !group_alive(pid) {
-            let _ = child.wait();
-            log::debug!("watch service: stopped");
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    signal_group(pid, Signal::Kill);
-    let _ = child.wait();
-    log::debug!("watch service: killed after the grace period");
 }
 
 /// The service's last error lines, kept for a failure report (a broken service
@@ -228,6 +306,54 @@ mod tests {
     // `gpui_kit::*` brings gpui's `test` macro into scope.
     use core::prelude::v1::test;
 
+    fn wanted(key: &str, video: Option<&str>, index: usize) -> Wanted {
+        let stream = StreamChoice {
+            addon: String::new(),
+            name: None,
+            description: None,
+            url: None,
+            info_hash: None,
+            file_idx: None,
+            behavior_hints: Default::default(),
+            size_bytes: None,
+            seeders: None,
+        };
+        Wanted { key: key.into(), video: video.map(str::to_owned), index, stream }
+    }
+
+    #[test]
+    fn one_start_serves_the_latest_press() {
+        let mut service = WatchService::Down;
+        assert_eq!(service.want(wanted("show", Some("1:1"), 0)), Some(Begin { announce: true }));
+        assert_eq!(service.want(wanted("show", Some("1:2"), 3)), None, "no second service");
+        assert_eq!(service.answered(true), Some(wanted("show", Some("1:2"), 3)));
+        assert_eq!(service, WatchService::Up);
+        assert_eq!(service.want(wanted("film", None, 0)), Some(Begin { announce: false }), "checked again, quietly");
+    }
+
+    #[test]
+    fn a_called_off_play_leaves_the_start_going() {
+        let mut service = WatchService::Down;
+        service.want(wanted("film", None, 0));
+        service.cancel();
+        assert!(service.starting());
+        assert_eq!(service.answered(true), None);
+        service.want(wanted("film", None, 0));
+        assert!(service.answered(false).is_some(), "the failure is said to whoever waited");
+        assert_eq!(service, WatchService::Down);
+    }
+
+    #[test]
+    fn a_waiting_play_needs_the_same_title_and_episode() {
+        let play = wanted("show", Some("1:1"), 0);
+        assert!(play.still_shown(Some("show"), Some("1:1"), Some("1:1")));
+        assert!(play.still_shown(Some("show"), Some("1:1"), None));
+        assert!(!play.still_shown(Some("other"), Some("1:1"), None));
+        assert!(!play.still_shown(Some("show"), Some("1:2"), None));
+        assert!(!play.still_shown(Some("show"), Some("1:1"), Some("1:2")), "the picker moved on");
+        assert!(!play.still_shown(None, None, None));
+    }
+
     #[test]
     fn a_silent_service_says_nothing_in_the_report() {
         let tail = Tail(Arc::new(Mutex::new(String::new())));
@@ -248,7 +374,7 @@ mod tests {
     #[ignore = "starts the installed Stremio service"]
     fn the_installed_service_starts_and_answers() {
         let endpoints = heronite_watch::Endpoints::default();
-        let started = start(&endpoints).expect("the service starts");
+        let started = start(&endpoints, &AtomicBool::new(false)).expect("the service starts");
         let Some(mut child) = started else {
             // It was already running: nothing of ours to stop.
             assert!(heronite_watch::service::is_up(&endpoints.streaming_server));

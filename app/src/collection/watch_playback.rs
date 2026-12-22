@@ -15,6 +15,7 @@ use heronite_i18n::{tr, trn};
 use heronite_watch::metadata::{Episode, TitleDetails, TitleRef};
 use heronite_watch::types::StreamChoice;
 
+use super::watch_service::Wanted;
 use super::CollectionView;
 use crate::console::list::{ListNav, Row};
 use crate::console::Pad;
@@ -194,6 +195,9 @@ pub(super) struct WatchPlayback {
     /// A trailer was asked for before the title's details arrived (from a
     /// cover, where nobody has opened the page yet): it plays with them.
     trailer_pending: Option<String>,
+    /// Play was pressed on a series whose episode list had not arrived (the
+    /// desktop never opens the page that loads it): it plays with it.
+    series_pending: Option<String>,
     /// The card of the "Similar" / "Community" rail the pad is on.
     rail: usize,
     /// A title a rail's card opened, by IMDb id: the page turns to it once the
@@ -214,6 +218,33 @@ impl WatchPlayback {
     /// The card of the rail the pad is on (clamped to `len`).
     fn rail_focus(&self, len: usize) -> usize {
         self.rail.min(len.saturating_sub(1))
+    }
+
+    /// Whether a press waits for the streams or the details.
+    pub(super) fn holds_a_play(&self) -> bool {
+        self.pending.is_some() || self.series_pending.is_some() || self.trailer_pending.is_some()
+    }
+
+    /// The running session's stop flag.
+    pub(super) fn running_stop(&self) -> Option<&AtomicBool> {
+        self.running.as_ref().map(|running| &*running.stop)
+    }
+
+    /// Forgets every play that waits for an answer; a running one goes on.
+    fn drop_held(&mut self) {
+        self.pending = None;
+        self.series_pending = None;
+        self.trailer_pending = None;
+    }
+
+    /// The details of `key` were asked for: a press that waited for another
+    /// title's must not fire later.
+    fn drop_held_for_other(&mut self, key: &str) {
+        for held in [&mut self.series_pending, &mut self.trailer_pending] {
+            if held.as_deref().is_some_and(|held| held != key) {
+                *held = None;
+            }
+        }
     }
 }
 
@@ -389,13 +420,52 @@ fn trailer_of(item: Option<&str>, key: &str, state: &TitleState) -> Trailer {
     }
 }
 
+/// What the details in hand say about `key`'s episodes.
+#[derive(Debug, PartialEq)]
+enum Episodes {
+    Listed,
+    /// The sources answered, and there is nothing to pick.
+    NoneListed,
+    /// The sources could not be asked.
+    Unavailable,
+    /// Nobody has asked yet, or the answer is still on its way.
+    Unasked,
+}
+
+fn episodes_of_title(item: Option<&str>, key: &str, state: &TitleState) -> Episodes {
+    if item != Some(key) {
+        return Episodes::Unasked;
+    }
+    match state {
+        TitleState::Ready(details) if details.episodes.is_empty() => Episodes::NoneListed,
+        TitleState::Ready(_) => Episodes::Listed,
+        TitleState::Missing => Episodes::NoneListed,
+        TitleState::Failed => Episodes::Unavailable,
+        TitleState::Idle | TitleState::Loading => Episodes::Unasked,
+    }
+}
+
 impl CollectionView {
+    /// Forgets every play that waits for an answer: the streams, the episode
+    /// list or the Stremio service. A running title goes on.
+    pub(super) fn watch_drop_held_plays(&mut self) {
+        self.watch.playback.drop_held();
+        self.watch.service.cancel();
+    }
+
+    /// Whether mpv is busy with a title or a trailer.
+    pub(super) fn watch_is_playing(&self) -> bool {
+        self.watch.playback.running.is_some()
+    }
+
     /// Drops the loaded sources and asks a running mpv to quit.
     pub(super) fn watch_reset(&mut self) {
         if let Some(running) = &self.watch.playback.running {
             running.stop.store(true, Ordering::Relaxed);
         }
         self.watch.playback = WatchPlayback::default();
+        self.watch.service.cancel();
+        self.watch_loading_done();
     }
 
     /// Loads what the metadata sources know about `game`, once per title: the
@@ -405,6 +475,7 @@ impl CollectionView {
         if self.watch.playback.info.item.as_deref() == Some(key.as_str()) && !matches!(self.watch.playback.info.state, TitleState::Idle) {
             return;
         }
+        self.watch.playback.drop_held_for_other(&key);
         self.watch.playback.info.item = Some(key.clone());
         self.watch.playback.info.state = TitleState::Loading;
         cx.notify();
@@ -462,6 +533,10 @@ impl CollectionView {
                     if this.watch.playback.trailer_pending.as_deref() == Some(key.as_str()) {
                         this.watch.playback.trailer_pending = None;
                     }
+                    if this.watch.playback.series_pending.as_deref() == Some(key.as_str()) {
+                        this.watch.playback.series_pending = None;
+                    }
+                    this.watch_loading_settle();
                     return;
                 }
                 let mut art = false;
@@ -494,11 +569,22 @@ impl CollectionView {
                 if this.watch.playback.trailer_pending.as_deref() == Some(key.as_str()) {
                     this.watch.playback.trailer_pending = None;
                     if matches!(this.watch.playback.info.state, TitleState::Failed) {
-                        this.watch_notify(tr!("Details unavailable right now."), true, cx);
+                        this.watch_loading_failed(tr!("Details unavailable right now."), cx);
                     } else if let Some(game) = this.lib.as_ref().and_then(|lib| lib.get(&key)).cloned() {
                         this.watch_play_trailer(&game, cx);
                     }
                 }
+                // The same for Play on a series: its episode is known now.
+                if this.watch.playback.series_pending.as_deref() == Some(key.as_str()) {
+                    this.watch.playback.series_pending = None;
+                    if matches!(this.watch.playback.info.state, TitleState::Failed) {
+                        this.watch_loading_failed(tr!("Details unavailable right now."), cx);
+                    } else if let Some(game) = this.lib.as_ref().and_then(|lib| lib.get(&key)).cloned() {
+                        let video = this.watch_picked_video(&game);
+                        this.watch_start_picked(&game, video.as_deref(), cx);
+                    }
+                }
+                this.watch_loading_settle();
                 // The record gained a real picture: load the library again so the
                 // card draws it. Only on a write, which happens once per title;
                 // titles adopting art while the person browses share one reload.
@@ -837,10 +923,11 @@ impl CollectionView {
                 if play_now {
                     match (has_streams, this.lib.as_ref().and_then(|lib| lib.get(&key)).cloned()) {
                         (true, Some(game)) => this.watch_play_stream(&game, 0, cx),
-                        (false, _) => this.watch_notify(tr!("No streams found for this title."), true, cx),
+                        (false, _) => this.watch_loading_failed(tr!("No streams found for this title."), cx),
                         (true, None) => {}
                     }
                 }
+                this.watch_loading_settle();
             })
             .ok();
         })
@@ -864,14 +951,33 @@ impl CollectionView {
 
     /// The Play button (and X): the best stream of the picked episode, or of the
     /// film, started as soon as the list is known. While the title plays it
-    /// stops it.
+    /// stops it; while it is on its way it calls it off, as it does for a game.
     pub(super) fn watch_play_picked(&mut self, game: &CollectionGame, video: Option<&str>, cx: &mut Context<Self>) {
+        if self.watch_is_loading(&game.key) {
+            self.watch_cancel_loading();
+            cx.notify();
+            return;
+        }
+        self.watch_start_picked(game, video, cx);
+    }
+
+    /// [`Self::watch_play_picked`] without its second-press meaning: what an
+    /// answer that a press waited for calls.
+    fn watch_start_picked(&mut self, game: &CollectionGame, video: Option<&str>, cx: &mut Context<Self>) {
         if crate::fork::watch::sources::imported(game) {
             self.watch_notify(tr!("Not currently present in any available stream source."), true, cx);
             return;
         }
         if self.watch.playback.running.as_ref().is_some_and(|running| running.key == game.key) {
             self.watch_stop(cx);
+            return;
+        }
+        // The latest press wins over whatever an earlier one still waits for.
+        self.watch_drop_held_plays();
+        // A series with no episode yet would ask for the show's own streams,
+        // which there are none of.
+        if video.is_none() && crate::fork::watch::sources::kind(game) == "series" {
+            self.watch_play_series(game, cx);
             return;
         }
         let same = self.watch.playback.item.as_deref() == Some(game.key.as_str()) && self.watch.playback.video.as_deref() == video;
@@ -881,12 +987,12 @@ impl CollectionView {
                 return;
             }
             (true, StreamsState::Ready(_)) => {
-                self.watch_notify(tr!("No streams found for this title."), true, cx);
+                self.watch_loading_failed(tr!("No streams found for this title."), cx);
                 return;
             }
             (true, StreamsState::Loading) => {
                 self.watch.playback.pending = Some(video.map(str::to_owned));
-                cx.notify();
+                self.watch_loading_step(game, tr!("Finding streams\u{2026}"), cx);
                 return;
             }
             _ => {}
@@ -897,7 +1003,30 @@ impl CollectionView {
         self.watch.playback.state = StreamsState::Idle;
         self.watch.playback.streams_nav.reset();
         self.watch.playback.pending = Some(video.map(str::to_owned));
+        self.watch_loading_step(game, tr!("Finding streams\u{2026}"), cx);
         self.watch_ensure_streams(game, video, cx);
+    }
+
+    /// Play on a series with no episode picked: the one the picker would open
+    /// on, once the episode list is in.
+    fn watch_play_series(&mut self, game: &CollectionGame, cx: &mut Context<Self>) {
+        let info = &self.watch.playback.info;
+        match episodes_of_title(info.item.as_deref(), &game.key, &info.state) {
+            Episodes::Listed => {
+                if let Some(video) = self.watch_picked_video(game) {
+                    self.watch_start_picked(game, Some(&video), cx);
+                }
+            }
+            Episodes::NoneListed => self.watch_loading_failed(tr!("No streams found for this title."), cx),
+            answer => {
+                if answer == Episodes::Unavailable {
+                    self.watch.playback.info.state = TitleState::Idle;
+                }
+                self.watch_ensure_details(game, cx);
+                self.watch.playback.series_pending = Some(game.key.clone());
+                self.watch_loading_step(game, tr!("Finding streams\u{2026}"), cx);
+            }
+        }
     }
 
     /// Which card the page shows beside the list.
@@ -973,10 +1102,11 @@ impl CollectionView {
             cx.notify();
             return;
         }
+        self.watch_drop_held_plays();
         let url = match self.watch_trailer(&game.key) {
             Trailer::Found(url) => url,
             Trailer::NotFound => {
-                self.watch_notify(tr!("No trailer for this title."), true, cx);
+                self.watch_loading_failed(tr!("No trailer for this title."), cx);
                 return;
             }
             Trailer::Unavailable => {
@@ -984,11 +1114,13 @@ impl CollectionView {
                 // the trailer plays (or the answer is said) with the new one.
                 self.watch.playback.info.state = TitleState::Idle;
                 self.watch.playback.trailer_pending = Some(game.key.clone());
+                self.watch_loading_step(game, tr!("Opening the trailer…"), cx);
                 self.watch_ensure_details(game, cx);
                 return;
             }
             Trailer::Unasked => {
                 self.watch.playback.trailer_pending = Some(game.key.clone());
+                self.watch_loading_step(game, tr!("Opening the trailer…"), cx);
                 self.watch_ensure_details(game, cx);
                 return;
             }
@@ -998,16 +1130,22 @@ impl CollectionView {
         self.watch.playback.running = Some(Running { key: game.key.clone(), stop: stop.clone() });
         // mpv resolves the page through yt-dlp before it shows a frame, which
         // takes a moment: say it is opening, or the press looks like it missed.
-        self.watch_notify(tr!("Opening the trailer…"), false, cx);
+        self.watch_loading_step(game, tr!("Opening the trailer…"), cx);
+        let (shown_tx, shown_rx) = futures::channel::oneshot::channel();
         let (tx, rx) = futures::channel::oneshot::channel();
+        let job = crate::fork::watch::quit::running(stop.clone());
         std::thread::Builder::new()
             .name("watch-trailer".into())
             .spawn(move || {
-                let _ = tx.send(heronite_watch::playback::play_trailer(&url, Some(&title), &stop));
+                let _job = job;
+                let _ = tx.send(heronite_watch::playback::play_trailer(&url, Some(&title), &stop, &mut once(shown_tx)));
             })
             .ok();
         let key = game.key.clone();
         cx.spawn(async move |this, cx| {
+            if shown_rx.await.is_ok() {
+                this.update(cx, |this, cx| this.watch_showing(&key, cx)).ok();
+            }
             let result = rx.await;
             this.update(cx, |this, cx| this.watch_trailer_finished(&key, result, cx)).ok();
         })
@@ -1026,10 +1164,13 @@ impl CollectionView {
         if self.watch.playback.running.as_ref().is_some_and(|running| running.key == key) {
             self.watch.playback.running = None;
         }
+        // A service left unwanted while the trailer ran stops now.
+        self.watch_service_finished(cx);
         if let Ok(Err(error)) = result {
             log::warn!("watch trailer: {error:#}");
-            self.watch_notify(tr!("Could not play the trailer: {error}", error = format!("{error:#}")), true, cx);
+            self.watch_loading_failed(tr!("Could not play the trailer: {error}", error = format!("{error:#}")), cx);
         }
+        self.watch_loading_settle();
         cx.notify();
     }
 
@@ -1039,8 +1180,11 @@ impl CollectionView {
     }
 
     /// The page was left: the next open starts on its own style, not on the
-    /// last "Full page" or More sheet.
+    /// last "Full page" or More sheet. A play still waiting is called off, so
+    /// mpv does not open over wherever the person went; a running one goes on.
     pub(super) fn watch_close_page(&mut self) {
+        self.watch_drop_held_plays();
+        self.watch_loading_settle();
         self.watch.playback.page = None;
         self.watch.playback.full = false;
         self.watch.playback.more = false;
@@ -1322,20 +1466,49 @@ impl CollectionView {
             }
             return;
         }
-        // A torrent needs the local service: start it first when it is down
-        // (`watch_service.rs`); the play here runs again once it answers.
-        if stream.info_hash.is_some() && !self.watch_service_ready() && !self.watch.service.starting {
-            self.watch_notify(tr!("Starting the Stremio service…"), false, cx);
-            self.watch_service_start(game.key.clone(), index, cx);
+        // The latest press wins here too: a press on a stream row.
+        self.watch_drop_held_plays();
+        // A torrent needs the local service: it is checked, and started when it
+        // is down, before the play (`watch_service.rs`).
+        if stream.info_hash.is_some() {
+            let video = self.watch.playback.video.clone();
+            self.watch_service_play(Wanted { key: game.key.clone(), video, index, stream }, cx);
             return;
         }
+        self.watch_start_mpv(game, index, stream, cx);
+    }
 
+    /// The service answered a waiting play: it starts if the page still shows
+    /// that title and episode.
+    pub(super) fn watch_play_waiting(&mut self, wanted: Wanted, cx: &mut Context<Self>) {
+        let playback = &self.watch.playback;
+        let item = playback.item.clone();
+        let video = playback.video.clone();
+        let details = self.watch_details(&wanted.key).filter(|details| !details.episodes.is_empty());
+        let picked = details
+            .filter(|_| self.watch.playback.pick.item.as_deref() == Some(wanted.key.as_str()))
+            .and_then(|details| picked_episode(&details, self.watch.playback.pick.selection).map(|episode| episode.id.clone()));
+        if !wanted.still_shown(item.as_deref(), video.as_deref(), picked.as_deref()) {
+            return;
+        }
+        let Some(game) = self.lib.as_ref().and_then(|lib| lib.get(wanted.key.as_str())).cloned() else { return };
+        if let Some(running) = &self.watch.playback.running {
+            if running.key != game.key {
+                self.watch_notify(tr!("Another title is playing. Stop it first."), true, cx);
+            }
+            return;
+        }
+        self.watch_start_mpv(&game, wanted.index, wanted.stream, cx);
+    }
+
+    /// Hands `stream` to mpv on its own thread.
+    fn watch_start_mpv(&mut self, game: &CollectionGame, index: usize, stream: StreamChoice, cx: &mut Context<Self>) {
         self.watch.playback.selected = index;
         let stop = Arc::new(AtomicBool::new(false));
         self.watch.playback.running = Some(Running { key: game.key.clone(), stop: stop.clone() });
         self.playing.insert(game.app_name.clone(), true);
         self.refresh_focus();
-        cx.notify();
+        self.watch_loading_step(game, tr!("Starting..."), cx);
 
         let app = self.app_paths.clone();
         let episode = self.watch_picked_episode(game);
@@ -1359,18 +1532,33 @@ impl CollectionView {
         };
         let (key, app_name) = (game.key.clone(), game.app_name.clone());
         let (tx, rx) = futures::channel::oneshot::channel();
+        // Listed, so a quit stops mpv and waits for the position to be saved.
+        let job = crate::fork::watch::quit::running(stop.clone());
+        let (shown_tx, shown_rx) = futures::channel::oneshot::channel();
         std::thread::Builder::new()
             .name("watch-playback".into())
             .spawn(move || {
-                let _ = tx.send(heronite_watch::playback::play(&app, &request, &stop));
+                let _job = job;
+                let _ = tx.send(heronite_watch::playback::play(&app, &request, &stop, &mut once(shown_tx)));
             })
             .ok();
 
         cx.spawn(async move |this, cx| {
+            if shown_rx.await.is_ok() {
+                this.update(cx, |this, cx| this.watch_showing(&key, cx)).ok();
+            }
             let result = rx.await;
             this.update(cx, |this, cx| this.watch_finished(&key, &app_name, result, cx)).ok();
         })
         .detach();
+    }
+
+    /// mpv shows its first frame: the launch screen makes way for it.
+    fn watch_showing(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.watch_is_loading(key) {
+            self.watch_loading_done();
+            cx.notify();
+        }
     }
 
     /// Asks the running mpv to quit; the session ends and clears `playing`.
@@ -1403,10 +1591,11 @@ impl CollectionView {
             }
             Ok(Err(error)) => {
                 log::warn!("watch playback: {error:#}");
-                self.watch_notify(tr!("Could not play: {error}", error = format!("{error:#}")), true, cx);
+                self.watch_loading_failed(tr!("Could not play: {error}", error = format!("{error:#}")), cx);
             }
             Err(_) => {}
         }
+        self.watch_loading_settle();
         cx.notify();
     }
 
@@ -1529,6 +1718,16 @@ impl CollectionView {
             );
         }
         Some(div().flex().flex_col().child(heading).child(list).into_any_element())
+    }
+}
+
+/// A callback that says one thing, once: the player's first frame.
+fn once(tx: futures::channel::oneshot::Sender<()>) -> impl FnMut() {
+    let mut tx = Some(tx);
+    move || {
+        if let Some(tx) = tx.take() {
+            let _ = tx.send(());
+        }
     }
 }
 
@@ -1783,6 +1982,38 @@ mod tests {
         assert_eq!(clamp_selection(&details, Selection { season: 9, episode: 9 }), Selection { season: 1, episode: 2 });
         assert_eq!(clamp_selection(&details, Selection { season: 0, episode: 9 }), Selection { season: 0, episode: 1 });
         assert_eq!(clamp_selection(&TitleDetails::default(), Selection { season: 3, episode: 3 }), Selection::default());
+    }
+
+    #[test]
+    fn a_series_play_waits_for_episodes_it_does_not_have_yet() {
+        let listed = TitleState::Ready(Arc::new(series()));
+        assert_eq!(episodes_of_title(Some("show"), "show", &listed), Episodes::Listed);
+        assert_eq!(episodes_of_title(Some("other"), "show", &listed), Episodes::Unasked);
+        assert_eq!(episodes_of_title(None, "show", &TitleState::Idle), Episodes::Unasked);
+        assert_eq!(episodes_of_title(Some("show"), "show", &TitleState::Loading), Episodes::Unasked);
+        assert_eq!(episodes_of_title(Some("show"), "show", &TitleState::Missing), Episodes::NoneListed);
+        assert_eq!(episodes_of_title(Some("show"), "show", &TitleState::Failed), Episodes::Unavailable);
+        let mut empty = series();
+        empty.episodes.clear();
+        assert_eq!(episodes_of_title(Some("show"), "show", &TitleState::Ready(Arc::new(empty))), Episodes::NoneListed);
+    }
+
+    #[test]
+    fn held_plays_are_dropped_and_a_running_one_is_not() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut playback = WatchPlayback {
+            pending: Some(None),
+            series_pending: Some("show".into()),
+            trailer_pending: Some("film".into()),
+            running: Some(Running { key: "playing".into(), stop: stop.clone() }),
+            ..Default::default()
+        };
+        playback.drop_held_for_other("show");
+        assert_eq!(playback.series_pending.as_deref(), Some("show"), "its own details");
+        assert_eq!(playback.trailer_pending, None, "another title took the page");
+        playback.drop_held();
+        assert_eq!((playback.pending.clone(), playback.series_pending.clone()), (None, None));
+        assert!(playback.running.is_some() && !stop.load(Ordering::Relaxed));
     }
 
     fn ready_with(trailer: Option<&str>) -> TitleState {

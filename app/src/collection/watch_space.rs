@@ -16,13 +16,15 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::prelude::*;
 
-use super::{watch_catalog, watch_playback, watch_service, CollectionView, Space};
+use super::{watch_catalog, watch_loading, watch_playback, watch_service, CollectionView, Space};
 
 /// Everything the Watch space keeps on the Collection view.
 #[derive(Default)]
 pub(super) struct WatchSpace {
     /// The focused film's streams and its mpv session (`watch_playback.rs`).
     pub(super) playback: watch_playback::WatchPlayback,
+    /// The play on its way to its first frame (`watch_loading.rs`).
+    pub(super) loading: watch_loading::WatchLoading,
     /// The Stremio service this app started, if any (`watch_service.rs`).
     pub(super) service: watch_service::WatchService,
     /// The person's watchlist and favourites (`watch_personal.rs`).
