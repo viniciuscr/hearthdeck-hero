@@ -54,6 +54,38 @@ fn ytdl_format(lines: u32) -> String {
 pub struct PlaybackOutcome {
     pub position_ms: u64,
     pub duration_ms: u64,
+    /// Time the picture was actually moving: not the distance covered, so a skip
+    /// ahead adds nothing, a pause adds nothing and a rewatch adds all of it.
+    pub played_ms: u64,
+}
+
+/// How often a running session reports where it is: what a crash can cost.
+pub const REPORT_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Counts the time a playback moves, from the positions the player reports.
+#[derive(Debug, Default)]
+struct PlayClock {
+    last: Option<(std::time::Instant, u64)>,
+    played: std::time::Duration,
+}
+
+impl PlayClock {
+    /// Longer than this between two answers is a player that stopped answering,
+    /// not time anyone watched.
+    const LONGEST_GAP: std::time::Duration = std::time::Duration::from_secs(5);
+
+    fn tick(&mut self, now: std::time::Instant, position_ms: u64) {
+        if let Some((then, position)) = self.last {
+            if position != position_ms {
+                self.played += now.saturating_duration_since(then).min(Self::LONGEST_GAP);
+            }
+        }
+        self.last = Some((now, position_ms));
+    }
+
+    fn played_ms(&self) -> u64 {
+        self.played.as_millis() as u64
+    }
 }
 
 /// What a run that ended amounts to. A stream that never showed a position is not
@@ -120,7 +152,7 @@ mod unix {
     use anyhow::{Context, Result};
     use serde_json::Value;
 
-    use super::{mpv_arguments, settle, PlayRequest, PlaybackOutcome};
+    use super::{mpv_arguments, settle, PlayClock, PlayRequest, PlaybackOutcome, REPORT_EVERY};
 
     /// `mpv` on `PATH`.
     pub fn find_mpv() -> Option<PathBuf> {
@@ -150,6 +182,7 @@ mod unix {
         duration_ms: u64,
         /// mpv reported a position: something really played.
         observed: bool,
+        clock: PlayClock,
     }
 
     impl MpvSession {
@@ -168,18 +201,37 @@ mod unix {
             heronite_data::proc::guard(&mut cmd);
             let child = heronite_data::proc::spawn(&mut cmd).with_context(|| format!("starting {}", mpv.display()))?;
             let ipc = MpvIpc::connect_retry(&socket).ok();
-            Ok(Self { child, ipc, _dir: dir, position_ms: request.start_ms.unwrap_or(0), duration_ms: 0, observed: false })
+            Ok(Self {
+                child,
+                ipc,
+                _dir: dir,
+                position_ms: request.start_ms.unwrap_or(0),
+                duration_ms: 0,
+                observed: false,
+                clock: PlayClock::default(),
+            })
         }
 
         /// Waits for mpv to exit, keeping the last position and duration.
         pub fn wait(&mut self) -> Result<PlaybackOutcome> {
-            self.wait_until(&std::sync::atomic::AtomicBool::new(false))
+            self.wait_until(&std::sync::atomic::AtomicBool::new(false), &mut |_| {})
         }
 
-        /// [`wait`](Self::wait), quitting mpv once `stop` is set.
-        pub fn wait_until(&mut self, stop: &std::sync::atomic::AtomicBool) -> Result<PlaybackOutcome> {
+        fn outcome(&self) -> PlaybackOutcome {
+            PlaybackOutcome { position_ms: self.position_ms, duration_ms: self.duration_ms, played_ms: self.clock.played_ms() }
+        }
+
+        /// [`wait`](Self::wait), quitting mpv once `stop` is set. `report` hears
+        /// where the playback is, on this thread: at once when the picture starts,
+        /// then every [`REPORT_EVERY`].
+        pub fn wait_until(
+            &mut self,
+            stop: &std::sync::atomic::AtomicBool,
+            report: &mut dyn FnMut(&PlaybackOutcome),
+        ) -> Result<PlaybackOutcome> {
             use std::sync::atomic::Ordering;
             let mut stop_sent = None;
+            let mut reported: Option<Instant> = None;
             let status = loop {
                 if stop.load(Ordering::Relaxed) && stop_sent.is_none() {
                     self.stop();
@@ -196,15 +248,19 @@ mod unix {
                     if let Some(position) = ipc.property("time-pos") {
                         self.position_ms = (position.max(0.) * 1000.) as u64;
                         self.observed = true;
+                        self.clock.tick(Instant::now(), self.position_ms);
                     }
                     if let Some(duration) = ipc.property("duration") {
                         self.duration_ms = (duration.max(0.) * 1000.) as u64;
                     }
                 }
+                if self.observed && reported.is_none_or(|at| at.elapsed() >= REPORT_EVERY) {
+                    reported = Some(Instant::now());
+                    report(&self.outcome());
+                }
                 std::thread::sleep(Duration::from_millis(700));
             };
-            let outcome = PlaybackOutcome { position_ms: self.position_ms, duration_ms: self.duration_ms };
-            settle(self.observed, status.success(), stop_sent.is_some(), outcome)
+            settle(self.observed, status.success(), stop_sent.is_some(), self.outcome())
         }
 
         pub fn stop(&mut self) {
@@ -296,12 +352,32 @@ mod tests {
     #[test]
     fn a_stream_that_never_played_is_an_error_not_a_position() {
         // A resumed title starts from what was asked for, forty minutes in.
-        let asked = PlaybackOutcome { position_ms: 2_400_000, duration_ms: 0 };
+        let asked = PlaybackOutcome { position_ms: 2_400_000, ..Default::default() };
         assert!(settle(false, false, false, asked.clone()).is_err(), "a dead link is said, not recorded");
         assert_eq!(settle(false, true, false, asked.clone()).unwrap(), PlaybackOutcome::default(), "closed while loading");
         assert_eq!(settle(false, false, true, asked).unwrap(), PlaybackOutcome::default(), "stopped from the app while loading");
-        let played = PlaybackOutcome { position_ms: 2_460_000, duration_ms: 6_000_000 };
+        let played = PlaybackOutcome { position_ms: 2_460_000, duration_ms: 6_000_000, played_ms: 60_000 };
         assert_eq!(settle(true, false, false, played.clone()).unwrap(), played, "a link that died midway still played");
+    }
+
+    #[test]
+    fn only_a_moving_picture_counts_as_watching() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut clock = PlayClock::default();
+        clock.tick(at(0), 0);
+        clock.tick(at(1), 1_000);
+        assert_eq!(clock.played_ms(), 1_000);
+        clock.tick(at(2), 3_600_000);
+        assert_eq!(clock.played_ms(), 2_000, "skipping an hour ahead is one second of watching");
+        clock.tick(at(3), 3_600_000);
+        clock.tick(at(4), 3_600_000);
+        assert_eq!(clock.played_ms(), 2_000, "a pause is none");
+        clock.tick(at(5), 500);
+        assert_eq!(clock.played_ms(), 3_000, "seeking back keeps what was watched");
+        clock.tick(at(500), 9_000);
+        assert_eq!(clock.played_ms(), 8_000, "a player that stopped answering is not eight minutes");
     }
 
     #[test]

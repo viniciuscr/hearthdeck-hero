@@ -125,7 +125,7 @@ pub fn set_watched(app: &AppPaths, mark: &Mark<'_>, watched: bool) -> Result<()>
                 progress.video_id = progress.video_id.clone().or_else(|| Some(mark.id.to_owned()));
             }
             MarkTarget::Episode { video_id, season, number } => {
-                let duration_ms = progress.episodes.get(video_id).map_or(progress.duration_ms, |episode| episode.duration_ms);
+                let duration_ms = progress.episodes.get(video_id).map_or(0, |episode| episode.duration_ms);
                 let extra = progress.episodes.get(video_id).map(|episode| episode.extra.clone()).unwrap_or_default();
                 let entry = EpisodeProgress {
                     // Where to resume a rewatch: the beginning, unless it is watched.
@@ -139,6 +139,9 @@ pub fn set_watched(app: &AppPaths, mark: &Mark<'_>, watched: bool) -> Result<()>
                     extra,
                     ..Default::default()
                 };
+                // The show's own position is its pointer's: moving one moves both.
+                progress.position_ms = entry.position_ms;
+                progress.duration_ms = entry.duration_ms;
                 progress.episodes.insert(video_id.to_owned(), entry);
                 progress.video_id = Some(video_id.to_owned());
             }

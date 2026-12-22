@@ -258,7 +258,8 @@ impl WatchProvider for Stremio {
             id: item.id.clone(),
             position_ms: item.state.time_offset,
             duration_ms: item.state.duration,
-            updated_at: item.state.last_watched.unwrap_or_else(chrono::Utc::now),
+            // Never "now": a record nobody watched must not beat the one kept here.
+            updated_at: item.state.last_watched.unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC),
             finished: false,
             video_id: item.state.video_id.clone(),
             // Another device's record says where it stopped, not which episodes
@@ -269,13 +270,13 @@ impl WatchProvider for Stremio {
         }))
     }
 
-    fn write_progress(&self, ctx: &Ctx<'_>, progress: &MovieProgress, title: &str) -> Result<()> {
+    fn write_progress(&self, ctx: &Ctx<'_>, progress: &MovieProgress, title: &str, kind: &str) -> Result<()> {
         let Some(key) = key(ctx)? else {
             return Ok(());
         };
         let endpoints = Endpoints::default();
         let client = DatastoreClient::new(ctx.http, &endpoints, key);
-        datastore::write_progress(&client, progress, title).map(|_| ())
+        datastore::write_progress(&client, progress, title, kind).map(|_| ())
     }
 }
 

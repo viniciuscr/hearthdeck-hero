@@ -590,6 +590,14 @@ fn apply_with(
             if !anime {
                 present.push((imdb.to_owned(), kind));
             }
+            if let TrackedView::Episode { season, number } = position.view {
+                if place_episode(record, provider, season, number, position, last_pull_at, now) {
+                    placed += 1;
+                } else {
+                    held += 1;
+                }
+                continue;
+            }
             if record.finished || record.unwatched || record.duration_ms == 0 {
                 held += 1;
                 continue;
@@ -600,11 +608,8 @@ fn apply_with(
                 held += 1;
                 continue;
             }
-            if position.percent >= 80.0 {
-                record.finished = true;
-            } else {
-                record.position_ms = (record.duration_ms as f64 * position.percent / 100.0).round().max(0.0) as u64;
-            }
+            record.finished = position.percent >= 80.0;
+            record.position_ms = position_at(record.duration_ms, position.percent);
             stamp(record, provider, now, position.at);
             placed += 1;
         }
@@ -1106,6 +1111,49 @@ fn find<'a>(movies: &'a mut heronite_watch_state::store::MoviesFile, imdb: &str)
     movies.progress.iter_mut().find(|record| record.id == imdb || record.imdb.as_deref() == Some(imdb))
 }
 
+/// A percentage of a length, in milliseconds.
+fn position_at(duration_ms: u64, percent: f64) -> u64 {
+    (duration_ms as f64 * percent.clamp(0.0, 100.0) / 100.0).round() as u64
+}
+
+/// Places a position in the episode it is about, never in the show: the show's own
+/// position is another episode's, and at 80 % it would mark the whole series
+/// watched. `false` when it is left alone: the episode is not known here (there is
+/// no length to measure on), is watched or un-marked, or moved here since the last
+/// pull.
+fn place_episode(
+    record: &mut MovieProgress,
+    provider: &str,
+    season: u32,
+    number: u32,
+    position: &RemotePosition,
+    last_pull_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> bool {
+    let found = record.episodes.iter_mut().find(|(_, episode)| episode.season == Some(season) && episode.number == Some(number));
+    let Some((key, episode)) = found else { return false };
+    let moved_here = episode.origin == Origin::Local && last_pull_at.is_some_and(|last| episode.updated_at > last);
+    if record.unwatched || episode.finished || episode.unwatched || episode.duration_ms == 0 || moved_here {
+        return false;
+    }
+    episode.finished = position.percent >= 80.0;
+    episode.position_ms = position_at(episode.duration_ms, position.percent);
+    episode.updated_at = now;
+    episode.origin = Origin::Imported;
+    episode.imported_from = Some(provider.to_owned());
+    episode.imported_at = Some(now);
+    episode.remote_updated_at = position.at;
+    // The show follows only when this is the last thing watched of it.
+    if position.at.is_some_and(|at| at > record.updated_at) {
+        let (key, position_ms, duration_ms) = (key.clone(), episode.position_ms, episode.duration_ms);
+        record.video_id = Some(key);
+        record.position_ms = position_ms;
+        record.duration_ms = duration_ms;
+        stamp(record, provider, now, position.at);
+    }
+    true
+}
+
 /// Who wrote it, and when: provenance, never a change of behaviour.
 fn stamp(record: &mut MovieProgress, provider: &str, now: DateTime<Utc>, remote: Option<DateTime<Utc>>) {
     record.origin = Origin::Imported;
@@ -1324,6 +1372,38 @@ mod tests {
         .0;
         assert_eq!(report.blocked, 1);
         assert_eq!(stored(&app, "tt1").position_ms, 4_800_000);
+    }
+
+    #[test]
+    fn an_episodes_position_stays_in_that_episode() {
+        let root = tempfile::tempdir().unwrap();
+        let app = app(root.path());
+        record(&app, "tt1", 2_400_000);
+        store::update_movies(&app, |movies| {
+            let show = &mut movies.progress[0];
+            show.video_id = Some("tt1:1:2".into());
+            show.position_ms = 1_200_000;
+            for number in [1, 2] {
+                let episode = EpisodeProgress { season: Some(1), number: Some(number), duration_ms: 2_000_000, ..Default::default() };
+                show.episodes.insert(format!("tt1:1:{number}"), episode);
+            }
+            Ok(())
+        })
+        .unwrap();
+        let at = |number, percent, at| RemotePosition { view: TrackedView::Episode { season: 1, number }, at, ..position("tt1", percent) };
+        let old = Some(DateTime::<Utc>::MIN_UTC);
+        let pulled = Pulled { positions: vec![at(1, 90.0, old), at(9, 40.0, old)], ..Default::default() };
+        let report = apply(&app, "simkl", &pulled, None, &BTreeMap::new()).unwrap().0;
+        assert_eq!((report.positions, report.blocked), (1, 1), "an episode with no length here has nowhere to go");
+        let show = stored(&app, "tt1");
+        assert!(show.episodes["tt1:1:1"].finished);
+        assert!(!show.finished, "one episode at 90 % is not the series");
+        assert_eq!((show.video_id.as_deref(), show.position_ms), (Some("tt1:1:2"), 1_200_000), "an older watch does not move the show");
+
+        let later = Pulled { positions: vec![at(2, 50.0, Some(Utc::now()))], ..Default::default() };
+        apply(&app, "simkl", &later, None, &BTreeMap::new()).unwrap();
+        let show = stored(&app, "tt1");
+        assert_eq!((show.episodes["tt1:1:2"].position_ms, show.position_ms), (1_000_000, 1_000_000));
     }
 
     fn episode(imdb: &str, season: u32, number: u32) -> RemoteWatch {

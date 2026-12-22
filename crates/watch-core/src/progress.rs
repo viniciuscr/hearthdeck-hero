@@ -6,7 +6,9 @@
 //! "started" or "watched". That is what lets a file written by an older build
 //! read correctly here, and it keeps the two callers from drifting apart.
 
-use crate::types::{EpisodeProgress, MovieProgress};
+use chrono::{DateTime, Utc};
+
+use crate::types::{EpisodeProgress, MovieProgress, Origin};
 
 /// Reached this share of the length: watched. Stremio's own threshold
 /// (`WATCHED_THRESHOLD_COEF`), so a title watched in Stremio is watched here.
@@ -14,6 +16,11 @@ pub const FINISHED_PERCENT: u64 = 70;
 
 /// Under a minute is a mis-click or an mpv that never started, not watching.
 pub const STARTED_MS: u64 = 60_000;
+
+/// From here on there is nothing left to resume: the next play starts over. It is
+/// not [`FINISHED_PERCENT`]: a film stopped at 80 % counts as watched **and** still
+/// has its ending to show.
+pub const RESUME_UNTIL_PERCENT: u64 = 95;
 
 /// Whether `position_ms` of `duration_ms` is finished. A length the player never
 /// reported (`0`) is not finished: nothing could have reached 70 % of it.
@@ -79,7 +86,85 @@ impl WatchedState {
     }
 }
 
+/// Where one film or one episode stands: what a play resumes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spot {
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    /// When it was observed, by the clock of whoever observed it: two devices are
+    /// compared by this.
+    pub at: DateTime<Utc>,
+    pub finished: bool,
+    origin: Origin,
+}
+
+impl Spot {
+    /// The position a play starts from; `None` starts at the beginning.
+    pub fn resume_ms(&self) -> Option<u64> {
+        if self.position_ms == 0 {
+            return None;
+        }
+        // A tick somebody else gave says the title was watched to its end there;
+        // the older position still kept here is not where a rewatch starts. The
+        // same goes for a tick with no length to measure the position against.
+        let watched_elsewhere = self.origin == Origin::Imported && !finished(self.position_ms, self.duration_ms);
+        if self.finished && (watched_elsewhere || self.duration_ms == 0) {
+            return None;
+        }
+        let over =
+            self.duration_ms > 0 && u128::from(self.position_ms) * 100 >= u128::from(self.duration_ms) * u128::from(RESUME_UNTIL_PERCENT);
+        (!over).then_some(self.position_ms)
+    }
+
+    /// The later of two observations: another device may have watched further.
+    pub fn later(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(if b.at > a.at { b } else { a }),
+            (a, b) => a.or(b),
+        }
+    }
+}
+
+fn observed_at(origin: Origin, remote: Option<DateTime<Utc>>, updated_at: DateTime<Utc>) -> DateTime<Utc> {
+    // An import stamps `updated_at` with the time it ran, not the time of the watch.
+    remote.filter(|_| origin == Origin::Imported).unwrap_or(updated_at)
+}
+
 impl MovieProgress {
+    /// Where the film (`video_id` is `None`) or one episode stands in this record.
+    ///
+    /// An episode answers from its own entry. The title's position belongs to
+    /// whatever played last, so it is only used for the episode the pointer names,
+    /// and only when that episode has no entry (a provider's record, an old file).
+    pub fn spot(&self, video_id: Option<&str>, season: Option<u32>, number: Option<u32>) -> Option<Spot> {
+        let own = Spot {
+            position_ms: self.position_ms,
+            duration_ms: self.duration_ms,
+            at: observed_at(self.origin, self.remote_updated_at, self.updated_at),
+            finished: self.finished,
+            origin: self.origin,
+        };
+        let pointer = self.video_id.as_deref();
+        let Some(video) = video_id else {
+            // A film stores its own id as the pointer, or none.
+            return pointer.is_none_or(|pointer| pointer == self.id).then_some(own);
+        };
+        let entry = match (season, number) {
+            (Some(season), Some(number)) => self.episode(video, season, number),
+            _ => self.episodes.get(video),
+        };
+        match entry {
+            Some(entry) => Some(Spot {
+                position_ms: entry.position_ms,
+                duration_ms: entry.duration_ms,
+                at: observed_at(entry.origin, entry.remote_updated_at, entry.updated_at),
+                finished: entry.finished,
+                origin: entry.origin,
+            }),
+            None => (pointer == Some(video)).then_some(own),
+        }
+    }
+
     /// The record for one episode: by the provider's own video id **or** by its
     /// season and number.
     ///
@@ -131,7 +216,6 @@ pub struct SeriesStanding {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
 
     fn episode(position_ms: u64, duration_ms: u64, finished: bool) -> EpisodeProgress {
         EpisodeProgress { position_ms, duration_ms, updated_at: Utc::now(), finished, season: None, number: None, ..Default::default() }
@@ -150,6 +234,42 @@ mod tests {
             episodes: Default::default(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_film_resumes_until_its_credits_even_when_it_counts_as_watched() {
+        let resume = |position, done| record(position, 100_000, done).spot(None, None, None).and_then(|spot| spot.resume_ms());
+        assert_eq!(resume(80_000, true), Some(80_000), "stopped at 80 %: watched, and it still resumes");
+        assert_eq!(resume(94_999, true), Some(94_999));
+        assert_eq!(resume(95_000, true), None, "the credits start it over");
+        assert_eq!(resume(20_000, true), Some(20_000), "a rewatch stopped early resumes too");
+        assert_eq!(resume(0, false), None);
+        let elsewhere = MovieProgress { origin: Origin::Imported, ..record(20_000, 100_000, true) };
+        assert_eq!(elsewhere.spot(None, None, None).unwrap().resume_ms(), None, "watched elsewhere: the old position is stale");
+    }
+
+    #[test]
+    fn an_episode_resumes_from_its_own_position() {
+        let mut show = MovieProgress { video_id: Some("tt1:1:2".into()), ..record(50_000, 100_000, false) };
+        show.episodes.insert("tt1:1:1".into(), EpisodeProgress { season: Some(1), number: Some(1), ..episode(30_000, 100_000, false) });
+        let at = |video: &str, number| show.spot(Some(video), Some(1), Some(number)).map(|spot| spot.position_ms);
+        assert_eq!(at("tt1:1:1", 1), Some(30_000), "not the title's 50 %, which is episode 2's");
+        assert_eq!(at("other-id", 1), Some(30_000), "the same episode under another writer's key");
+        assert_eq!(at("tt1:1:2", 2), Some(50_000), "the pointer's episode, from a record with no entry for it");
+        assert_eq!(at("tt1:1:3", 3), None);
+        assert!(show.spot(None, None, None).is_none(), "a show's pointer is not a film's position");
+    }
+
+    #[test]
+    fn the_later_observation_is_the_one_resumed() {
+        let spot = |position, at| MovieProgress { updated_at: at, ..record(position, 100_000, false) }.spot(None, None, None);
+        let (monday, tuesday) = (Utc::now() - chrono::Duration::days(1), Utc::now());
+        let phone = Spot::later(spot(20_000, monday), spot(80_000, tuesday)).unwrap();
+        assert_eq!(phone.position_ms, 80_000);
+        assert_eq!(Spot::later(spot(20_000, tuesday), spot(80_000, monday)).unwrap().position_ms, 20_000);
+        // An import that ran today about a watch of yesterday is yesterday's.
+        let imported = MovieProgress { origin: Origin::Imported, remote_updated_at: Some(monday), ..record(10_000, 100_000, false) };
+        assert_eq!(imported.spot(None, None, None).unwrap().at, monday);
     }
 
     #[test]

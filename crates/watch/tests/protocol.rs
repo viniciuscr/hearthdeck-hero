@@ -207,7 +207,7 @@ fn progress_writes_the_full_record_and_the_probe_is_a_no_op() {
         episodes: Default::default(),
         ..Default::default()
     };
-    let item = write_progress(&client, &progress, "Backrooms").unwrap();
+    let item = write_progress(&client, &progress, "Backrooms", "movie").unwrap();
     assert_eq!(item.id, "tt26657236");
     assert_eq!(item.state.time_offset, 100);
     let body = fake.body("datastorePut");
@@ -229,11 +229,16 @@ fn a_new_progress_record_is_named_for_the_title_and_never_for_its_id() {
         updated_at: chrono::Utc::now(),
         ..Default::default()
     };
-    let item = write_progress(&client, &progress, "Resident Evil").unwrap();
+    let item = write_progress(&client, &progress, "Resident Evil", "movie").unwrap();
     assert_eq!(item.id, "tt35538033");
     assert_eq!(item.name, "Resident Evil", "the record names the film, not its id");
     let body = fake.body("datastorePut");
     assert_eq!(body["changes"][0]["name"], "Resident Evil");
+    assert_eq!(body["changes"][0]["type"], "movie");
+
+    let show = MovieProgress { id: "tt0944947".into(), video_id: Some("tt0944947:1:2".into()), ..progress };
+    let item = write_progress(&client, &show, "A Show", "series").unwrap();
+    assert_eq!(item.kind, "series", "a show is never created as a movie");
 }
 
 #[test]

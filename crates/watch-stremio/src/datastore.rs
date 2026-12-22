@@ -73,6 +73,18 @@ pub struct LibraryItemState {
     pub extra: Map<String, Value>,
 }
 
+impl LibraryItem {
+    /// `movie` or `series`. A build before 2026-12-22 created a show it played as
+    /// a movie; its position still names an episode (`tt1:1:2`), which no film has.
+    pub fn title_kind(&self) -> &str {
+        let episode = self.state.video_id.as_deref().and_then(|video| video.strip_prefix(self.id.as_str()));
+        if self.kind == "movie" && episode.is_some_and(|rest| rest.starts_with(':')) {
+            return "series";
+        }
+        &self.kind
+    }
+}
+
 pub struct DatastoreClient<'a> {
     http: &'a dyn Transport,
     endpoints: &'a Endpoints,
@@ -159,14 +171,19 @@ pub fn new_progress_item(id: &str, name: &str, kind: &str, poster: Option<String
 /// a name besides the position, and a record created without one used to spell
 /// the id (`stremio:tt35538033` on a card): the name is used for a new record,
 /// and replaces a name that is empty or only the id.
-pub fn progress_changes(client: &DatastoreClient<'_>, progress: &MovieProgress, title: &str) -> Result<Vec<LibraryItem>> {
+pub fn progress_changes(client: &DatastoreClient<'_>, progress: &MovieProgress, title: &str, kind: &str) -> Result<Vec<LibraryItem>> {
     let items = client.get_all()?;
     let now = Utc::now();
     let title = title.trim();
     let mut item = match items.into_iter().find(|item| item.id == progress.id) {
         Some(item) => item,
-        None => new_progress_item(&progress.id, title, "movie", None, now),
+        None => new_progress_item(&progress.id, title, if kind.is_empty() { "movie" } else { kind }, None, now),
     };
+    // A show an earlier build created as a movie is repaired; nothing else about a
+    // record's kind is ours to change.
+    if item.kind == "movie" && (kind == "series" || item.title_kind() == "series") {
+        item.kind = "series".to_owned();
+    }
     name_record(&mut item, title);
     merge_progress(&mut item, progress, now);
     Ok(vec![item])
@@ -183,8 +200,8 @@ fn name_record(item: &mut LibraryItem, title: &str) {
 
 /// Reads, merges and writes one record. On failure the caller keeps the local
 /// progress and retries later; nothing is deleted or partially updated.
-pub fn write_progress(client: &DatastoreClient<'_>, progress: &MovieProgress, title: &str) -> Result<LibraryItem> {
-    let changes = progress_changes(client, progress, title)?;
+pub fn write_progress(client: &DatastoreClient<'_>, progress: &MovieProgress, title: &str, kind: &str) -> Result<LibraryItem> {
+    let changes = progress_changes(client, progress, title, kind)?;
     client.put(&changes)?;
     changes.into_iter().next().ok_or_else(|| anyhow!("progress produced no change"))
 }
@@ -287,6 +304,15 @@ mod tests {
         assert_eq!(unnamed.name, "A Film", "the title arrives trimmed");
         name_record(&mut unnamed, "");
         assert_eq!(unnamed.name, "A Film", "an unknown title leaves the name alone");
+    }
+
+    #[test]
+    fn a_show_an_older_build_created_as_a_movie_is_read_as_a_show() {
+        let kind = |json: &str| item(json).title_kind().to_owned();
+        assert_eq!(kind(r#"{"_id":"tt1","type":"movie","state":{"video_id":"tt1:1:2"}}"#), "series");
+        assert_eq!(kind(r#"{"_id":"tt1","type":"movie","state":{"video_id":"tt1"}}"#), "movie");
+        assert_eq!(kind(r#"{"_id":"tt1","type":"movie"}"#), "movie");
+        assert_eq!(kind(r#"{"_id":"tt1","type":"movie","state":{"video_id":"tt12:1:2"}}"#), "movie");
     }
 
     #[test]

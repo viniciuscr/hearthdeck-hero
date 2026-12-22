@@ -91,8 +91,9 @@ pub trait WatchProvider: Send + Sync {
 
     /// Writes cross-device progress. A provider without history does nothing.
     /// `title` is the name the library gives the title, so a provider that keeps
-    /// a record of its own names it instead of spelling its id.
-    fn write_progress(&self, _ctx: &Ctx<'_>, _progress: &MovieProgress, _title: &str) -> Result<()> {
+    /// a record of its own names it instead of spelling its id; `kind` is `movie`
+    /// or `series`, for a record it has to create.
+    fn write_progress(&self, _ctx: &Ctx<'_>, _progress: &MovieProgress, _title: &str, _kind: &str) -> Result<()> {
         Ok(())
     }
 }

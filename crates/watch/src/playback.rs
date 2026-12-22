@@ -13,7 +13,7 @@ use chrono::Utc;
 use heronite_data::paths::AppPaths;
 
 use heronite_watch_core::http::{Transport, UreqTransport};
-use heronite_watch_core::progress::finished;
+use heronite_watch_core::progress::{finished, Spot};
 use heronite_watch_core::provider::{Ctx, ResolvedStream, WatchProvider};
 use heronite_watch_core::types::{MovieProgress, Origin, StreamChoice};
 use heronite_watch_player::player::PlaybackOutcome;
@@ -70,7 +70,7 @@ const TRAILER_MAX_HEIGHT: u32 = 1080;
 /// yt-dlp, which the bootstrap installs. The player's own policy still applies:
 /// a trailer must be an https page and may not look like an option.
 #[cfg(unix)]
-pub fn play_trailer(url: &str, title: Option<&str>, stop: &AtomicBool) -> Result<()> {
+pub fn play_trailer(url: &str, title: Option<&str>, stop: &AtomicBool, showing: &mut dyn FnMut()) -> Result<()> {
     let url = Url::parse(url.trim()).map_err(|error| anyhow!("the trailer's address: {error}"))?;
     let mpv = heronite_watch_player::player::find_mpv().ok_or_else(|| anyhow!("mpv is not installed."))?;
     let gamepad = heronite_watch_player::player::gamepad_supported(&mpv);
@@ -84,13 +84,18 @@ pub fn play_trailer(url: &str, title: Option<&str>, stop: &AtomicBool) -> Result
         quality: heronite_watch_player::player::Quality::AtMost(TRAILER_MAX_HEIGHT),
     };
     let mut session = MpvSession::start(&mpv, &play, gamepad)?;
-    session.wait_until(stop)?;
+    let mut shown = false;
+    session.wait_until(stop, &mut |_| {
+        if !std::mem::replace(&mut shown, true) {
+            showing();
+        }
+    })?;
     Ok(())
 }
 
 /// Playing is Linux-only, like every session here.
 #[cfg(not(unix))]
-pub fn play_trailer(_url: &str, _title: Option<&str>, _stop: &AtomicBool) -> Result<()> {
+pub fn play_trailer(_url: &str, _title: Option<&str>, _stop: &AtomicBool, _showing: &mut dyn FnMut()) -> Result<()> {
     anyhow::bail!("Playback is only available on Linux.")
 }
 
@@ -132,28 +137,58 @@ pub fn streams_with(http: &dyn Transport, app: &AppPaths, provider: &str, kind: 
 }
 
 /// Plays `request` to the end (or until `stop`), then records the position.
+/// `showing` hears once, on this thread, that the picture is up.
 /// Blocking: the caller owns a thread.
-pub fn play(app: &AppPaths, request: &PlaybackRequest, stop: &AtomicBool) -> Result<PlaybackOutcome> {
+pub fn play(app: &AppPaths, request: &PlaybackRequest, stop: &AtomicBool, showing: &mut dyn FnMut()) -> Result<PlaybackOutcome> {
     enabled(app, &request.provider)?;
     let http = UreqTransport::new();
     let credentials = StoreCredentials::new(app);
     let ctx = Ctx { http: &http, credentials: &credentials };
     let provider = registry::find(&request.provider).ok_or_else(|| anyhow!("Unknown Watch provider: {}", request.provider))?;
+    // Asked while the stream resolves: the account's own record is another request.
+    let remote = remote_record(app, provider, &request.id);
     let resolved = provider.resolve(&ctx, &request.stream)?;
-    let previous = progress_record(app, provider, &ctx, &request.id);
-    let start_ms = previous.as_ref().filter(|progress| resumes_this(progress, request)).and_then(resume_at);
-    let outcome = play_url(request, resolved, start_ms, stop)?;
-    record(app, provider, &ctx, request, previous.as_ref(), &outcome);
+    let remote = remote.recv_timeout(REMOTE_WAIT).ok().flatten();
+    let local = store::progress_for(&store::read_movies(app), provider.id(), &request.id).cloned();
+    let start_ms = start_at(local.as_ref(), remote.as_ref(), request);
+    let previous = local.or(remote);
+    let started_at = Utc::now();
+    // Saved as it plays, on this machine only: a crash or a power cut costs
+    // seconds, not the evening.
+    let mut shown = false;
+    let mut save = |outcome: &PlaybackOutcome| {
+        // The first report only says the picture is up; there is nothing to keep yet.
+        if !std::mem::replace(&mut shown, true) {
+            showing();
+            return;
+        }
+        save_local(app, provider.id(), request, previous.as_ref(), outcome);
+    };
+    let outcome = play_url(request, resolved, start_ms, stop, &mut save)?;
+    let saved = save_local(app, provider.id(), request, previous.as_ref(), &outcome);
     // What the recap is built from: this playback, its start and its end.
-    session::record(app, request, previous.as_ref(), &outcome);
+    session::record(app, request, started_at, start_ms.unwrap_or(0), &outcome);
     // And what a tracker is told, later and elsewhere: the local files above are
     // already the truth, so this only appends to their outbox.
     crate::trackers::record_playback(app, request, previous.as_ref(), &outcome);
+    // The network comes last: an app that is quitting may not wait for it, and
+    // everything above is already on the disk.
+    if let Some(progress) = saved {
+        if let Err(error) = provider.write_progress(&ctx, &progress, &request.name, &request.kind) {
+            log::warn!("writing watch progress to {}: {error:#}", provider.name());
+        }
+    }
     Ok(outcome)
 }
 
 #[cfg(unix)]
-fn play_url(request: &PlaybackRequest, resolved: ResolvedStream, start_ms: Option<u64>, stop: &AtomicBool) -> Result<PlaybackOutcome> {
+fn play_url(
+    request: &PlaybackRequest,
+    resolved: ResolvedStream,
+    start_ms: Option<u64>,
+    stop: &AtomicBool,
+    report: &mut dyn FnMut(&PlaybackOutcome),
+) -> Result<PlaybackOutcome> {
     let mpv = heronite_watch_player::player::find_mpv().ok_or_else(|| anyhow!("mpv is not installed."))?;
     let gamepad = heronite_watch_player::player::gamepad_supported(&mpv);
     let play = PlayRequest {
@@ -164,66 +199,66 @@ fn play_url(request: &PlaybackRequest, resolved: ResolvedStream, start_ms: Optio
         quality: heronite_watch_player::player::Quality::Best,
     };
     let mut session = MpvSession::start(&mpv, &play, gamepad)?;
-    session.wait_until(stop)
+    session.wait_until(stop, report)
 }
 
 #[cfg(not(unix))]
-fn play_url(_request: &PlaybackRequest, _resolved: ResolvedStream, _start_ms: Option<u64>, _stop: &AtomicBool) -> Result<PlaybackOutcome> {
+fn play_url(
+    _request: &PlaybackRequest,
+    _resolved: ResolvedStream,
+    _start_ms: Option<u64>,
+    _stop: &AtomicBool,
+    _report: &mut dyn FnMut(&PlaybackOutcome),
+) -> Result<PlaybackOutcome> {
     anyhow::bail!("Playback is only available on Linux.")
 }
 
-/// The stored progress of a title: the local record first, else the provider's
-/// own (another device may have watched further).
-fn progress_record(app: &AppPaths, provider: &dyn WatchProvider, ctx: &Ctx<'_>, id: &str) -> Option<MovieProgress> {
-    let movies = store::read_movies(app);
-    if let Some(progress) = store::progress_for(&movies, provider.id(), id) {
-        return Some(progress.clone());
-    }
-    match provider.read_progress(ctx, id) {
-        Ok(progress) => progress,
-        Err(error) => {
+/// How long a play waits for the account's position once its stream is resolved.
+/// Offline, the position kept here is enough.
+const REMOTE_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Asks the provider for its own record, on a thread of its own: a slow answer
+/// must not hold the play past [`REMOTE_WAIT`].
+fn remote_record(app: &AppPaths, provider: &'static dyn WatchProvider, id: &str) -> std::sync::mpsc::Receiver<Option<MovieProgress>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (app, id) = (app.clone(), id.to_owned());
+    let asked = std::thread::Builder::new().name("watch-progress".into()).spawn(move || {
+        let http = UreqTransport::new();
+        let credentials = StoreCredentials::new(&app);
+        let answer = provider.read_progress(&Ctx { http: &http, credentials: &credentials }, &id).unwrap_or_else(|error| {
             log::warn!("reading watch progress from {}: {error:#}", provider.name());
             None
-        }
+        });
+        // The play may have stopped waiting.
+        let _ = tx.send(answer);
+    });
+    if let Err(error) = asked {
+        log::warn!("reading watch progress: {error}");
     }
+    rx
 }
 
-/// Whether the stored position belongs to what is being played: a series only
-/// resumes the episode its pointer names, never another one.
-fn resumes_this(progress: &MovieProgress, request: &PlaybackRequest) -> bool {
-    match request.video_id.as_deref() {
-        Some(video) => progress.video_id.as_deref() == Some(video),
-        // A film stores its own id as the pointer; a record without one is a film's too.
-        None => progress.video_id.as_deref().is_none_or(|pointer| pointer == request.id),
-    }
+/// Where this play starts: the later of what this machine and the account saw,
+/// for exactly the film or episode being played.
+fn start_at(local: Option<&MovieProgress>, remote: Option<&MovieProgress>, request: &PlaybackRequest) -> Option<u64> {
+    let spot = |record: Option<&MovieProgress>| record?.spot(request.video_id.as_deref(), request.season, request.number);
+    Spot::later(spot(local), spot(remote))?.resume_ms()
 }
 
-/// A position worth resuming: started, and not near its end.
-fn resume_at(progress: &MovieProgress) -> Option<u64> {
-    if progress.finished || progress.position_ms == 0 {
-        return None;
-    }
-    if progress.duration_ms > 0 && u128::from(progress.position_ms) * 100 >= u128::from(progress.duration_ms) * 95 {
-        return None;
-    }
-    Some(progress.position_ms)
-}
-
-/// Local progress first, then the provider's. A failed remote write keeps the
-/// local record for the next attempt; it never deletes anything.
-fn record(
+/// Writes what played into this machine's record and returns it, for the provider's
+/// copy. `None` when nothing played, or it could not be saved.
+fn save_local(
     app: &AppPaths,
-    provider: &dyn WatchProvider,
-    ctx: &Ctx<'_>,
+    provider: &str,
     request: &PlaybackRequest,
     previous: Option<&MovieProgress>,
     outcome: &PlaybackOutcome,
-) {
+) -> Option<MovieProgress> {
     let (id, video_id, imdb) = (request.id.as_str(), request.video_id.as_deref(), request.imdb.as_deref());
     // mpv exited before reporting anything: keep the position we had instead
     // of resetting it.
     if outcome.position_ms == 0 && outcome.duration_ms == 0 {
-        return;
+        return None;
     }
     let finished = finished(outcome.position_ms, outcome.duration_ms);
     let at = Utc::now();
@@ -231,8 +266,8 @@ fn record(
     // since `previous` was read. Only what played is changed, on the record as it
     // is **now**; `previous` is the base only when there is no local one yet.
     let saved = store::update_movies(app, |movies| {
-        let mut progress = store::progress_for(movies, provider.id(), id).or(previous).cloned().unwrap_or_default();
-        progress.provider = provider.id().to_owned();
+        let mut progress = store::progress_for(movies, provider, id).or(previous).cloned().unwrap_or_default();
+        progress.provider = provider.to_owned();
         progress.id = id.to_owned();
         progress.position_ms = outcome.position_ms;
         // A player that never learnt the length must not erase the one we know.
@@ -245,8 +280,9 @@ fn record(
         progress.imported_at = None;
         progress.remote_updated_at = None;
         // A film's own state; a series is finished episode by episode, so the
-        // title-level flag says nothing about it.
-        progress.finished = video_id.is_none() && finished;
+        // title-level flag says nothing about it. A rewatch does not take the mark
+        // away: only the person does.
+        progress.finished = video_id.is_none() && (finished || progress.finished);
         match video_id {
             // A series keeps each episode's state: finishing one does not erase the
             // one before it, and moving on does not un-watch what ended.
@@ -257,7 +293,7 @@ fn record(
                     episode.duration_ms = outcome.duration_ms;
                 }
                 episode.updated_at = at;
-                episode.finished = finished;
+                episode.finished |= finished;
                 episode.season = request.season.or(episode.season);
                 episode.number = request.number.or(episode.number);
                 episode.origin = Origin::Local;
@@ -280,16 +316,7 @@ fn record(
         store::upsert_progress(movies, progress.clone());
         Ok(progress)
     });
-    let progress = match saved {
-        Ok(progress) => progress,
-        Err(error) => {
-            log::warn!("saving watch progress: {error:#}");
-            return;
-        }
-    };
-    if let Err(error) = provider.write_progress(ctx, &progress, &request.name) {
-        log::warn!("writing watch progress to {}: {error:#}", provider.name());
-    }
+    saved.map_err(|error| log::warn!("saving watch progress: {error:#}")).ok()
 }
 
 #[cfg(test)]
@@ -313,27 +340,6 @@ mod tests {
 
     fn app(dir: &std::path::Path) -> AppPaths {
         AppPaths { config: dir.join("config"), cache: dir.join("cache") }
-    }
-
-    #[test]
-    fn a_started_film_resumes_and_a_finished_one_does_not() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = app(dir.path());
-        let mut movies = store::MoviesFile::default();
-        store::upsert_progress(&mut movies, progress(60_000, 600_000, false));
-        store::write_movies(&app, &movies).unwrap();
-        let stored = store::read_movies(&app);
-        assert_eq!(store::progress_for(&stored, "stremio", "tt1").and_then(resume_at), Some(60_000));
-
-        store::upsert_progress(&mut movies, progress(0, 600_000, false));
-        store::write_movies(&app, &movies).unwrap();
-        let stored = store::read_movies(&app);
-        assert_eq!(store::progress_for(&stored, "stremio", "tt1").and_then(resume_at), None);
-
-        store::upsert_progress(&mut movies, progress(590_000, 600_000, false));
-        store::write_movies(&app, &movies).unwrap();
-        let stored = store::read_movies(&app);
-        assert_eq!(store::progress_for(&stored, "stremio", "tt1").and_then(resume_at), None);
     }
 
     #[test]
@@ -375,33 +381,10 @@ mod tests {
         assert!(err.contains("Unknown Watch provider"), "{err}");
     }
 
-    struct NoopProvider;
-
-    impl WatchProvider for NoopProvider {
-        fn id(&self) -> &'static str {
-            "stremio"
-        }
-        fn name(&self) -> &'static str {
-            "Stremio"
-        }
-        fn browse(&self, _: &Ctx<'_>) -> Result<Vec<heronite_watch_core::provider::Rail>> {
-            Ok(Vec::new())
-        }
-        fn streams(&self, _: &Ctx<'_>, _: &str, _: &str) -> Result<Vec<StreamChoice>> {
-            Ok(Vec::new())
-        }
-        fn resolve(&self, _: &Ctx<'_>, _: &StreamChoice) -> Result<ResolvedStream> {
-            anyhow::bail!("not used")
-        }
-    }
-
     #[test]
     fn recording_keeps_the_episode_pointer_it_had() {
         let dir = tempfile::tempdir().unwrap();
         let app = app(dir.path());
-        let credentials = StoreCredentials::new(&app);
-        let http = UreqTransport::new();
-        let ctx = Ctx { http: &http, credentials: &credentials };
         let previous = MovieProgress {
             provider: "stremio".into(),
             id: "tt1".into(),
@@ -414,7 +397,13 @@ mod tests {
             episodes: Default::default(),
             ..Default::default()
         };
-        record(&app, &NoopProvider, &ctx, &request("tt1", None), Some(&previous), &PlaybackOutcome { position_ms: 500, duration_ms: 1000 });
+        save_local(
+            &app,
+            "stremio",
+            &request("tt1", None),
+            Some(&previous),
+            &PlaybackOutcome { position_ms: 500, duration_ms: 1000, ..Default::default() },
+        );
 
         let stored = store::read_movies(&app);
         assert_eq!(store::progress_for(&stored, "stremio", "tt1").unwrap().video_id.as_deref(), Some("tt1:1:2"));
@@ -424,13 +413,22 @@ mod tests {
     fn a_series_records_the_episode_that_played_and_a_film_its_own_id() {
         let dir = tempfile::tempdir().unwrap();
         let app = app(dir.path());
-        let credentials = StoreCredentials::new(&app);
-        let http = UreqTransport::new();
-        let ctx = Ctx { http: &http, credentials: &credentials };
-        record(&app, &NoopProvider, &ctx, &request("tt1", Some("tt1:1:3")), None, &PlaybackOutcome { position_ms: 500, duration_ms: 1000 });
+        save_local(
+            &app,
+            "stremio",
+            &request("tt1", Some("tt1:1:3")),
+            None,
+            &PlaybackOutcome { position_ms: 500, duration_ms: 1000, ..Default::default() },
+        );
         assert_eq!(store::progress_for(&store::read_movies(&app), "stremio", "tt1").unwrap().video_id.as_deref(), Some("tt1:1:3"));
 
-        record(&app, &NoopProvider, &ctx, &request("tt2", None), None, &PlaybackOutcome { position_ms: 500, duration_ms: 1000 });
+        save_local(
+            &app,
+            "stremio",
+            &request("tt2", None),
+            None,
+            &PlaybackOutcome { position_ms: 500, duration_ms: 1000, ..Default::default() },
+        );
         assert_eq!(store::progress_for(&store::read_movies(&app), "stremio", "tt2").unwrap().video_id.as_deref(), Some("tt2"));
     }
 
@@ -438,25 +436,20 @@ mod tests {
     fn finishing_an_episode_keeps_it_watched_when_the_next_one_plays() {
         let dir = tempfile::tempdir().unwrap();
         let app = app(dir.path());
-        let credentials = StoreCredentials::new(&app);
-        let http = UreqTransport::new();
-        let ctx = Ctx { http: &http, credentials: &credentials };
         // Episode 1 played to the end (70 % is the threshold), then episode 2 began.
-        record(
+        save_local(
             &app,
-            &NoopProvider,
-            &ctx,
+            "stremio",
             &request("tt1", Some("tt1:1:1")),
             None,
-            &PlaybackOutcome { position_ms: 1_800_000, duration_ms: 2_400_000 },
+            &PlaybackOutcome { position_ms: 1_800_000, duration_ms: 2_400_000, ..Default::default() },
         );
-        record(
+        save_local(
             &app,
-            &NoopProvider,
-            &ctx,
+            "stremio",
             &request("tt1", Some("tt1:1:2")),
             Some(&store::read_movies(&app).progress[0].clone()),
-            &PlaybackOutcome { position_ms: 60_000, duration_ms: 2_400_000 },
+            &PlaybackOutcome { position_ms: 60_000, duration_ms: 2_400_000, ..Default::default() },
         );
         let stored = store::read_movies(&app);
         let title = store::progress_for(&stored, "stremio", "tt1").expect("the title's record");
@@ -471,9 +464,6 @@ mod tests {
     fn what_was_marked_while_an_episode_played_is_kept() {
         let dir = tempfile::tempdir().unwrap();
         let app = app(dir.path());
-        let credentials = StoreCredentials::new(&app);
-        let http = UreqTransport::new();
-        let ctx = Ctx { http: &http, credentials: &credentials };
         // Read before mpv started: nothing watched yet.
         let previous = MovieProgress { provider: "stremio".into(), id: "tt1".into(), duration_ms: 2_400_000, ..Default::default() };
         store::update_movies(&app, |movies| {
@@ -486,8 +476,8 @@ mod tests {
         })
         .unwrap();
 
-        let played = PlaybackOutcome { position_ms: 60_000, duration_ms: 0 };
-        record(&app, &NoopProvider, &ctx, &request("tt1", Some("tt1:1:2")), Some(&previous), &played);
+        let played = PlaybackOutcome { position_ms: 60_000, duration_ms: 0, ..Default::default() };
+        save_local(&app, "stremio", &request("tt1", Some("tt1:1:2")), Some(&previous), &played);
 
         let stored = store::read_movies(&app);
         let title = store::progress_for(&stored, "stremio", "tt1").unwrap();
@@ -514,16 +504,34 @@ mod tests {
     }
 
     #[test]
-    fn only_the_episode_that_played_resumes() {
-        let earlier = MovieProgress { video_id: Some("tt1:1:2".into()), ..progress(60_000, 600_000, false) };
-        assert!(resumes_this(&earlier, &request("tt1", Some("tt1:1:2"))), "the same episode resumes");
-        assert!(!resumes_this(&earlier, &request("tt1", Some("tt1:1:3"))), "another episode starts at the beginning");
-        assert!(!resumes_this(&earlier, &request("tt1", None)), "a film's record is not this series' pointer");
+    fn a_play_starts_where_the_last_device_stopped() {
+        let hours_ago = |hours| Utc::now() - chrono::Duration::hours(hours);
+        let here = MovieProgress { updated_at: hours_ago(24), ..progress(1_200_000, 6_000_000, false) };
+        let phone = MovieProgress { updated_at: hours_ago(1), ..progress(4_800_000, 6_000_000, false) };
+        let film = request("tt1", None);
+        assert_eq!(start_at(Some(&here), Some(&phone), &film), Some(4_800_000), "the phone watched further, later");
+        let here = MovieProgress { updated_at: hours_ago(0), ..here };
+        assert_eq!(start_at(Some(&here), Some(&phone), &film), Some(1_200_000), "a later play here wins, even further back");
+        assert_eq!(start_at(Some(&here), None, &film), Some(1_200_000), "offline");
+        // The phone is on another episode: it says nothing about this one.
+        let phone = MovieProgress { video_id: Some("tt1:1:2".into()), ..phone };
+        let show = MovieProgress { video_id: Some("tt1:1:1".into()), ..here };
+        assert_eq!(start_at(Some(&show), Some(&phone), &request("tt1", Some("tt1:1:1"))), Some(1_200_000));
+    }
 
-        let film = progress(60_000, 600_000, false);
-        assert!(resumes_this(&film, &request("tt1", None)));
-        let legacy = MovieProgress { video_id: Some("tt1".into()), ..progress(60_000, 600_000, false) };
-        assert!(resumes_this(&legacy, &request("tt1", None)), "a film stores its own id as the pointer");
+    #[test]
+    fn a_rewatch_keeps_the_mark_and_its_own_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        let at = |position_ms| PlaybackOutcome { position_ms, duration_ms: 6_000_000, ..Default::default() };
+        for video in [None, Some("tt1:1:1")] {
+            let request = request(if video.is_some() { "tt1" } else { "tt2" }, video);
+            save_local(&app, "stremio", &request, None, &at(6_000_000)).unwrap();
+            let kept = save_local(&app, "stremio", &request, None, &at(600_000)).unwrap();
+            let spot = kept.spot(video, Some(1), Some(1)).unwrap();
+            assert!(spot.finished, "starting it again does not un-watch it");
+            assert_eq!(spot.resume_ms(), Some(600_000));
+        }
     }
 
     #[test]
@@ -560,7 +568,7 @@ mod tests {
             episodes: Default::default(),
             ..Default::default()
         };
-        assert_eq!(resume_at(&huge), None);
+        assert_eq!(huge.spot(None, None, None).unwrap().resume_ms(), None);
         assert!(finished(u64::MAX, u64::MAX));
         assert!(!finished(1, u64::MAX));
     }

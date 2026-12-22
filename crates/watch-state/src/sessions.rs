@@ -61,8 +61,8 @@ pub struct WatchSession {
     pub year: Option<String>,
     pub started_at: DateTime<Utc>,
     pub ended_at: DateTime<Utc>,
-    /// Time this session covered, which is not the position: resuming at 40 min
-    /// and stopping at 55 is fifteen minutes of watching.
+    /// Time the picture moved, as the player counted it: neither the position nor
+    /// the distance covered (a skip ahead is not watching).
     pub elapsed_seconds: f64,
     #[serde(default)]
     pub position_from_ms: u64,

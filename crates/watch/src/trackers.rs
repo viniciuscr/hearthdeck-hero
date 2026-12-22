@@ -507,7 +507,7 @@ mod tests {
     }
 
     fn outcome(position_ms: u64, duration_ms: u64) -> PlaybackOutcome {
-        PlaybackOutcome { position_ms, duration_ms }
+        PlaybackOutcome { position_ms, duration_ms, played_ms: position_ms }
     }
 
     #[test]
