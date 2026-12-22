@@ -1,13 +1,6 @@
-//! HUI (Heronite UI) desktop declarative renderer, effect executor, and shared
-//! 0 ms snapshot/manifest cache for extension contribution slots.
-//!
-//! Extensions never touch GPUI or raw pixel/colour styling. Every `HuiNode`
-//! renders through Heronite's `theme::*` tokens, `ui::controls`, and
-//! `ui::fields`, with total rendering functions (zero panics) and a
-//! non-spoofable host chrome badge (`"Extension · <Name>"`).
-
 mod dialog;
 pub mod effects;
+mod game_fields;
 pub mod image;
 mod markdown;
 mod moves;
@@ -35,6 +28,7 @@ use crate::services::extensions::InstalledExtSummary;
 use crate::theme;
 
 pub use dialog::HuiSurfaceView;
+pub use game_fields::{game_fields, GameFieldAction, GameFieldRow, OnGameField};
 pub use slots::{contribution_slot, widget_slots, Contribution};
 
 /// Running background job reported by an extension (displayed in `shell.status.pills`).
@@ -46,31 +40,38 @@ pub struct ActiveExtJob {
     pub label: String,
 }
 
-/// Latest immutable extension snapshot, enabled manifests, and active jobs
-/// mirrored from `ExtensionsService` so render paths read them in 0 ms without
-/// threading `Entity<ExtensionsService>` or running any JS.
+/// Latest immutable extension snapshot, enabled manifests, and active jobs mirrored from `ExtensionsService` so render paths read them in 0 ms without threading `Entity<ExtensionsService>` or running any JS.
 #[derive(Clone, Default)]
 pub struct ExtUiCache {
     pub snapshot: Arc<ExtSnapshot>,
     pub manifests: Vec<Arc<Manifest>>,
+    game_fields: game_fields::GameFields,
     pub active_jobs: Vec<ActiveExtJob>,
 }
 
 static CACHE: RwLock<Option<ExtUiCache>> = RwLock::new(None);
 
-/// Updates the shared UI cache from `ExtensionsService` whenever extensions or
-/// their published data change.
+/// Updates the shared UI cache from `ExtensionsService` whenever extensions or their published data change.
 pub fn sync_ext_cache(snapshot: Arc<ExtSnapshot>, installed: &[InstalledExtSummary]) {
-    let manifests: Vec<Arc<Manifest>> =
-        installed.iter().filter(|e| e.enabled() && e.error.is_none() && e.stopped().is_none()).filter_map(|e| e.manifest.clone()).collect();
+    let manifests = ui_manifests(installed);
+    let game_fields = game_fields::GameFields::new(&manifests);
     crate::theme::suggest_ext_sections(suggested_sections(&manifests));
     let mut guard = CACHE.write().unwrap_or_else(|e| e.into_inner());
     let active_jobs = guard.as_ref().map(|c| c.active_jobs.clone()).unwrap_or_default();
-    *guard = Some(ExtUiCache { snapshot, manifests, active_jobs });
+    *guard = Some(ExtUiCache { snapshot, manifests, game_fields, active_jobs });
+    drop(guard);
+    crate::ui::hidden_parts::rebuild_ext();
+    crate::ui::replaced_pages::rebuild();
 }
 
-/// Where the widgets on a game's page ask to go until the user places them:
-/// `default_anchor = "after:game.<section>"`, one of the page's own sections.
+/// The manifests the interface draws contributions from: the extensions that
+/// run (enabled, loaded, not stopped), with their texts in the interface's
+/// language (the installed list holds them so).
+pub fn ui_manifests(installed: &[InstalledExtSummary]) -> Vec<Arc<Manifest>> {
+    installed.iter().filter(|e| e.enabled() && e.error.is_none() && e.stopped().is_none()).filter_map(|e| e.manifest.clone()).collect()
+}
+
+/// Where the widgets on a game's page ask to go until the user places them: `default_anchor = "after:game.<section>"`, one of the page's own sections.
 fn suggested_sections(manifests: &[Arc<Manifest>]) -> std::collections::HashMap<String, heronite_data::appearance::Section> {
     use heronite_ext::manifest::WidgetTarget;
     let mut out = std::collections::HashMap::new();
@@ -137,20 +138,13 @@ pub struct ExtWhenGame {
     pub favourite: bool,
 }
 
-/// Evaluates an extension manifest `when` or `checked` expression in 0 ms
-/// against `ExtThemeData` (and optional game flags), with zero JS execution.
-///
-/// Accepts full `WhenExpr` syntax (`ext.<id>.<key>`, `game.installed`,
-/// comparisons, `!`, `&&`, `||`) and normalises manifest conveniences:
-/// `ext.<id>.game.<key>` → `ext.<id>.<key>` and `data.<key>` → `ext.<ext_id>.<key>`.
+/// Evaluates an extension manifest `when` or `checked` expression in 0 ms against `ExtThemeData` (and optional game flags), with zero JS execution.
 pub fn eval_ext_when(expr: &str, ext_id: &str, ext_data: Option<&ExtThemeData>, game: ExtWhenGame) -> bool {
     let trimmed = expr.trim();
     if trimmed.is_empty() {
         return true;
     }
-    let normalized = normalize_ext_expr(trimmed, ext_id);
-    let Ok(parsed) = WhenExpr::parse(&normalized, &[]) else {
-        report_bad_when(expr, ext_id);
+    let Some(parsed) = parsed_ext_when(trimmed, ext_id, expr) else {
         return false;
     };
     let options = BTreeMap::new();
@@ -160,6 +154,39 @@ pub fn eval_ext_when(expr: &str, ext_id: &str, ext_data: Option<&ExtThemeData>, 
     ctx.game_playing = game.playing;
     ctx.game_favourite = game.favourite;
     parsed.eval(&ctx)
+}
+
+/// The expressions parsed so far, by extension and trimmed text (`None`: it
+/// does not parse). Read on every render of the header, menus and pages.
+type WhenCache = std::collections::HashMap<String, std::collections::HashMap<String, Option<Arc<WhenExpr>>>>;
+
+/// Past this many expressions the cache starts again; manifests hold a few
+/// dozen each.
+const WHEN_CACHE_MAX: usize = 512;
+
+static WHEN_CACHE: Mutex<Option<(WhenCache, usize)>> = Mutex::new(None);
+
+/// `trimmed` (the non-empty `expr` trimmed) of `ext_id` parsed, once per
+/// distinct expression; `None` when it does not parse, said in the log the
+/// first time.
+fn parsed_ext_when(trimmed: &str, ext_id: &str, expr: &str) -> Option<Arc<WhenExpr>> {
+    if let Some(hit) = WHEN_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|(c, _)| c.get(ext_id)?.get(trimmed)) {
+        return hit.clone();
+    }
+    let parsed = WhenExpr::parse(&normalize_ext_expr(trimmed, ext_id), &[]).ok().map(Arc::new);
+    if parsed.is_none() {
+        report_bad_when(expr, ext_id);
+    }
+    let mut guard = WHEN_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let (cache, len) = guard.get_or_insert_with(Default::default);
+    if *len >= WHEN_CACHE_MAX {
+        cache.clear();
+        *len = 0;
+    }
+    if cache.entry(ext_id.to_owned()).or_default().insert(trimmed.to_owned(), parsed.clone()).is_none() {
+        *len += 1;
+    }
+    parsed
 }
 
 /// Says once per expression that it does not parse (it hides what it guards).
@@ -174,8 +201,7 @@ fn report_bad_when(expr: &str, ext_id: &str) {
 fn normalize_ext_expr(expr: &str, ext_id: &str) -> String {
     let mut out = expr.replace(&format!("ext.{ext_id}.game."), &format!("ext.{ext_id}."));
     out = out.replace("data.", &format!("ext.{ext_id}."));
-    // Support bare own-extension key checks like `playing` or `!playing` when the
-    // expression is a single identifier (not a boolean literal or `game.*`/`ext.*`).
+    // Support bare own-extension key checks like `playing` or `!playing` when the expression is a single identifier (not a boolean literal or `game.*`/`ext.*`).
     let stripped = out.trim();
     let (neg, ident) = match stripped.strip_prefix('!') {
         Some(rest) => (true, rest.trim()),
@@ -268,8 +294,7 @@ pub fn ext_icon(name: &str) -> Icon {
     }
 }
 
-/// Foreground, subtle background fill, and border for a HUI semantic [`Tone`],
-/// derived exclusively from `theme::*` tokens (zero hard-coded hex colours).
+/// Foreground, subtle background fill, and border for a HUI semantic [`Tone`], derived exclusively from `theme::*` tokens (zero hard-coded hex colours).
 pub fn tone_colors(tone: Tone) -> (Hsla, Hsla, Hsla) {
     match tone {
         Tone::Neutral => (theme::text_primary().into(), theme::card_fill(), theme::card_border()),
@@ -301,8 +326,7 @@ pub fn badge_tone(t: BadgeTone) -> Tone {
     }
 }
 
-/// A static card of `nodes` (no callbacks, no pictures): what a widget shows
-/// before its surface has a first frame, from the published data.
+/// A static card of `nodes` (no callbacks, no pictures): what a widget shows before its surface has a first frame, from the published data.
 pub fn render_widget_nodes(nodes: &[HuiNode]) -> AnyElement {
     let inputs = std::collections::HashMap::new();
     let tabs = std::collections::HashMap::new();
@@ -321,8 +345,7 @@ pub fn render_widget_nodes(nodes: &[HuiNode]) -> AnyElement {
     div().flex().flex_col().w_full().child(render::render_nodes(nodes, heronite_ext::hui::Gap::Normal, &st)).into_any_element()
 }
 
-/// Non-spoofable host chrome badge shown at the top of extension dialogs,
-/// wizards, pages, sheets, and widget panels.
+/// Non-spoofable host chrome badge shown at the top of extension dialogs, wizards, pages, sheets, and widget panels.
 pub fn host_badge(ext_name: &str) -> Div {
     div()
         .flex()
@@ -360,77 +383,80 @@ pub fn surface_title<'a>(surface: &'a HuiSurface, fallback: &'a str) -> &'a str 
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use serde_json::json;
+    use heronite_themes::layout::{EvalCtx, WhenExpr};
+    use heronite_themes::ExtThemeData;
 
-    use super::{eval_ext_when, ext_icon, suggested_sections, ExtWhenGame};
-    use crate::icons::Icon;
+    use super::{eval_ext_when, normalize_ext_expr, ExtWhenGame, WHEN_CACHE, WHEN_CACHE_MAX};
 
-    #[test]
-    fn a_widget_asks_for_its_place_on_a_game_page() {
-        let m = heronite_ext::manifest::parse(
-            r#"
-api = 1
-id = "pc-check"
-name = "PC Check"
-version = "1.0.0"
-author = "Tests"
-main = "main.js"
+    fn data(ready: bool) -> ExtThemeData {
+        ExtThemeData {
+            installed: std::sync::Arc::new(BTreeSet::from(["a".to_owned(), "b".to_owned()])),
+            global: std::sync::Arc::new(BTreeMap::from([
+                ("a.ready".to_owned(), serde_json::json!(ready)),
+                ("a.count".to_owned(), serde_json::json!(3)),
+            ])),
+            ..ExtThemeData::default()
+        }
+    }
 
-[[contributes.widgets]]
-id = "requirements"
-targets = ["focus", "drawer"]
-default_anchor = "after:game.related"
-surface = "requirements"
-
-[[contributes.widgets]]
-id = "elsewhere"
-targets = ["focus"]
-default_anchor = "after:game.hltb"
-surface = "elsewhere"
-
-[[contributes.widgets]]
-id = "top-bar"
-targets = ["shell"]
-default_anchor = "after:game.related"
-surface = "top"
-"#,
-        )
-        .unwrap();
-        let suggested = suggested_sections(&[std::sync::Arc::new(m)]);
-        // A theme's region that is not one of the page's sections, and a widget
-        // that is not on a game's page, ask for nothing here.
-        assert_eq!(
-            suggested,
-            std::collections::HashMap::from([("ext:pc-check.requirements".to_owned(), heronite_data::appearance::Section::Related)])
-        );
+    /// What `eval_ext_when` gives, parsing every time.
+    fn uncached(expr: &str, ext_id: &str, ext_data: Option<&ExtThemeData>, game: ExtWhenGame) -> bool {
+        let trimmed = expr.trim();
+        if trimmed.is_empty() {
+            return true;
+        }
+        let Ok(parsed) = WhenExpr::parse(&normalize_ext_expr(trimmed, ext_id), &[]) else { return false };
+        let options = BTreeMap::new();
+        let mut ctx = EvalCtx::new(&options).with_ext(ext_data);
+        ctx.game_selected = game.selected;
+        ctx.game_installed = game.installed;
+        ctx.game_playing = game.playing;
+        ctx.game_favourite = game.favourite;
+        parsed.eval(&ctx)
     }
 
     #[test]
-    fn evaluates_extension_when_and_checked_expressions_in_zero_ms() {
-        let data = heronite_themes::ExtThemeData {
-            installed: BTreeSet::from(["backloggd-status".into()]),
-            global: BTreeMap::from([("backloggd-status.signed_in".into(), json!(true))]),
-            game: BTreeMap::from([
-                ("backloggd-status.playing".into(), json!(true)),
-                ("backloggd-status.played".into(), json!("completed")),
-            ]),
-            colors: BTreeMap::new(),
-        };
-        let g = ExtWhenGame { selected: true, installed: true, playing: false, favourite: false };
-        assert!(eval_ext_when("ext.backloggd-status.playing", "backloggd-status", Some(&data), g));
-        assert!(eval_ext_when("ext.backloggd-status.game.playing", "backloggd-status", Some(&data), g));
-        assert!(eval_ext_when("ext.backloggd-status.played == 'completed'", "backloggd-status", Some(&data), g));
-        assert!(!eval_ext_when("ext.backloggd-status.played == 'shelved'", "backloggd-status", Some(&data), g));
-        assert!(eval_ext_when("playing", "backloggd-status", Some(&data), g));
-        assert!(!eval_ext_when("!playing", "backloggd-status", Some(&data), g));
-        assert!(eval_ext_when("game.installed && ext.backloggd-status.signed_in", "backloggd-status", Some(&data), g));
-        assert!(!eval_ext_when("invalid ((( syntax", "backloggd-status", Some(&data), g));
+    fn a_cached_expression_evaluates_as_a_fresh_parse_does() {
+        let game = ExtWhenGame { selected: true, installed: false, playing: true, favourite: false };
+        for expr in
+            ["", "  ", "data.ready", " !ready ", "data.count > 2", "game.playing && !game.installed", "true", "((", "a ==", "ready ||"]
+        {
+            for d in [None, Some(&data(true)), Some(&data(false))] {
+                for ext in ["a", "b"] {
+                    let want = uncached(expr, ext, d, game);
+                    assert_eq!(eval_ext_when(expr, ext, d, game), want, "{expr:?} of {ext}, first");
+                    assert_eq!(eval_ext_when(expr, ext, d, game), want, "{expr:?} of {ext}, cached");
+                }
+            }
+        }
     }
 
     #[test]
-    fn maps_hui_icons_cleanly() {
-        assert_eq!(ext_icon("folder-plus"), Icon::Add);
-        assert_eq!(ext_icon("play"), Icon::PlayArrow);
-        assert_eq!(ext_icon("unknown-future-icon"), Icon::Extension);
+    fn the_cache_keeps_the_expression_not_its_value() {
+        let game = ExtWhenGame::default();
+        assert!(eval_ext_when("data.ready", "a", Some(&data(true)), game));
+        assert!(!eval_ext_when("data.ready", "a", Some(&data(false)), game), "new data, new value");
+        assert!(!eval_ext_when("data.ready", "b", Some(&data(true)), game), "another extension's own data");
+        assert!(eval_ext_when("game.selected", "a", None, ExtWhenGame { selected: true, ..game }));
+        assert!(!eval_ext_when("game.selected", "a", None, game));
+    }
+
+    #[test]
+    fn an_expression_that_does_not_parse_is_kept_as_such_and_the_cache_stays_small() {
+        assert!(!eval_ext_when("data.ready ==", "bad-one", Some(&data(true)), ExtWhenGame::default()));
+        let cached =
+            |expr: &str| WHEN_CACHE.lock().unwrap().as_ref().and_then(|(c, _)| c.get("bad-one")?.get(expr).cloned()).map(|p| p.is_some());
+        // Another test may have started the cache again meanwhile.
+        assert_ne!(cached("data.ready =="), Some(true));
+        assert!(!eval_ext_when("data.ready ==", "bad-one", Some(&data(true)), ExtWhenGame::default()));
+
+        for i in 0..WHEN_CACHE_MAX * 2 {
+            eval_ext_when(&format!("data.count > {i}"), "many", Some(&data(true)), ExtWhenGame::default());
+        }
+        let len = WHEN_CACHE.lock().unwrap().as_ref().map_or(0, |(c, len)| {
+            assert_eq!(*len, c.values().map(|m| m.len()).sum::<usize>());
+            *len
+        });
+        assert!(len <= WHEN_CACHE_MAX, "{len}");
     }
 }

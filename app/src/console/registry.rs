@@ -1,6 +1,3 @@
-//! Finds the controller hook of a dialog kept as `AnyView` (the hosts open
-//! dialogs generically). Every dialog with a console layout is listed here.
-
 use gpui_kit::AnyView;
 
 use super::PadHook;
@@ -27,12 +24,14 @@ pub fn hook_for(view: &AnyView) -> Option<PadHook> {
         crate::dialogs::epic_import::EpicImportPicker,
         crate::dialogs::store_import::StoreImportPicker,
         crate::dialogs::epic_modify::EpicModifyDialog,
+        crate::dialogs::itch_files::ItchFilesDialog,
         crate::dialogs::game_settings::GameSettingsDialog,
         crate::dialogs::covers::CoversDialog,
         crate::dialogs::client_settings::ClientSettingsDialog,
         crate::dialogs::add_game::AddGameDialog,
         crate::dialogs::emulator_edit::EmulatorEditDialog,
         crate::dialogs::emulator_detect::DetectEmulatorsDialog,
+        crate::dialogs::emulator_install::EmulatorInstallDialog,
         crate::dialogs::emulator_confirm::EmulatorConfirmDialog,
         crate::dialogs::rom_folder::RomFolderDialog,
         crate::dialogs::scan_roms::ScanRomsDialog,
@@ -44,6 +43,7 @@ pub fn hook_for(view: &AnyView) -> Option<PadHook> {
         crate::console::ext_surface::ExtSurfaceView,
         crate::console::ext_settings::ExtensionsConsole,
         crate::dialogs::extensions_manager::PermissionPromptDialog,
+        crate::dialogs::extensions_manager::ExtQuestionDialog,
     );
     None
 }

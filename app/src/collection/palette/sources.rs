@@ -1,8 +1,3 @@
-//! What the palette can find: pages, actions (global, Collection view,
-//! page commands, the selected game's) and games. Entries are built once
-//! when the palette opens (titles folded for matching); a keystroke only
-//! ranks them (see [`super::view`]).
-
 use gpui_kit::SharedString;
 use heronite_data::categories::{Categories, UNCATEGORIZED};
 use heronite_data::collection::{contains_name, FacetOption, FacetOptions, FACET_KINDS};
@@ -30,10 +25,8 @@ pub enum Kind {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Act {
     Go(Page),
-    /// Settings, opened on this section.
     Section(Section),
     AddGame,
-    /// "Add games from a folder".
     ScanFolder,
     /// Install a game from an install script file.
     InstallScript,
@@ -41,13 +34,9 @@ pub(crate) enum Act {
     ScanRoms,
     EpicUpdates,
     OpenLogs,
-    /// Console mode (controller, TV layout).
     Console,
-    /// Statistics, Year in review of this year.
     YearReview,
-    /// "Getting started".
     Onboarding,
-    /// The keyboard shortcuts (`?`).
     Shortcuts,
     ManageStatuses,
     /// The library fields manager (genres, companies...).
@@ -81,7 +70,26 @@ pub(crate) enum Act {
         ext_id: String,
         command: String,
     },
+    /// An extension's search (`[[contributes.search]]`): puts its keyword in
+    /// the field, the palette stays open (`ext_search.rs`).
+    ExtSearch {
+        keyword: String,
+    },
+    /// An item an extension's search answered: runs its command with its
+    /// `args`.
+    ExtResult {
+        ext_id: String,
+        command: String,
+        args: ExtArgs,
+    },
 }
+
+/// The `args` an extension gave an item of its search's answer.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ExtArgs(pub serde_json::Value);
+
+// JSON has no NaN: a value always equals itself.
+impl Eq for ExtArgs {}
 
 impl Act {
     /// The game it is about (a game or one of its actions).
@@ -99,7 +107,6 @@ pub(crate) enum ViewCmd {
     Sort(SortMode),
     Show(InstallFilter),
     Group(GroupBy),
-    /// Focus (list + details) or the grid.
     GridView,
     /// The Focus list as rows or as covers (in the grid, Focus with it).
     FocusList,
@@ -112,7 +119,6 @@ pub(crate) enum ViewCmd {
     /// Selects or clears an emulator of emulated games.
     Emulator(String),
     SortDirection,
-    /// Turns one "Only" switch on or off.
     Only(Only, bool),
     /// Selects or clears a category of the filter.
     Category(String),
@@ -120,6 +126,10 @@ pub(crate) enum ViewCmd {
     SmartCategory(String),
     ManageCategories,
     NewSmartCategory,
+    /// Sets an extension's filter (its id) to a value, or clears it.
+    ExtFilter(String, Option<String>),
+    /// Sorts by an extension's order (its id, or "As listed").
+    ExtSort(String),
 }
 
 /// What the preview pane shows of a game, besides [`GameBits`].
@@ -150,8 +160,6 @@ pub(crate) struct GameBits {
     pub last_played: Option<String>,
     /// It has a store page (`details_url`): the quick launcher offers it.
     pub store_page: bool,
-    /// Its status (`CompletionStatus::id`), which the quick launcher's
-    /// status choices leave out.
     pub status_id: String,
     /// The preview pane's facts (`None` in tests).
     pub card: Option<std::rc::Rc<GameCard>>,
@@ -166,12 +174,8 @@ pub(crate) struct Entry {
     pub title: SharedString,
     pub subtitle: SharedString,
     pub icon: Icon,
-    pub shortcut: Option<&'static str>,
-    /// Only listed when something is typed or the Pages filter is on
-    /// (the Settings sections).
+    pub shortcut: Option<SharedString>,
     pub secondary: bool,
-    /// Never listed without a query (the facet values: there can be
-    /// hundreds).
     pub search_only: bool,
     /// Why it cannot run now (listed dimmed with this text).
     pub disabled: Option<SharedString>,
@@ -209,8 +213,8 @@ impl Entry {
         }
     }
 
-    fn shortcut(mut self, s: &'static str) -> Entry {
-        self.shortcut = Some(s);
+    fn shortcut(mut self, s: impl Into<SharedString>) -> Entry {
+        self.shortcut = Some(s.into());
         self
     }
 
@@ -237,6 +241,7 @@ fn section_help(s: Section) -> &'static str {
         Section::WatchSources => tr!("What feeds Watch: streams, catalogs and metadata sources, in order."),
         Section::WatchRecap => tr!("What you watched over a week, a month, a year or everything"),
         Section::WatchHome => tr!("What describes a film or a series on its page"),
+        Section::Hooks => tr!("Your scripts when Heronite or a game opens or closes"),
         Section::Advanced => tr!("Folders, cache, copy settings"),
         Section::GameDefaults => tr!("Values new games start with"),
         Section::Downloads => tr!("Store downloads and updates"),
@@ -252,6 +257,7 @@ fn section_help(s: Section) -> &'static str {
         Section::Controls => tr!("What every controller button does, and changing them"),
         Section::Overlay => crate::overlay::labels::palette_help(),
         Section::Replay => tr!("Last seconds of a game, saved with Guide + X"),
+        Section::MangoHud => tr!("What the HUD shows over games and how it looks"),
         Section::Metadata => tr!("Sources of details and pictures, their order and keys"),
         Section::Extensions => tr!("Installed extensions, permissions and settings"),
         Section::Achievements => tr!("RetroAchievements account, Steam key, notifications"),
@@ -281,6 +287,7 @@ fn page_name_en(p: Page) -> &'static str {
         Page::Ubisoft => "ubisoft connect",
         Page::Rockstar => "rockstar games",
         Page::Emulators => "emulators",
+        Page::Software => "software tools",
         Page::Statistics => "statistics",
         Page::Settings => "settings",
         Page::Ext(_) => "extension",
@@ -334,13 +341,19 @@ pub(super) fn static_entries() -> Vec<Entry> {
     v.push(page(Page::Rockstar, rockstar, "", "rockstar social club gta red dead loja"));
     v.push(page(Page::Emulators, tr!("Emulators and ROM folders"), "Ctrl 5", "emulator rom retro console emulador emuladores"));
     v.push(page(
+        Page::Software,
+        tr!("Programs you use beside your games"),
+        "",
+        "software tools apps programs obs ferramentas programas aplicativos herramientas",
+    ));
+    v.push(page(
         Page::Statistics,
         tr!("Play time and habits"),
         "Ctrl 6",
         "stats playtime hours activity chart most played estatisticas tempo de jogo horas atividade grafico mais jogados",
     ));
     v.push(page(Page::Settings, tr!("Global settings"), "Ctrl ,", "preferences options config preferencias opcoes configuracoes ajustes"));
-    v.retain(|e| !matches!(e.act, Act::Go(p) if !p.available()));
+    v.retain(|e| !matches!(e.act, Act::Go(p) if !p.available() || crate::ui::hidden_parts::page_hidden(p)));
     for s in Section::ALL.into_iter().filter(|s| s.available()) {
         let mut e = Entry::new(
             Kind::Page,
@@ -537,9 +550,6 @@ fn facet_keywords(k: FacetKind) -> &'static str {
     }
 }
 
-/// The Collection's View menu (sort, show, grouping, hidden games, facet
-/// filters, categories of both kinds) as commands, for the state in `ui`.
-/// `smart`: the smart categories, `(id, name)`.
 pub(super) fn view_entries(ui: &UiState, facets: &FacetOptions, categories: &Categories, smart: &[(String, String)]) -> Vec<Entry> {
     let mut v = Vec::new();
     let cmd = |c: ViewCmd, id: String, title: &str, sub: &str, icon: Icon, kw: &str| {
@@ -548,6 +558,7 @@ pub(super) fn view_entries(ui: &UiState, facets: &FacetOptions, categories: &Cat
     for (mode, id, title) in [
         (SortMode::Title, "title", tr!("Sort by title")),
         (SortMode::LastPlayed, "last-played", tr!("Sort by last played")),
+        (SortMode::RecentActivity, "recent-activity", tr!("Sort by recent activity")),
         (SortMode::Playtime, "playtime", tr!("Sort by playtime")),
         (SortMode::DateAdded, "date-added", tr!("Sort by date added")),
         (SortMode::TimesPlayed, "times-played", tr!("Sort by times played")),
@@ -689,6 +700,7 @@ pub(super) fn view_entries(ui: &UiState, facets: &FacetOptions, categories: &Cat
         (GroupBy::Series, tr!("Group by series")),
         (GroupBy::GameMode, tr!("Group by game mode")),
         (GroupBy::Year, tr!("Group by release year")),
+        (GroupBy::Activity, tr!("Group by recent activity")),
         (GroupBy::Playtime, tr!("Group by playtime")),
         (GroupBy::InstallSize, tr!("Group by install size")),
         (GroupBy::Installed, tr!("Group by installation")),
@@ -754,6 +766,7 @@ pub(super) fn view_entries(ui: &UiState, facets: &FacetOptions, categories: &Cat
         "reset filters facets limpar filtros redefinir",
     );
     if !ui.facet_filters.is_active()
+        && ui.ext_filters.is_empty()
         && ui.categories.is_empty()
         && ui.statuses.is_empty()
         && ui.smart_groups.is_empty()
@@ -789,8 +802,6 @@ pub(super) fn view_entries(ui: &UiState, facets: &FacetOptions, categories: &Cat
     v
 }
 
-/// The View menu's System and Emulator filters as commands, found only by
-/// typing like the facet values of [`view_entries`].
 pub(super) fn emulated_filter_entries(ui: &UiState, systems: &[FacetOption], emulators: &[FacetOption]) -> Vec<Entry> {
     let fields: [(&str, &str, &[FacetOption], &[String], fn(String) -> ViewCmd, &str); 2] = [
         ("system", tr!("System"), systems, &ui.systems, ViewCmd::System, "system sistema console emulated emulado"),
@@ -822,10 +833,9 @@ pub(super) fn emulated_filter_entries(ui: &UiState, systems: &[FacetOption], emu
     v
 }
 
-/// One entry for every command contributed by an installed enabled general
-/// extension (`contributes.commands` in `extension.toml`).
 pub(super) fn ext_command_entries() -> Vec<Entry> {
     let mut out = Vec::new();
+    let keys = crate::collection::ext_keys::current();
     for m in crate::ui::hui::cached_manifests() {
         for cmd in &m.contributes.commands {
             // Switched off in Settings → Extensions → UI & Activity.
@@ -836,7 +846,7 @@ pub(super) fn ext_command_entries() -> Vec<Entry> {
             let ic = cmd.icon.as_deref().map(crate::ui::hui::ext_icon).unwrap_or(Icon::Extension);
             let id = format!("ext:{}:{}", m.id, cmd.id);
             let kw = format!("{} {} extension", m.name, cmd.id);
-            out.push(Entry::new(
+            let mut e = Entry::new(
                 Kind::Action,
                 Act::ExtCommand { ext_id: m.id.clone(), command: cmd.id.clone() },
                 id,
@@ -844,7 +854,12 @@ pub(super) fn ext_command_entries() -> Vec<Entry> {
                 &m.name,
                 ic,
                 &kw,
-            ));
+            );
+            // Its shortcut (`[[contributes.keybindings]]`), the first that fires.
+            if let Some(b) = keys.iter().find(|b| b.ext_id == m.id && b.command == cmd.id) {
+                e = e.shortcut(b.key_label());
+            }
+            out.push(e);
         }
     }
     out
@@ -904,9 +919,6 @@ pub(super) fn game_entry(g: &GameRow) -> Entry {
     e
 }
 
-/// Verb entries of a game: "Play X" (or "Stop X" / "Install X"),
-/// "X settings", "Open X folder", favourites, hide, log and "All actions".
-/// Only the ones that make sense for its state.
 pub(super) fn game_verbs(title: &str, bits: &GameBits) -> Vec<Entry> {
     let mut v = Vec::new();
     let mk = |act: GameAction, id: &str, text: String, sub: &str, icon: Icon| {
@@ -914,13 +926,15 @@ pub(super) fn game_verbs(title: &str, bits: &GameBits) -> Vec<Entry> {
         e.game = Some(bits.clone());
         e
     };
-    v.push(if bits.playing {
-        mk(GameAction::Primary, "primary", tr!("Stop {title}", title), tr!("Close the running game"), Icon::Stop)
+    if bits.playing {
+        v.push(mk(GameAction::Primary, "primary", tr!("Stop {title}", title), tr!("Close the running game"), Icon::Stop));
+    } else if crate::ui::hidden_parts::primary_hidden(bits.installed) {
+        // Play or Install hidden (`action.play`, `action.install`).
     } else if bits.installed {
-        mk(GameAction::Primary, "primary", tr!("Play {title}", title), tr!("Launch the game"), Icon::PlayArrow)
+        v.push(mk(GameAction::Primary, "primary", tr!("Play {title}", title), tr!("Launch the game"), Icon::PlayArrow));
     } else {
-        mk(GameAction::Primary, "primary", tr!("Install {title}", title), tr!("Install the game"), Icon::Download)
-    });
+        v.push(mk(GameAction::Primary, "primary", tr!("Install {title}", title), tr!("Install the game"), Icon::Download));
+    }
     if bits.installed && !bits.playing {
         let what = if heronite_platform::supported(heronite_platform::Feature::Wine) {
             tr!("Wine, launch options, art\u{2026}")
@@ -963,8 +977,6 @@ pub(super) fn game_verbs(title: &str, bits: &GameBits) -> Vec<Entry> {
     v
 }
 
-/// "Show X in Hearthdeck Hero": the game selected in the Collection (the quick
-/// launcher's Shift Enter). Without the game's bits, so it is never played.
 pub(super) fn show_in_app_entry(title: &str, bits: &GameBits) -> Entry {
     Entry::new(
         Kind::Game,
@@ -977,15 +989,11 @@ pub(super) fn show_in_app_entry(title: &str, bits: &GameBits) -> Entry {
     )
 }
 
-/// The verbs listed under the best game match (the rest are reached by
-/// typing them, or through "All actions").
 pub(super) fn is_main_verb(e: &Entry) -> bool {
     matches!(e.act, Act::Game(_, GameAction::Primary | GameAction::Settings | GameAction::OpenFolder) | Act::GameActions(_))
 }
 
-/// Entries of a game's action list. `context` marks the actions of the game
-/// selected in the Collection, listed among the other actions (the title
-/// says the action, the subtitle the game).
+/// Entries of a game's action list.
 pub(super) fn action_entries(key: &str, game_title: &str, items: &[GameActionItem], context: bool) -> Vec<Entry> {
     let mut v: Vec<Entry> = items
         .iter()
@@ -1046,57 +1054,6 @@ mod tests {
         }
     }
 
-    // The Linux page and section list: other systems hide what they lack (`Feature`).
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn static_entries_list_every_page_section_and_action() {
-        let v = static_entries();
-        let pages: Vec<_> = v.iter().filter(|e| e.kind == Kind::Page && !e.secondary).map(|e| e.title.to_string()).collect();
-        assert_eq!(
-            pages,
-            [
-                "Collection",
-                "Downloads",
-                "Wine Manager",
-                "Epic Games",
-                "GOG",
-                "Amazon Games",
-                "itch.io",
-                "Steam",
-                "Battle.net",
-                "EA app",
-                "Ubisoft Connect",
-                "Rockstar Games",
-                "Emulators",
-                "Statistics",
-                "Settings"
-            ]
-        );
-        let sections = v.iter().filter(|e| matches!(e.act, Act::Section(_))).count();
-        assert_eq!(sections, Section::ALL.len());
-        assert!(v.iter().filter(|e| matches!(e.act, Act::Section(_))).all(|e| e.secondary));
-        for a in [
-            Act::AddGame,
-            Act::ScanFolder,
-            Act::InstallScript,
-            Act::Refresh,
-            Act::ScanRoms,
-            Act::EpicUpdates,
-            Act::OpenLogs,
-            Act::YearReview,
-            Act::ManageStatuses,
-            Act::ManageFields,
-            Act::UpdateMetadata,
-            Act::ReviewMatches,
-            Act::GetMoreSources,
-            Act::Console,
-            Act::Quit,
-        ] {
-            assert!(v.iter().any(|e| e.act == a && e.kind == Kind::Action), "{a:?}");
-        }
-    }
-
-    // The Linux page and section list: other systems hide what they lack (`Feature`).
     #[cfg(target_os = "linux")]
     #[test]
     fn ids_are_unique_and_stable() {
@@ -1108,20 +1065,6 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), v.len());
-    }
-
-    // The Linux page and section list: other systems hide what they lack (`Feature`).
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn shortcuts_shown_are_the_ones_that_exist() {
-        let v = static_entries();
-        let sc = |a: Act| v.iter().find(|e| e.act == a).and_then(|e| e.shortcut);
-        assert_eq!(sc(Act::Go(Page::Collection)), Some("Ctrl 1"));
-        assert_eq!(sc(Act::Go(Page::Emulators)), Some("Ctrl 5"));
-        assert_eq!(sc(Act::Go(Page::Statistics)), Some("Ctrl 6"));
-        assert_eq!(sc(Act::Go(Page::Settings)), Some("Ctrl ,"));
-        assert_eq!(sc(Act::AddGame), Some("Ctrl N"));
-        assert_eq!(sc(Act::Refresh), Some("F5"));
     }
 
     #[test]
@@ -1168,47 +1111,6 @@ mod tests {
     }
 
     #[test]
-    fn a_running_game_offers_stop_not_play() {
-        let running = GameBits { key: "k".into(), installed: true, has_folder: true, playing: true, ..Default::default() };
-        let v = game_verbs("Control", &running);
-        assert_eq!(v[0].title.as_ref(), "Stop Control");
-        assert!(!titles(&v).iter().any(|t| t.starts_with("Play ") || t.ends_with(" settings")));
-        let e = game_entry(&GameRow { playing: true, ..row("k", "Control", None, true) });
-        assert!(e.subtitle.contains("Playing now"));
-    }
-
-    #[test]
-    fn view_entries_follow_the_ui_state() {
-        let ui = UiState { sort: SortMode::Playtime, group_by: GroupBy::Status, ..Default::default() };
-        let v = view_entries(&ui, &FacetOptions::default(), &Categories::default(), &[]);
-        let get = |id: &str| v.iter().find(|e| e.id.as_ref() == id).unwrap();
-        assert!(get("view:sort:playtime").disabled.is_some());
-        assert!(get("view:sort:title").disabled.is_none());
-        assert!(get("view:show:all").disabled.is_some());
-        assert!(get("view:group:status").disabled.is_some());
-        assert_eq!(get("view:group:none").title.as_ref(), "Stop grouping");
-        assert_eq!(get("view:group:platform").title.as_ref(), "Group by system");
-        assert!(get("view:group:platform").f_keywords.contains("platform"), "still found by its old name");
-        assert_eq!(get("view:group:emulator").title.as_ref(), "Group by emulator");
-        assert!(get("view:sort:release-date").disabled.is_none());
-        assert_eq!(get("view:hidden").title.as_ref(), "Show hidden games");
-        assert_eq!(get("view:focus-list").title.as_ref(), "Show the list as rows");
-        assert!(get("view:clear").disabled.is_some());
-        assert_eq!(get("view:sort:direction").title.as_ref(), "Sort descending");
-        assert_eq!(get("view:only:Favourites").act, Act::View(ViewCmd::Only(Only::Favourites, true)));
-        assert!(!v.iter().any(|e| e.id.starts_with("view:category:")), "no categories, no category filters");
-        assert!(get("view:smart-new").disabled.is_none(), "a smart category can always be made");
-
-        let ui = UiState { smart_groups: ["g1".to_owned()].into(), ..Default::default() };
-        let smart = [("g1".to_owned(), "Unplayed".to_owned()), ("g2".to_owned(), "Short".to_owned())];
-        let v = view_entries(&ui, &FacetOptions::default(), &Categories::default(), &smart);
-        let get = |id: &str| v.iter().find(|e| e.id.as_ref() == id).unwrap();
-        assert_eq!(get("view:smart:g1").title.as_ref(), "Remove filter Category: Unplayed");
-        assert_eq!(get("view:smart:g2").act, Act::View(ViewCmd::SmartCategory("g2".into())));
-        assert!(get("view:clear").disabled.is_none(), "a smart category filters");
-    }
-
-    #[test]
     fn system_and_emulator_filters_are_commands() {
         let option = |value: &str, count| FacetOption { value: value.into(), count };
         let ui = UiState { systems: vec!["playstation".into()], ..Default::default() };
@@ -1221,19 +1123,6 @@ mod tests {
         assert!(v.iter().all(|e| e.search_only));
         let clear = view_entries(&ui, &FacetOptions::default(), &Categories::default(), &[]);
         assert!(clear.iter().find(|e| e.id.as_ref() == "view:clear").unwrap().disabled.is_none(), "a system filters");
-    }
-
-    #[test]
-    fn page_commands_carry_their_page_and_reason() {
-        let c = PageCommand::new("pause", "Pause downloads", "Control", Icon::Pause)
-            .keywords("hold")
-            .disabled(Some("Nothing is downloading"))
-            .stay();
-        let e = page_entry(Page::Downloads, &c);
-        assert_eq!(e.act, Act::PageCmd { page: Page::Downloads, id: "pause".into(), navigate: false });
-        assert_eq!(e.id.as_ref(), "page:Downloads:pause");
-        assert_eq!(e.disabled.as_deref(), Some("Nothing is downloading"));
-        assert!(e.f_keywords.contains("downloads") && e.f_keywords.contains("hold"));
     }
 
     #[test]

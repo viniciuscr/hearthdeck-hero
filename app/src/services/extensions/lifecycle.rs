@@ -1,9 +1,3 @@
-//! What keeps the service useful with no window and for what is installed
-//! mid-session: the lists read now and then, the library read for the
-//! extensions when no window loads it, what an extension enabled or installed
-//! after startup missed, and what the rest of the app reads of what is
-//! installed (the launch hook's state, the names of the store extensions).
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,10 +6,9 @@ use heronite_data::library::Library;
 use heronite_ext::supervisor::InvokeOptions;
 use heronite_ext::{ExtEvent, ExtManager, Manifest};
 
-use super::{launch, ExtAppAction, ExtensionsEvent, ExtensionsService};
+use super::{data, launch, ExtAppAction, ExtensionsEvent, ExtensionsService};
 
-/// The lists are read this long after the service starts (the first frames
-/// and the library come first).
+/// The lists are read this long after the service starts (the first frames and the library come first).
 const LISTS_FIRST_DELAY: Duration = Duration::from_secs(45);
 /// How often the lists are read after that (their revocations are the kill switch).
 const LISTS_EVERY: Duration = Duration::from_secs(12 * 60 * 60);
@@ -23,9 +16,7 @@ const LISTS_EVERY: Duration = Duration::from_secs(12 * 60 * 60);
 const LIBRARY_WAIT: Duration = Duration::from_secs(15);
 
 impl ExtensionsService {
-    /// Reads the lists from the network soon and every 12 hours, and the
-    /// library for the extensions when no window has done it by then (the
-    /// tray, a launch from outside). Once.
+    /// Reads the lists from the network soon and every 12 hours, and the library for the extensions when no window has done it by then (the tray, a launch from outside).
     pub(super) fn start_background(&mut self, cx: &mut Context<Self>) {
         if self.background || self.manager.is_none() {
             return;
@@ -57,16 +48,28 @@ impl ExtensionsService {
         .detach();
     }
 
-    /// What is installed changed: tells the parts of the app that read it
-    /// without the service (the launch hook) and names the games of the
-    /// store extensions.
+    /// What is installed changed: tells the parts of the app that read it without the service (the launch hook) and names the games of the store extensions.
     pub(super) fn installed_changed(&mut self, cx: &mut Context<Self>) {
         launch::set_state(self.manager.clone(), &self.installed);
+        // An extension that reads the hidden games came: the library it has
+        // left them out (see `library_loaded`).
+        if let Some(lib) = self.host.loaded().filter(|l| l.hidden_left_out()) {
+            if self.manager.as_ref().is_some_and(|m| m.any_reads_hidden()) {
+                self.library_loaded(lib, cx);
+            }
+        }
+        super::store_download::set_manager(self.manager.clone());
+        // Its thread reads the whole overlay file: only once a store extension runs.
+        let stores = self.manager.as_ref().is_some_and(|m| any_store(data::registered_ids(m).iter().filter_map(|id| m.manifest(id))));
+        if stores {
+            super::store_covers::started(&self.host);
+        }
         let labels = store_labels(self.installed.iter().filter_map(|e| e.manifest.as_deref()));
         // The library shows the names it was built with: it is read again for the new ones.
         if heronite_data::library::set_ext_store_labels(&labels) {
             cx.emit(ExtensionsEvent::Action(ExtAppAction::ReloadLibrary));
         }
+        self.downloads_follow(cx);
     }
 
     /// Delivers the queued events now; the task ends when they are delivered.
@@ -87,14 +90,17 @@ pub(super) fn deliver_queued(manager: &ExtManager, deliver: &std::sync::Mutex<()
     }
 }
 
+/// Whether one of `manifests` is a store extension's (`[library]`).
+fn any_store(mut manifests: impl Iterator<Item = Manifest>) -> bool {
+    manifests.any(|m| m.library.is_some())
+}
+
 /// `(store, name)` of the store extensions among `manifests` (`[library]`).
 pub(super) fn store_labels<'a>(manifests: impl Iterator<Item = &'a Manifest>) -> Vec<(String, String)> {
     manifests.filter_map(|m| m.library.as_ref().map(|l| (l.store.clone(), l.name.clone()))).collect()
 }
 
-/// Gives an extension registered after the app started what it missed:
-/// `library.loaded` when the library was handed over, `startup` when it went
-/// out. Blocking: a worker thread's.
+/// Gives an extension registered after the app started what it missed: `library.loaded` when the library was handed over, `startup` when it went out.
 pub(super) fn catch_up(manager: &ExtManager, manifest: &Manifest, library_seen: bool, startup_sent: bool) {
     for event in missed(library_seen, startup_sent) {
         if !event.should_deliver_to(manifest) {
@@ -122,7 +128,7 @@ fn missed(library_seen: bool, startup_sent: bool) -> Vec<ExtEvent> {
 mod tests {
     use heronite_ext::{ExtEvent, Manifest};
 
-    use super::{missed, store_labels};
+    use super::{any_store, missed};
 
     fn manifest(extra: &str) -> Manifest {
         heronite_ext::manifest::parse(&format!(
@@ -132,17 +138,18 @@ mod tests {
     }
 
     #[test]
+    fn the_store_covers_wait_for_a_store_extension() {
+        let tool = manifest("");
+        let store = manifest("\n[permissions.library]\nstore = true\n\n[library]\nstore = \"shop\"\nname = \"Shop\"\n");
+        assert!(!any_store(std::iter::empty()));
+        assert!(!any_store([tool.clone()].into_iter()));
+        assert!(any_store([tool, store].into_iter()));
+    }
+
+    #[test]
     fn a_late_extension_hears_what_already_went_out() {
         assert!(missed(false, false).is_empty());
         assert_eq!(missed(true, false), [ExtEvent::LibraryLoaded]);
         assert_eq!(missed(true, true), [ExtEvent::LibraryLoaded, ExtEvent::Startup]);
-    }
-
-    #[test]
-    fn only_store_extensions_name_a_library() {
-        let plain = manifest("");
-        let store = manifest("[permissions.library]\nstore = true\n\n[library]\nstore = \"itch\"\nname = \"itch.io\"\n");
-        let labels = store_labels([&plain, &store].into_iter());
-        assert_eq!(labels, [("itch".to_owned(), "itch.io".to_owned())]);
     }
 }

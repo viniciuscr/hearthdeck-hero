@@ -191,6 +191,12 @@ const SEAMS: &[Seam] = &[
         why: "the desktop context menu offers no install or manage verbs for a film",
     },
     Seam {
+        file: "app/src/collection/nav_tabs.rs",
+        register: &["F-022"],
+        sites: &["Fork-Seam: F-022", "tab.label = self.space_title()"],
+        why: "the header strip's first tab names the space on screen",
+    },
+    Seam {
         file: "app/src/main.rs",
         register: &["F-022"],
         sites: &["mod fork;"],

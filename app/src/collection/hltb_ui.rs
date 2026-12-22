@@ -1,11 +1,8 @@
-//! HowLongToBeat in the Collection: the times of the selected game are looked
-//! up in the background (cache first), and the buttons of the "How Long To
-//! Beat" section (page, "Change match…", "Refresh").
-
 use std::sync::Arc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use heronite_data::appearance::Section;
 use heronite_data::hltb::WikiCache;
 use heronite_i18n::tr;
 use heronite_metadata::hltb::HltbQuery;
@@ -19,7 +16,7 @@ impl CollectionView {
     /// What HowLongToBeat is asked about the selected game.
     fn hltb_query(&self) -> Option<HltbQuery> {
         let vm = self.focus.as_ref()?;
-        let game = self.lib.as_ref()?.get(&vm.key)?;
+        let game = self.lib.as_ref()?.get(&vm.key).filter(|g| !g.is_software())?;
         Some(HltbQuery {
             title: game.title.trim().to_owned(),
             store_title: Some(game.game.title.trim().to_owned()).filter(|t| !t.is_empty() && *t != game.title.trim()),
@@ -27,9 +24,6 @@ impl CollectionView {
         })
     }
 
-    /// Looks up the selected game once per session: served from the cache
-    /// when fresh, else asked in the background; the section shows the
-    /// answer when it arrives.
     pub(super) fn ensure_hltb_for_focus(&mut self, cx: &mut Context<Self>) {
         // Fork-Seam: F-012 — HowLongToBeat knows games, not films: asking it
         // about a title in the Watch space would put a game's times on a film.
@@ -41,6 +35,12 @@ impl CollectionView {
             return;
         }
         if !self.lib.as_ref().is_some_and(|lib| lib.settings.metadata.how_long_to_beat) {
+            return;
+        }
+        // Switched off in Appearance → Game sections (or hidden by the
+        // theme): nothing shows the times, so HowLongToBeat isn't asked.
+        // Not marked as tried: switched on again, the game is looked up.
+        if !crate::ui::hidden_parts::sections(crate::theme::appearance().sections).shown(Section::Hltb) {
             return;
         }
         let Some(query) = self.hltb_query().filter(|q| !q.title.is_empty()) else { return };

@@ -1,8 +1,3 @@
-//! Store glue of the Collection (Epic Games, GOG, Amazon Games): install /
-//! import dialogs, progress on cards and in the focus panel footer, the store
-//! items of the context menu and the confirmations behind them. The work
-//! itself is done by `services::Downloads` (download queue and operations).
-
 mod console;
 mod dialogs;
 mod focus;
@@ -33,6 +28,13 @@ pub enum Request {
         key: String,
         import: bool,
     },
+    /// The install dialog of an itch.io game, on one of its files.
+    InstallFile {
+        key: String,
+        file: i64,
+    },
+    /// The files of an installed itch.io game.
+    Files(String),
     Uninstall(String),
     Move(String),
     Verify(String),
@@ -42,9 +44,7 @@ pub enum Request {
         text: String,
     },
     OpenDownloads,
-    /// Modify installation (DLCs).
     Modify(String),
-    /// "The EOS Overlay is not installed. Do you want to install it now?"
     EosInstall(String),
     /// Enable / disable the EOS Overlay for the game's prefix.
     EosToggle(String),
@@ -58,8 +58,6 @@ pub enum Request {
     StorageUnavailable(String),
     /// Play was pressed when the folder exists but the game's files are missing.
     FilesIncomplete(String),
-    /// Play needs the Epic sign-in, which is gone (or a start just failed
-    /// for it): log in, or play offline.
     SignedOut(String),
     /// The Epic Games page, where the user logs in.
     OpenEpic,
@@ -73,10 +71,10 @@ pub(crate) enum EpicAction {
     Update,
     Verify,
     Move,
+    /// The files of an itch.io game.
+    Files,
     Modify,
-    /// Enable / disable the EOS Overlay.
     Eos,
-    /// Cloud saves sync.
     Sync,
     /// The folder was moved by hand: tell the store where it is.
     Relocate,
@@ -102,8 +100,6 @@ pub(super) enum HealthBadge {
 
 /// What a card shows on top of its cover.
 pub(super) struct CardEpic {
-    /// `Installing 37%`, `Queued`, `Verifying 12%`; empty when only the
-    /// update or health hint is shown.
     pub label: SharedString,
     pub percent: Option<f32>,
     pub update: bool,
@@ -174,7 +170,6 @@ fn cover_health_pill(badge: HealthBadge) -> Div {
 }
 
 /// Card overlay: bottom strip with label + bar, "Update" or health pill at top.
-/// `radius`: the cover's.
 pub(super) fn card_overlay(e: &CardEpic, radius: f32) -> Div {
     let mut layer = div().absolute().inset_0().rounded(px(radius)).overflow_hidden();
     if !e.label.is_empty() {
@@ -216,8 +211,6 @@ pub(super) fn card_overlay(e: &CardEpic, radius: f32) -> Div {
     layer
 }
 
-/// The end of a Focus list row: the label over its bar, a health pill, or
-/// the "Update" pill.
 pub(super) fn row_status(e: &CardEpic) -> Div {
     if e.label.is_empty() {
         if let Some(badge) = e.health {
@@ -265,9 +258,6 @@ pub(super) fn row_status(e: &CardEpic) -> Div {
         .child(progress_bar(e.percent, 3., theme::accent()))
 }
 
-/// The game keeps cloud saves its store can sync: Epic says so in its
-/// library; GOG keeps them for its Windows builds (whether this game has any
-/// is known when the sync runs).
 pub(super) fn has_cloud_saves(game: &CollectionGame) -> bool {
     match game.runner.as_str() {
         "gog" => game.store_installed() && game.game.install.platform.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("windows")),
@@ -322,10 +312,13 @@ impl CollectionView {
         self.epic_service(cx);
         let Some(req) = self.epic.pending.take() else { return };
         match req {
-            Request::OpenDownloads => self.navigate(Page::Downloads, window, cx),
-            Request::OpenEpic => self.navigate(Page::Epic, window, cx),
+            // The game's progress, and the Epic sign-in, are on Heronite's own pages.
+            Request::OpenDownloads => self.navigate_own(Page::Downloads, window, cx),
+            Request::OpenEpic => self.navigate_own(Page::Epic, window, cx),
             Request::SignedOut(key) => self.epic_open_signed_out(&key, window, cx),
-            Request::Install { key, import } => self.epic_open_install(&key, import, window, cx),
+            Request::Install { key, import } => self.epic_open_install(&key, import, None, window, cx),
+            Request::InstallFile { key, file } => self.epic_open_install(&key, false, Some(file), window, cx),
+            Request::Files(key) => self.itch_open_files(&key, cx),
             Request::Uninstall(key) => self.epic_open_uninstall(&key, window, cx),
             Request::Move(key) => self.epic_open_move(&key, window, cx),
             Request::Verify(key) => self.epic_open_verify(&key, window, cx),
@@ -365,8 +358,6 @@ impl CollectionView {
         serde_json::to_value(&*game.game).unwrap_or(Value::Null)
     }
 
-    /// The store can import an existing install of `game` (not EA app /
-    /// Ubisoft Connect games, which live in their store's prefix).
     pub(super) fn epic_can_import(&mut self, game: &CollectionGame, cx: &mut Context<Self>) -> bool {
         // butler cannot import a copy already on disk.
         if !is_store_runner(&game.runner) || game.runner == "itch" || game.store_installed() {
@@ -377,9 +368,7 @@ impl CollectionView {
         !third_party
     }
 
-    /// Play/Install button of a store game. Returns `true` when handled here:
-    /// uninstalled games open the install dialog, games in the queue open the
-    /// Downloads page, outdated games ask to update first.
+    /// Play/Install button of a store game.
     pub(super) fn epic_primary(&mut self, game: &CollectionGame, cx: &mut Context<Self>) -> bool {
         if !is_store_runner(&game.runner) {
             return false;
@@ -402,10 +391,9 @@ impl CollectionView {
         true
     }
 
-    /// Overlay data of a card: active install/update/verify progress, install
-    /// health badge (missing / incomplete / offline drive), or update hint.
     pub(super) fn epic_card(&self, key: &str, cx: &App) -> Option<CardEpic> {
-        let store_app = app_of(key);
+        // A store extension's game Heronite downloads shows its place in the queue too.
+        let store_app = app_of(key).or_else(|| key.strip_prefix("sideload_").filter(|app| app.starts_with("ext-")));
         let svc = store_app.and(self.epic.service.as_ref()).map(|s| s.read(cx));
         if let (Some(app), Some(svc)) = (store_app, svc) {
             if let Some(b) = svc.busy_of(app) {

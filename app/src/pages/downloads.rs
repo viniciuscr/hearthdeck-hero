@@ -1,8 +1,3 @@
-//! Downloads page: the running install/update on a stage over its art
-//! (progress, speeds, when it ends, a speed chart), the queue (drag to
-//! reorder, remove) and the history (Play, Retry), backed by the download
-//! manager shared by Epic, GOG and Amazon Games.
-
 mod console;
 mod lists;
 mod palette;
@@ -27,16 +22,13 @@ use crate::ui::controls::{icon_button_sm, ButtonKind};
 use crate::ui::icon;
 use timing::{current_eta, left_bytes, size_bytes, size_text, starts_in};
 
-/// Widest the page's column gets.
 const MAX_W: f32 = 1560.;
 
-/// Which part of the history shows.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum History {
     #[default]
     All,
     Done,
-    /// Failed or canceled.
     Failed,
 }
 
@@ -44,15 +36,9 @@ pub struct DownloadsPage {
     ctx: PageCtx,
     svc: Entity<Downloads>,
     covers: Covers,
-    /// "Stop installation" question open for this app name (shown while
-    /// it is the running element).
     confirm_stop: Option<String>,
     history: History,
-    /// Free space where the first element of the queue installs, and how
-    /// much of it the queue still needs: `(install path, queue length)` it
-    /// was read for, then the answer.
     disk: Option<((String, usize), Option<(DiskSpace, u64)>)>,
-    /// Console mode: focused row and the open sheet.
     console_list: crate::console::list::ListNav,
     layer: crate::console::Layer,
 }
@@ -86,13 +72,14 @@ impl DownloadsPage {
 
 fn meta_line(el: &DmElement) -> String {
     let kind = if el.kind == ElementKind::Install { trc!("download kind", "Install") } else { trc!("download kind", "Update") };
+    let ext_store = crate::services::extensions::store_of(el);
     let store = match el.params.runner.as_str() {
         "gog" => "GOG",
         "nile" => "Amazon",
         "itch" => "itch.io",
+        crate::services::extensions::STORE_RUNNER => ext_store.as_deref().unwrap_or_default(),
         _ => "Epic",
     };
-    // GOG names its platforms in lower case.
     let platform = match el.params.platform_to_install.as_str() {
         "" | "windows" => "Windows",
         "linux" => "Linux",
@@ -106,7 +93,6 @@ fn meta_line(el: &DmElement) -> String {
 /// prefixes, lines joined.
 fn failure_reason(error: &str) -> String {
     let strip = |line: &str| {
-        // legendary: `[DLManager] ERROR: text`.
         let line = line.strip_prefix('[').and_then(|l| l.split_once("] ")).map_or(line, |(_, rest)| rest);
         ["ERROR: ", "CRITICAL: "].iter().find_map(|p| line.strip_prefix(p)).unwrap_or(line).trim().to_string()
     };
@@ -115,12 +101,13 @@ fn failure_reason(error: &str) -> String {
 }
 
 fn date_text(ms: u64) -> String {
-    let format = match heronite_i18n::current() {
-        heronite_i18n::Lang::PtBr | heronite_i18n::Lang::Es | heronite_i18n::Lang::Fr => "%d/%m/%Y %H:%M",
-        heronite_i18n::Lang::De | heronite_i18n::Lang::Ru | heronite_i18n::Lang::Tr => "%d.%m.%Y %H:%M",
-        heronite_i18n::Lang::En | heronite_i18n::Lang::ZhCn => "%Y-%m-%d %H:%M",
+    let date = match heronite_i18n::current() {
+        heronite_i18n::Lang::PtBr | heronite_i18n::Lang::Es | heronite_i18n::Lang::Fr => "%d/%m/%Y",
+        heronite_i18n::Lang::De | heronite_i18n::Lang::Ru | heronite_i18n::Lang::Tr | heronite_i18n::Lang::Pl => "%d.%m.%Y",
+        heronite_i18n::Lang::En | heronite_i18n::Lang::ZhCn => "%Y-%m-%d",
     };
-    Local.timestamp_millis_opt(ms as i64).single().map(|d| d.format(format).to_string()).unwrap_or_default()
+    let format = format!("{date} {}", heronite_i18n::time_pattern());
+    Local.timestamp_millis_opt(ms as i64).single().map(|d| d.format(&format).to_string()).unwrap_or_default()
 }
 
 fn progress_text(p: &Progress) -> String {
@@ -134,20 +121,14 @@ fn progress_text(p: &Progress) -> String {
     )
 }
 
-/// What the page shows of the queue, read once per frame.
 struct Overview {
     snap: Snapshot,
-    /// The running element's last report.
     progress: Option<Progress>,
     /// Paused because the connection dropped.
     offline: bool,
-    /// MiB/s the queue is expected to go on at (recent reports' average).
     speed: f64,
-    /// Seconds until the running element ends.
     current_eta: Option<u64>,
-    /// Seconds until each waiting element starts (while running).
     starts: Vec<Option<u64>>,
-    /// Updates of installed games not in the queue yet.
     updates: usize,
 }
 
@@ -415,7 +396,6 @@ impl Render for DownloadsPage {
             .into_any_element()
         });
         let _ = &self.ctx;
-        // No title: the slim header above names the page already.
         sheet("page-downloads", "", Some(lead.into()), actions, MAX_W, window, page_close(cx), column).into_any_element()
     }
 }

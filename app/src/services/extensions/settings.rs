@@ -1,8 +1,3 @@
-//! An extension's settings (Settings Schema v2, secrets in the keyring),
-//! the folders, files and addresses it was granted, and its undo journal.
-//! Reading a secret's presence and every write touch the disk or the
-//! keyring: they run off the UI thread.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,7 +15,6 @@ use super::{disabled_error, ExtAppAction, ExtensionsEvent, ExtensionsService};
 #[derive(Clone, Debug)]
 pub struct SettingsView {
     pub schema: SettingsSchema,
-    /// Every non-secret value (stored, else its default).
     pub values: BTreeMap<String, Value>,
     /// Whether each secret field has a value (never the value itself).
     pub secrets_set: BTreeMap<String, bool>,
@@ -37,15 +31,17 @@ impl ExtensionsService {
         let Some(manager) = self.manager.clone() else { return Task::ready(Err(disabled_error())) };
         let id = id.to_owned();
         cx.background_spawn(async move {
-            let (store, schema) = registered(&manager, &id)?;
+            let ctx = manager.broker().context(&id).ok_or_else(|| format!("{id} is not enabled"))?;
+            let store = ctx.settings.clone();
+            // Its labels in the interface's language; its keys and values are the same.
+            let schema = ctx.manifest.localized(heronite_i18n::current().code()).settings;
             let values = store.all_for_view(&schema);
             let secrets_set = schema.secret_keys().into_iter().map(|k| (k.to_owned(), store.has_secret(k).unwrap_or(false))).collect();
             Ok(SettingsView { schema, values, secrets_set })
         })
     }
 
-    /// Saves `values` and the secrets of `secret_updates` (`None` deletes
-    /// one), then tells the extension which keys changed (`settings.changed`).
+    /// Saves `values` and the secrets of `secret_updates` (`None` deletes one), then tells the extension which keys changed (`settings.changed`).
     pub fn save_settings(
         &mut self,
         id: &str,
@@ -120,10 +116,7 @@ impl ExtensionsService {
         self.manager.as_ref().and_then(|m| m.grants(id)).map(|g| g.entries()).unwrap_or_default()
     }
 
-    /// Grants `id` the folder or file `path` the user picked for its pick
-    /// `pick_id` (with the pick's access, or `access` when less), for the
-    /// setting `setting` when it is one's. A `grant = "parent"` pick grants
-    /// the file's folder and gives the file's name in it.
+    /// Grants `id` the folder or file `path` the user picked for its pick `pick_id` (with the pick's access, or `access` when less), for the setting `setting` when it is one's.
     pub fn grant_folder_or_file(
         &mut self,
         id: &str,
@@ -163,10 +156,14 @@ impl ExtensionsService {
         })
     }
 
-    /// The last library changes of `id` that can be undone, oldest first
-    /// (in memory: nothing is read).
-    pub fn undo_entries(&self, id: &str) -> Vec<UndoEntry> {
+    /// The last library changes of `id` that can be undone, oldest first (in memory and shared: nothing is read or copied).
+    pub fn undo_entries(&self, id: &str) -> Vec<std::sync::Arc<UndoEntry>> {
         self.manager.as_ref().and_then(|m| m.broker().context(id)).map(|c| c.undo.list()).unwrap_or_default()
+    }
+
+    /// How many library changes of `id` can be undone.
+    pub fn undo_count(&self, id: &str) -> usize {
+        self.manager.as_ref().and_then(|m| m.broker().context(id)).map_or(0, |c| c.undo.len())
     }
 
     /// Undoes the last library change of `id`; gives it, `None` when there was none.

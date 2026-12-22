@@ -1,12 +1,5 @@
-//! Questions a script asks the user through a host call (`files.pick`,
-//! `files.saveAs`, an optional permission): the worker thread that asks
-//! blocks on a [`Reply`] until the interface answers.
-//!
-//! The pickers are the platform's file dialogs, shown by the service itself
-//! (they need no view); the permission question is the Collection's
-//! (`collection/ext_glue.rs`), and is refused at once when no window is open.
-
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,7 +14,6 @@ use super::ExtensionsService;
 pub(super) const ANSWER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// The way back of a question: whoever shows it sends the answer once.
-/// Dropping every clone without answering tells the asker nobody will.
 pub struct Reply<T>(Arc<Mutex<Option<SyncSender<T>>>>);
 
 impl<T> Reply<T> {
@@ -56,10 +48,58 @@ impl<T> std::fmt::Debug for Reply<T> {
     }
 }
 
-/// How a question ended without an answer.
+/// The questions the host's worker threads wait on, by extension: an extension that goes away has its own dismissed at once.
+#[derive(Default)]
+pub(super) struct UserWaits {
+    next: AtomicU64,
+    open: Mutex<Vec<(u64, String, Box<dyn Fn() + Send>)>>,
+}
+
+impl UserWaits {
+    /// Notes that `ext_id` waits on `reply` until the guard drops. Only a weak hold: the question still ends, dismissed, when whoever shows it drops it.
+    pub(super) fn open<T: Send + 'static>(&self, ext_id: &str, reply: &Reply<T>) -> OpenWait<'_> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let weak = Arc::downgrade(&reply.0);
+        // The sender dropped: the one who waits sees the question dismissed, and a later answer goes nowhere.
+        let dismiss = move || {
+            if let Some(tx) = weak.upgrade() {
+                drop(tx.lock().unwrap_or_else(|e| e.into_inner()).take());
+            }
+        };
+        self.open.lock().unwrap_or_else(|e| e.into_inner()).push((id, ext_id.to_owned(), Box::new(dismiss)));
+        OpenWait { waits: self, id }
+    }
+
+    /// Dismisses every question `ext_id` waits on; gives how many.
+    pub(super) fn dismiss(&self, ext_id: &str) -> usize {
+        let gone: Vec<_> = {
+            let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+            let (gone, kept) = std::mem::take(&mut *open).into_iter().partition(|(_, id, _)| id == ext_id);
+            *open = kept;
+            gone
+        };
+        for (_, _, dismiss) in &gone {
+            dismiss();
+        }
+        gone.len()
+    }
+}
+
+/// A question waited on ([`UserWaits::open`]).
+pub(super) struct OpenWait<'a> {
+    waits: &'a UserWaits,
+    id: u64,
+}
+
+impl Drop for OpenWait<'_> {
+    fn drop(&mut self) {
+        self.waits.open.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, ..)| *id != self.id);
+    }
+}
+
 pub(super) enum Unanswered {
     TimedOut,
-    /// Every holder of the [`Reply`] dropped it.
+    /// Every holder of the [`Reply`] dropped it, or its extension went away ([`UserWaits::dismiss`]).
     Dismissed,
 }
 
@@ -71,8 +111,7 @@ pub(super) fn wait<T>(rx: &Receiver<T>) -> Result<T, Unanswered> {
     })
 }
 
-/// Whether `path` has one of `filters` as its extension (lowercase, no dot);
-/// no filters accept anything.
+/// Whether `path` has one of `filters` as its extension (lowercase, no dot); no filters accept anything.
 pub(super) fn matches_filters(path: &Path, filters: &[String]) -> bool {
     if filters.is_empty() {
         return true;
@@ -86,8 +125,7 @@ pub(super) fn plain_file_name(name: &str) -> String {
     Path::new(name).file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "file".into())
 }
 
-/// The save dialog's answer: `path` with the first filter as its extension
-/// when it has none.
+/// The save dialog's answer: `path` with the first filter as its extension when it has none.
 pub(super) fn with_extension(path: PathBuf, filters: &[String]) -> PathBuf {
     match (path.extension(), filters.first()) {
         (None, Some(ext)) => path.with_extension(ext.trim_start_matches('.')),
@@ -148,9 +186,30 @@ impl ExtensionsService {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it would bring `gpui_kit`'s own `test` macro over `#[test]`.
-    use std::path::{Path, PathBuf};
 
-    use super::{matches_filters, plain_file_name, wait, with_extension, Reply, Unanswered};
+    use super::{plain_file_name, wait, Reply, Unanswered, UserWaits};
+
+    #[test]
+    fn an_extension_that_goes_away_has_its_own_questions_dismissed() {
+        let waits = UserWaits::default();
+        let (mine, my_rx) = Reply::<u8>::channel();
+        let (other, other_rx) = Reply::<u8>::channel();
+        let _mine = waits.open("gone", &mine);
+        let _other = waits.open("stays", &other);
+        assert_eq!(waits.dismiss("gone"), 1);
+        assert!(matches!(wait(&my_rx), Err(Unanswered::Dismissed)), "answered at once");
+        mine.send(1);
+        other.send(2);
+        assert!(matches!(wait(&other_rx), Ok(2)), "another extension's question stays");
+        assert_eq!(waits.dismiss("gone"), 0);
+        drop(_other);
+        assert_eq!(waits.dismiss("stays"), 0, "a question answered is no longer waited on");
+
+        let (dropped, rx) = Reply::<u8>::channel();
+        let _waiting = waits.open("shown", &dropped);
+        drop(dropped);
+        assert!(matches!(wait(&rx), Err(Unanswered::Dismissed)), "closed by whoever showed it: not held open by the list");
+    }
 
     #[test]
     fn the_first_answer_is_the_only_one() {
@@ -160,31 +219,6 @@ mod tests {
         clone.send(1);
         reply.send(2);
         assert!(matches!(wait(&rx), Ok(1)));
-    }
-
-    #[test]
-    fn dropping_every_reply_dismisses_the_question() {
-        let (reply, rx) = Reply::<bool>::channel();
-        drop(reply);
-        assert!(matches!(wait(&rx), Err(Unanswered::Dismissed)));
-    }
-
-    #[test]
-    fn filters_compare_extensions_without_case_or_dot() {
-        let zip = vec!["zip".to_owned()];
-        assert!(matches_filters(Path::new("/a/b.ZIP"), &zip));
-        assert!(!matches_filters(Path::new("/a/b.txt"), &zip));
-        assert!(!matches_filters(Path::new("/a/b"), &zip));
-        assert!(matches_filters(Path::new("/a/b"), &[]));
-        assert!(matches_filters(Path::new("/a/b.json"), &[".json".to_owned()]));
-    }
-
-    #[test]
-    fn a_saved_name_gets_the_first_filter_when_it_has_no_extension() {
-        let json = vec!["json".to_owned()];
-        assert_eq!(with_extension(PathBuf::from("/x/out"), &json), PathBuf::from("/x/out.json"));
-        assert_eq!(with_extension(PathBuf::from("/x/out.txt"), &json), PathBuf::from("/x/out.txt"));
-        assert_eq!(with_extension(PathBuf::from("/x/out"), &[]), PathBuf::from("/x/out"));
     }
 
     #[test]

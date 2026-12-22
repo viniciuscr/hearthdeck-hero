@@ -1,7 +1,3 @@
-//! "Compatibility" tab of games run through Wine: the Wine / Proton build,
-//! the prefix and its tools, DXVK & co., sync, experimental drivers and the
-//! anti-cheat runtimes (Heroic's Wine tab).
-
 use std::path::Path;
 
 use futures::StreamExt;
@@ -113,7 +109,7 @@ impl SettingsPanel {
 
         let sync = rows().field_help(
             self.sync_select(false, cx),
-            vec![help(tr!("Less CPU overhead in busy games. Fsync is the fastest where the kernel has it."))],
+            vec![help(tr!("Auto lets the runner choose. NTSync needs kernel and runner support."))],
         );
         col = col.child(self.marked_heading(tr!("Sync"), "sync", cx)).child(sync.card());
 
@@ -156,27 +152,39 @@ impl SettingsPanel {
         col
     }
 
-    /// Esync and Fsync as one choice: Fsync (both on: Fsync wins where the
-    /// kernel has it), Esync, or neither.
-    pub(super) fn sync_select(&self, disabled: bool, cx: &mut Context<Self>) -> Div {
-        let default = self.is_steam();
-        let (esync, fsync) = (self.flag("enableEsync", default), self.flag("enableFsync", default));
-        let current = if fsync {
-            0
-        } else if esync {
-            1
-        } else {
-            2
+    pub(super) fn sync_options(&self) -> ([&'static str; 5], usize) {
+        let e = self.flag("enableEsync", self.is_steam());
+        let f = self.flag("enableFsync", self.is_steam());
+        let nt = self.flag("enableNtsync", f && e);
+        let index = match (nt, f, e) {
+            (true, true, true) => 0,
+            (true, _, _) => 1,
+            (_, true, _) => 2,
+            (_, _, true) => 3,
+            _ => 4,
         };
-        let names = ["Fsync", "Esync", tr!("Off")];
+        ([tr!("Auto"), "NTSync", "Fsync", "Esync", tr!("Off")], index)
+    }
+
+    pub(super) fn set_sync(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.set_all(
+            vec![
+                ("enableNtsync", Value::Bool(matches!(i, 0 | 1))),
+                ("enableFsync", Value::Bool(matches!(i, 0 | 2))),
+                ("enableEsync", Value::Bool(matches!(i, 0 | 2 | 3))),
+            ],
+            cx,
+        );
+    }
+
+    pub(super) fn sync_select(&self, disabled: bool, cx: &mut Context<Self>) -> Div {
+        let (names, current) = self.sync_options();
         let items = names.iter().enumerate().map(|(i, n)| (SharedString::from(*n), i == current)).collect();
         self.select_row("sync", None, names[current].to_string(), items, disabled, cx, |this, i, _, cx| {
-            let (e, f) = [(true, true), (true, false), (false, false)][i];
-            this.set_all(vec![("enableEsync", Value::Bool(e)), ("enableFsync", Value::Bool(f))], cx);
+            this.set_sync(i, cx);
         })
     }
 
-    /// BattlEye and EasyAntiCheat runtimes (downloaded before the next launch).
     fn anticheat_section(&self, cx: &mut Context<Self>) -> Div {
         let note = |on: bool, installed: bool| (on && !installed).then(|| tr!("Downloaded before the next launch"));
         let be = note(self.flag("battlEyeRuntime", false), self.runtimes.0);
@@ -341,13 +349,11 @@ pub(super) fn prefix_tool(key: &str) -> Option<Tool> {
     }
 }
 
-/// What the background install/remove reports.
 enum ToolMsg {
     Progress(String),
     Done(Result<dxvk::Outcome, String>),
 }
 
-/// Text for a finished install/remove (no error).
 fn outcome_text(tool: Tool, outcome: &dxvk::Outcome) -> String {
     let name = tool.label();
     match outcome {
@@ -433,7 +439,6 @@ fn run_tool_blocking(paths: &heronite_data::DataPaths, home: &str, app: &str, to
     run_settings_tool(paths, &settings, tool)
 }
 
-/// Runs a tool with `settings`' Wine and prefix, waiting for it to exit.
 fn run_settings_tool(paths: &heronite_data::DataPaths, settings: &GameSettings, tool: &WineTool) -> Result<String, String> {
     let ctx = PlanContext::load(paths);
     let built = build_tool_command(&ctx, &SystemProbe, settings, tool)?;

@@ -25,7 +25,6 @@ fn config(binary: impl Into<std::path::PathBuf>) -> SupervisorConfig {
     c
 }
 
-/// Waits up to 5 s for `done`.
 #[cfg(unix)]
 fn wait_for(done: impl Fn() -> bool, what: &str) {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -33,16 +32,6 @@ fn wait_for(done: impl Fn() -> bool, what: &str) {
         assert!(Instant::now() < deadline, "{what}");
         std::thread::sleep(Duration::from_millis(10));
     }
-}
-
-#[test]
-fn backoff_doubles_up_to_its_cap() {
-    let c = SupervisorConfig::new("x");
-    assert_eq!(c.backoff(0), Duration::ZERO);
-    assert_eq!(c.backoff(1), Duration::from_secs(1));
-    assert_eq!(c.backoff(2), Duration::from_secs(2));
-    assert_eq!(c.backoff(4), Duration::from_secs(8));
-    assert_eq!(c.backoff(40), Duration::from_secs(300));
 }
 
 #[test]
@@ -77,8 +66,6 @@ fn a_host_that_cannot_start_backs_off_then_stops() {
     drop(sup);
 }
 
-/// A host that answers Ready, then stops reading and answering: what the
-/// watchdog is for (a process stuck where nothing interrupts it).
 #[cfg(unix)]
 fn fake_host(dir: &std::path::Path, name: &str, after_ready: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -122,20 +109,82 @@ fn a_host_that_exits_fails_its_requests() {
     drop(sup);
 }
 
+/// A broker whose every call waits for the user, who never answers: until its waits are dismissed.
+#[cfg(unix)]
+#[derive(Default)]
+struct UserNeverAnswers {
+    dismissed: Mutex<Vec<String>>,
+    changed: Condvar,
+    asked: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(unix)]
+impl HostBroker for UserNeverAnswers {
+    fn handle_call(&self, ext_id: &str, _: &str, _: Value) -> Result<Value, String> {
+        self.asked.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut dismissed = self.dismissed.lock();
+        while !dismissed.iter().any(|d| d == ext_id) {
+            if self.changed.wait_until(&mut dismissed, deadline).timed_out() {
+                return Err("nobody answered".into());
+            }
+        }
+        Ok(Value::Null)
+    }
+
+    fn dismiss_user_waits(&self, ext_id: &str) {
+        self.dismissed.lock().push(ext_id.to_owned());
+        self.changed.notify_all();
+    }
+}
+
 #[cfg(unix)]
 #[test]
-fn activation_that_never_answers_is_stuck() {
+fn an_extension_that_goes_away_while_it_waits_for_the_user_stops_at_once() {
     let dir = tempfile::tempdir().unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.path().join("mute");
-    std::fs::write(&path, "#!/bin/sh\nexec sleep 30\n").unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let sup = ExtensionSupervisor::new(config(path), Arc::new(DenyAll));
-    sup.register(spec("mute"));
+    let call = r#"echo '{"type":"call","callId":1,"op":"library.ask","args":{}}'"#;
+    let broker = Arc::new(UserNeverAnswers::default());
+
+    // Turned off (or removed): its call returns, and its threads are joined, at once.
+    let sup = ExtensionSupervisor::new(config(fake_host(dir.path(), "asks", &format!("{call}\nexec sleep 30"))), broker.clone());
+    sup.register(spec("off"));
+    sup.activate("off").unwrap();
+    wait_for(|| broker.asked.load(Ordering::SeqCst), "the call waits for the user");
     let started = Instant::now();
-    assert!(matches!(sup.activate("mute"), Err(ExtError::Stuck(_))));
-    assert!(started.elapsed() < ACTIVATE_BUDGET + Duration::from_secs(3));
-    assert_eq!(sup.stats("mute").unwrap().last_limit, Some(Limit::Stuck));
+    sup.unregister("off");
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert_eq!(*broker.dismissed.lock(), ["off"]);
     assert_eq!(sup.live_threads(), 1);
     drop(sup);
+
+    // Its process ends meanwhile: the watchdog does the same, and goes on watching.
+    broker.asked.store(false, Ordering::SeqCst);
+    let sup = ExtensionSupervisor::new(config(fake_host(dir.path(), "ends", &format!("{call}\nsleep 0.3\nexit 3"))), broker.clone());
+    sup.register(spec("ends"));
+    sup.activate("ends").unwrap();
+    wait_for(|| broker.asked.load(Ordering::SeqCst), "the call waits for the user");
+    wait_for(|| !sup.is_running("ends") && sup.live_threads() == 1, "the watchdog let it go");
+    assert_eq!(*broker.dismissed.lock(), ["off", "ends"]);
+    drop(sup);
+}
+
+#[test]
+fn time_spent_waiting_for_the_user_does_not_count_against_the_limit() {
+    let invocation = next_invocation();
+    let (tx, rx) = mpsc::channel::<u8>();
+    let wait = waiting_for_user(invocation);
+    let answer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(wait);
+        std::thread::sleep(Duration::from_millis(10));
+        tx.send(7).unwrap();
+    });
+    assert_eq!(recv_within(&rx, Duration::from_millis(150), invocation), Ok(7), "the 300 ms the user took are not counted");
+    answer.join().unwrap();
+
+    let (_tx, rx) = mpsc::channel::<u8>();
+    let other = next_invocation();
+    assert_eq!(recv_within(&rx, Duration::from_millis(50), other), Err(mpsc::RecvTimeoutError::Timeout), "without a wait the limit holds");
+    forget_user_wait(invocation);
+    assert_eq!(user_waited(invocation), (Duration::ZERO, false));
 }

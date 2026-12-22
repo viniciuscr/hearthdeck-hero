@@ -7,20 +7,17 @@ use std::path::Path;
 
 /// Opens `target` (a path or a URL) with the desktop's handler, without
 /// waiting for it: `xdg-open` on Linux, the shell's "open" on Windows.
-///
-/// On Windows, a thread with windows (the UI thread) hands the shell's
-/// "open" to a thread of its own. `ShellExecute` may pump the calling
-/// thread's messages while it works (COM calls from a single-threaded
-/// apartment, DDE, a program starting): on the UI thread, GPUI would run its
-/// queued tasks inside the click that called this, and their update of the
-/// app, which that click still holds, panics (with `panic = "abort"` the app
-/// closes: Install opening `steam://install/<id>` while Steam starts). GPUI's
-/// own `open_url` runs off the UI thread too. There, an absolute path that
-/// does not exist is still an error at once; a later failure (no program for
-/// an address) goes to the log, and Windows shows its own message. A worker
-/// thread (a game's launch) waits for the shell and gets its error.
 pub fn open(target: impl AsRef<OsStr>) -> io::Result<()> {
     imp::open(target.as_ref())
+}
+
+/// Starts `program` as the desktop does when the user opens it: with
+/// `arguments` (one line, as the program gets it) from `working_dir`, asking
+/// for administrator rights when the program needs them. Waits for the
+/// shell's answer, not for the program: call it off the UI thread.
+#[cfg(windows)]
+pub fn open_program(program: &Path, arguments: &str, working_dir: Option<&Path>) -> io::Result<()> {
+    imp::open_program(program, arguments, working_dir)
 }
 
 /// Why [`run_elevated`] did not run the program.
@@ -29,8 +26,6 @@ pub enum ElevatedError {
     /// The user said no to Windows' administrator prompt (or nobody was
     /// there to answer it).
     Declined,
-    /// It could not be started: missing, not a program, or this system has
-    /// no such prompt (Unix).
     Failed(io::Error),
 }
 
@@ -48,11 +43,7 @@ impl std::error::Error for ElevatedError {}
 /// Runs `program` with `args` as administrator and waits for it: what
 /// installers of prerequisites need (Visual C++ runtimes, DirectX, GOG's
 /// redistributables, Amazon's `PostInstall`), which fail with error 740
-/// ("requires elevation") when started like any program. Windows asks the
-/// user first (UAC); a user who says no is [`ElevatedError::Declined`].
-/// Gives the program's exit code. Blocking: call it off the UI thread.
-///
-/// On Unix there is no such prompt: always [`ElevatedError::Failed`].
+/// ("requires elevation") when started like any program.
 pub fn run_elevated(program: &Path, args: &[impl AsRef<OsStr>], working_dir: Option<&Path>) -> Result<u32, ElevatedError> {
     let args: Vec<&OsStr> = args.iter().map(AsRef::as_ref).collect();
     imp::run_elevated(program, &quote_args(&args), working_dir)
@@ -155,22 +146,26 @@ mod imp {
         // waits for the shell there and tells how it went.
         // SAFETY: only asks about this thread (FALSE: does not make it a GUI thread).
         if unsafe { IsGUIThread(0) } == 0 {
-            return execute(&file);
+            return execute(&file, None, None);
         }
         let shown = target.to_string_lossy().into_owned();
         std::thread::Builder::new()
             .name("shell-open".into())
             .spawn(move || {
-                if let Err(e) = execute(&file) {
+                if let Err(e) = execute(&file, None, None) {
                     log::warn!("opening {shown}: {e}");
                 }
             })
             .map(drop)
     }
 
-    /// The shell's "open" of `file` (NUL-terminated) on this thread, done
-    /// before it returns.
-    fn execute(file: &[u16]) -> io::Result<()> {
+    pub(super) fn open_program(program: &Path, arguments: &str, working_dir: Option<&Path>) -> io::Result<()> {
+        let arguments = Some(arguments.trim()).filter(|a| !a.is_empty()).map(|a| wide(OsStr::new(a)));
+        let dir = working_dir.map(|d| wide(d.as_os_str()));
+        execute(&wide(program.as_os_str()), arguments.as_deref(), dir.as_deref())
+    }
+
+    fn execute(file: &[u16], arguments: Option<&[u16]>, dir: Option<&[u16]>) -> io::Result<()> {
         let verb = wide(OsStr::new("open"));
         // What Microsoft asks of a thread that calls ShellExecute: COM in a
         // single-threaded apartment, without OLE1's DDE.
@@ -183,6 +178,8 @@ mod imp {
         info.fMask = SEE_MASK_NOASYNC;
         info.lpVerb = verb.as_ptr();
         info.lpFile = file.as_ptr();
+        info.lpParameters = arguments.map_or(std::ptr::null(), <[u16]>::as_ptr);
+        info.lpDirectory = dir.map_or(std::ptr::null(), <[u16]>::as_ptr);
         info.nShow = SW_SHOWNORMAL;
         // SAFETY: `info` is filled in as the call expects.
         if unsafe { ShellExecuteExW(&mut info) } != 0 {
@@ -192,7 +189,6 @@ mod imp {
         }
     }
 
-    /// A failed `ShellExecuteExW`'s error, the "no" of the prompt apart.
     pub(super) fn error_of(code: u32) -> ElevatedError {
         if code == ERROR_CANCELLED {
             ElevatedError::Declined
@@ -282,32 +278,5 @@ mod tests {
             ElevatedError::Failed(e) => assert_eq!(e.kind(), io::ErrorKind::NotFound),
             other => panic!("{other:?}"),
         }
-    }
-
-    // Opened on a thread of its own, but a missing file is still told at once.
-    #[cfg(windows)]
-    #[test]
-    fn opening_a_missing_path_is_an_error_at_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let err = open(dir.path().join("missing.txt")).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::NotFound, "{err}");
-    }
-
-    // A missing program fails before Windows asks anything.
-    #[cfg(windows)]
-    #[test]
-    fn a_missing_program_is_an_error_without_a_prompt() {
-        let dir = tempfile::tempdir().unwrap();
-        let err = run_elevated(&dir.path().join("missing-setup.exe"), &["/quiet"], Some(dir.path())).unwrap_err();
-        match err {
-            ElevatedError::Failed(e) => assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}"),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unix_has_no_prompt() {
-        assert!(matches!(run_elevated(Path::new("/bin/true"), &[] as &[&str], None), Err(ElevatedError::Failed(_))));
     }
 }

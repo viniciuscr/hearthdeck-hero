@@ -1,10 +1,3 @@
-//! "Achievements" section of the focus panel (in the side column, under
-//! Details by default; Settings → Appearance → Game sections moves or hides
-//! it): the count and a progress bar, the latest three unlocks, the two
-//! closest to being unlocked, and "View all". A game at 100% turns gold. For
-//! a ROM the panel asks for the RetroAchievements account, or says its file
-//! matches no set.
-
 use std::rc::Rc;
 
 use gpui_kit::prelude::*;
@@ -14,7 +7,7 @@ use heronite_achievements::{Achievement, AchievementSet, Problem, Source};
 use super::focus::{h3, panel};
 use crate::icons::Icon;
 use crate::theme;
-use crate::ui::achievements::{badge, bar, gold_a, long_day, rarity_pill, short_day, source_chip, synced_label};
+use crate::ui::achievements::{badge, bar, gold_a, long_day, rarity_pill, set_chip, short_day, source_chip, synced_label};
 use crate::ui::controls::{button_sm, ButtonKind};
 use crate::ui::icon;
 use heronite_i18n::tr;
@@ -61,9 +54,9 @@ impl Row {
 }
 
 /// What the panel shows.
-pub(super) enum Body {
+pub(super) enum Body<'a> {
     Set {
-        set: Rc<AchievementSet>,
+        set: &'a AchievementSet,
         recent: Vec<Row>,
         next: Vec<Row>,
         refreshing: bool,
@@ -84,16 +77,18 @@ pub(super) struct Actions {
     pub refresh: Rc<dyn Fn(&mut Window, &mut App)>,
     /// Opens Settings → Achievements.
     pub settings: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Asks the user to confirm, then removes what an extension imported for the game.
+    pub remove_imported: Rc<dyn Fn(&mut Window, &mut App)>,
 }
 
 /// The panel's body for an entry of the service (`None`: nothing to show).
-pub(super) fn body_of(
-    entry: &crate::services::achievements::GameEntry,
+pub(super) fn body_of<'a>(
+    entry: &'a crate::services::achievements::GameEntry,
     rows: impl FnOnce(&AchievementSet) -> (Vec<Row>, Vec<Row>),
-) -> Option<Body> {
+) -> Option<Body<'a>> {
     if let Some(set) = entry.primary() {
         let (recent, next) = rows(set);
-        return Some(Body::Set { set: Rc::new(set.clone()), recent, next, refreshing: entry.refreshing });
+        return Some(Body::Set { set, recent, next, refreshing: entry.refreshing });
     }
     match entry.problem() {
         Some((Source::RetroAchievements, Problem::NeedsAccount)) => Some(Body::Connect),
@@ -109,15 +104,13 @@ pub(super) fn body_of(
     }
 }
 
-/// The achievements of a set the panel lists: the latest unlocks and the
-/// closest locked ones.
 pub(super) fn picks(set: &AchievementSet) -> (Vec<&Achievement>, Vec<&Achievement>) {
     (set.recent().into_iter().take(RECENT).collect(), set.up_next().into_iter().take(NEXT).collect())
 }
 
-pub(super) fn view(body: Body, actions: Actions) -> AnyElement {
+pub(super) fn view(body: Body<'_>, actions: Actions) -> AnyElement {
     match body {
-        Body::Set { set, recent, next, refreshing } => set_view(&set, recent, next, refreshing, actions),
+        Body::Set { set, recent, next, refreshing } => set_view(set, recent, next, refreshing, actions),
         Body::Loading => section(
             None,
             panel(false).child(div().text_size(px(12.5)).text_color(theme::ink_a(0.52)).child(tr!("Reading the achievements…"))),
@@ -175,7 +168,7 @@ fn set_view(set: &AchievementSet, recent: Vec<Row>, next: Vec<Row>, refreshing: 
                 .text_size(px(12.))
                 .text_color(theme::ink_a(0.62))
                 .child(div().min_w_0().truncate().child(summary.join(" · ")))
-                .child(source_chip(set.source)),
+                .child(set_chip(set)),
         );
     if complete {
         let when = set.last_unlocked_at().map(|t| long_day(t.with_timezone(&chrono::Local).date_naive()));
@@ -231,25 +224,42 @@ fn set_view(set: &AchievementSet, recent: Vec<Row>, next: Vec<Row>, refreshing: 
             )
             .child(
                 div()
-                    .id("ach-refresh")
                     .flex()
                     .items_center()
-                    .gap(px(5.))
-                    .text_color(theme::ink_a(0.45))
-                    .when(!refreshing, |d| d.cursor_pointer().hover(|s| s.text_color(theme::text_bright())))
-                    .child(status)
-                    .when(!refreshing, |d| d.child(icon(Icon::Refresh, px(13.), theme::ink_a(0.45))))
-                    .on_click({
-                        let refresh = actions.refresh.clone();
-                        move |_, w, cx| refresh(w, cx)
-                    }),
+                    .gap(px(12.))
+                    .when(set.source == Source::Extension, |d| {
+                        d.child(
+                            div()
+                                .id("ach-remove-imported")
+                                .cursor_pointer()
+                                .text_color(theme::ink_a(0.45))
+                                .hover(|s| s.text_color(theme::danger_text()))
+                                .child(tr!("Remove…"))
+                                .on_click({
+                                    let remove = actions.remove_imported.clone();
+                                    move |_, w, cx| remove(w, cx)
+                                }),
+                        )
+                    })
+                    .child(refresh_link(status, refreshing, actions.refresh.clone())),
             ),
     );
     section(Some(count.into_any_element()), body)
 }
 
-/// The title above the panel, like the other sections ("Details",
-/// "Timeline"), with `meta` on its right.
+fn refresh_link(status: String, refreshing: bool, refresh: Rc<dyn Fn(&mut Window, &mut App)>) -> Stateful<Div> {
+    div()
+        .id("ach-refresh")
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .text_color(theme::ink_a(0.45))
+        .when(!refreshing, |d| d.cursor_pointer().hover(|s| s.text_color(theme::text_bright())))
+        .child(status)
+        .when(!refreshing, |d| d.child(icon(Icon::Refresh, px(13.), theme::ink_a(0.45))))
+        .on_click(move |_, w, cx| refresh(w, cx))
+}
+
 fn section(meta: Option<AnyElement>, panel: Div) -> AnyElement {
     div()
         .flex()

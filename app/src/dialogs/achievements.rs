@@ -1,14 +1,3 @@
-//! "All achievements" of a game: every achievement of the set the focus
-//! panel shows, filtered (all, unlocked, locked) and searched, the latest
-//! unlock or the rarest first, with the date, rarity, points and progress of
-//! each. Secret ones keep their text hidden until revealed one by one. It
-//! follows `services::achievements`, so a refresh shows at once.
-//!
-//! A game with Steam Achievement Sets gets a row of its sets (All first),
-//! each with its unlocked/total count; in All every achievement carries its
-//! set's name. Counts are Heronite's own: Steam leaves out the DLC sets a
-//! player doesn't own, which no source tells.
-
 mod listing;
 
 use std::collections::HashSet;
@@ -26,7 +15,7 @@ use super::{DialogCtx, DialogEvent};
 use crate::icons::Icon;
 use crate::services::achievements as service;
 use crate::theme;
-use crate::ui::achievements::{badge, bar, grade_label, long_day, rarity_pill, section_label, section_line, source_chip, synced_label};
+use crate::ui::achievements::{badge, bar, grade_label, long_day, rarity_pill, section_label, section_line, set_chip, synced_label};
 use crate::ui::controls::{button_sm, tabs, ButtonKind};
 use crate::ui::dialog::{dialog_scrolled, DialogProps};
 use crate::ui::fields::{new_input, search_box};
@@ -35,22 +24,19 @@ use crate::ui::icon;
 const ICON: f32 = 44.;
 
 pub struct AchievementsDialog {
-    /// `runner_appName`.
     key: String,
     title: String,
     images: Entity<DialogImages>,
     search: Entity<InputState>,
-    /// The set shown (Steam's Achievement Sets).
     pick: Pick,
     filter: Filter,
     sort: Sort,
-    /// Secret achievements revealed by hand (their ids).
     revealed: HashSet<String>,
     scroll: ScrollHandle,
-    /// A ROM no set matched: the RetroAchievements games found for the
-    /// search (`None` before the first search).
     hits: Option<Vec<GameHit>>,
     searching: bool,
+    /// "Remove these achievements…" of an imported set was clicked: it asks to confirm.
+    confirm_remove: bool,
 }
 
 impl EventEmitter<DialogEvent> for AchievementsDialog {}
@@ -85,11 +71,10 @@ impl AchievementsDialog {
             scroll: ScrollHandle::new(),
             hits: None,
             searching: false,
+            confirm_remove: false,
         }
     }
 
-    /// Looks the search up among the RetroAchievements games (picking the
-    /// game of a ROM no set matched).
     fn search_games(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().trim().to_string();
         if query.is_empty() || self.searching {
@@ -110,7 +95,6 @@ impl AchievementsDialog {
         .detach();
     }
 
-    /// A ROM no set matched: what it is, a search and the games found.
     fn picker(&mut self, file: &str, hash: Option<&str>, cx: &mut Context<Self>) -> Div {
         let mut col = div()
             .flex()
@@ -220,7 +204,7 @@ impl AchievementsDialog {
         if a.unlocked {
             if let Some(t) = a.unlocked_at {
                 let local = t.with_timezone(&chrono::Local);
-                meta = meta.child(format!("{} · {}", long_day(local.date_naive()), local.format("%H:%M")));
+                meta = meta.child(format!("{} · {}", long_day(local.date_naive()), local.format(heronite_i18n::time_pattern())));
             }
         } else if let Some(p) = a.progress.filter(|p| p.max > 1) {
             meta = meta.child(div().w(px(90.)).child(bar(p.fraction(), false, 4.))).child(format!("{}/{}", p.current.min(p.max), p.max));
@@ -243,8 +227,6 @@ impl AchievementsDialog {
             )
     }
 
-    /// The sets row: All, then each set with its count; a note when some
-    /// are DLC sets.
     fn sets_row(&self, set: &AchievementSet, sections: &[Section], cx: &mut Context<Self>) -> Div {
         let mut picks = vec![Pick::All];
         let mut items = vec![(0usize, tr!("All · {got}/{all}", got = set.unlocked(), all = set.total()))];
@@ -295,7 +277,7 @@ impl AchievementsDialog {
                     .gap(px(10.))
                     .text_size(px(12.))
                     .text_color(theme::ink_a(0.55))
-                    .child(source_chip(set.source))
+                    .child(set_chip(set))
                     .children(set.title.clone().filter(|t| *t != self.title).map(|t| div().truncate().child(t)))
                     .child(if refreshing { tr!("Updating…").to_string() } else { synced_label(set.fetched_at) })
                     .child(div().flex_1())
@@ -378,7 +360,6 @@ pub(crate) fn kind_label(kind: Kind) -> &'static str {
 }
 
 impl AchievementsDialog {
-    /// Where a game-files set comes from, and the choices about it.
     fn game_files_footer(&self, app_id: &str, pin: Option<heronite_achievements::LocalPin>, cx: &mut Context<Self>) -> Div {
         let link = |id: &'static str, text: String| div().id(id).cursor_pointer().text_color(theme::accent()).child(text);
         let (key, key2, key3) = (self.key.clone(), self.key.clone(), self.key.clone());
@@ -417,6 +398,46 @@ impl AchievementsDialog {
         links = links.child(link("ach-local-forget", tr!("Forget these achievements").into()).on_click(cx.listener(move |_, _, _, cx| {
             service::get(cx).update(cx, |s, cx| s.pin_local(&key3, pin.clone(), true, cx));
         })));
+        div().flex().flex_col().gap(px(6.)).text_size(px(12.)).text_color(theme::ink_a(0.5)).child(line).child(links)
+    }
+}
+
+impl AchievementsDialog {
+    /// Who imported the set shown, and the way to remove it (asked twice).
+    fn imported_footer(&self, set: &AchievementSet, cx: &mut Context<Self>) -> Div {
+        let name = crate::ui::hui::ext_display_name(&set.external_id);
+        let line = tr!(
+            "Imported by {name} on {date}. Heronite shows them while none of the game's own sources has achievements.",
+            name = name.as_str(),
+            date = long_day(set.fetched_at.with_timezone(&chrono::Local).date_naive())
+        );
+        let link = |id: &'static str, text: String| div().id(id).cursor_pointer().text_color(theme::accent()).child(text);
+        let ask = |this: &mut Self, on: bool, cx: &mut Context<Self>| {
+            this.confirm_remove = on;
+            cx.notify();
+        };
+        let links = if self.confirm_remove {
+            let key = self.key.clone();
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(14.))
+                .child(div().text_color(theme::ink_a(0.72)).child(tr!("Remove the imported achievements?")))
+                .child(link("ach-imported-remove-yes", tr!("Remove").into()).text_color(theme::danger_text()).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        ask(this, false, cx);
+                        service::get(cx).update(cx, |s, cx| s.remove_imported(&key, cx));
+                    },
+                )))
+                .child(
+                    link("ach-imported-remove-no", tr!("Cancel").into()).on_click(cx.listener(move |this, _, _, cx| ask(this, false, cx))),
+                )
+        } else {
+            div().flex().child(
+                link("ach-imported-remove", tr!("Remove these achievements…").into())
+                    .on_click(cx.listener(move |this, _, _, cx| ask(this, true, cx))),
+            )
+        };
         div().flex().flex_col().gap(px(6.)).text_size(px(12.)).text_color(theme::ink_a(0.5)).child(line).child(links)
     }
 }
@@ -494,6 +515,9 @@ impl Render for AchievementsDialog {
             let app_id = set.as_ref().map(|s| s.external_id.clone()).unwrap_or_default();
             let pin = entry.as_ref().and_then(|e| e.game.local.clone());
             body = body.child(self.game_files_footer(&app_id, pin, cx));
+        }
+        if let Some(set) = set.as_ref().filter(|s| s.source == Source::Extension) {
+            body = body.child(self.imported_footer(set, cx));
         }
         if self.scroll.bounds().size.height <= px(0.) {
             cx.notify();

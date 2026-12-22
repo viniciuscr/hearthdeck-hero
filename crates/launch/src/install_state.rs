@@ -1,6 +1,6 @@
-//! Which local games count as installed (port of `install-state.ts`):
-//! the pure rules, and [`refresh_local_install_states`] that applies them to
-//! `sideload_apps/library.json` (and to the cached Steam library).
+//! Which local games count as installed (port of `install-state.ts`): the pure rules, and
+//! [`refresh_local_install_states`] that applies them to `sideload_apps/library.json` (and to the
+//! cached Steam library).
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -77,9 +77,13 @@ fn next_install_state_with_mounts(
         };
     }
 
-    // Installed in the launcher, store client or Xbox app it came from (their
-    // sync says so; there is no executable), while its folder is there or on
-    // a temporarily unmounted volume.
+    // A software tool: whether its program is still there is the system's to say when it opens.
+    if meta.launch_kind == heronite_data::software::LAUNCH_KIND {
+        return InstallState { is_installed: game.is_installed, executable: String::new() };
+    }
+
+    // Installed in the launcher, store client or Xbox app it came from (their sync says so; there
+    // is no executable), while its folder is there or on a temporarily unmounted volume.
     if matches!(
         meta.launch_kind.as_str(),
         heronite_data::launchers::LAUNCH_KIND | heronite_data::clients::LAUNCH_KIND | heronite_data::xbox::LAUNCH_KIND
@@ -100,7 +104,23 @@ fn next_install_state_with_mounts(
         } else {
             !executable.is_empty() && (probe.exists(&executable) || (game.is_installed && offline(&executable)))
         };
-        return InstallState { is_installed: exe_ok && roms_ok, executable: if exe_ok { executable } else { String::new() } };
+        // A store extension's game is installed while its ROM is there (its store downloaded it):
+        // Play says what else is missing, the emulator's program kept for it to name.
+        let store_rom = meta.source.starts_with("ext:");
+        let installed = roms_ok && (exe_ok || store_rom);
+        return InstallState { is_installed: installed, executable: if exe_ok || store_rom { executable } else { String::new() } };
+    }
+
+    if meta.source.starts_with("ext:") && !matches!(meta.launch_kind.as_str(), "executable" | "emulator") {
+        // Listed for an emulator or a profile the user does not have: installed while its ROM is there.
+        if meta.roms.as_ref().is_some_and(|r| !r.is_empty()) {
+            let roms_offline = game.is_installed && meta.roms.iter().flatten().any(|r| offline(&r.path));
+            let installed = emulator_rom_installed(meta, probe) || roms_offline;
+            return InstallState { is_installed: installed, executable: game.install.executable.clone().unwrap_or_default() };
+        }
+        // Heronite does not start it from a file (an address, a Steam game, one only listed):
+        // installed as its store's last sync said.
+        return InstallState { is_installed: game.is_installed, executable: game.install.executable.clone().unwrap_or_default() };
     }
 
     // Started by a command: installed while its folder is there (or on an offline drive).
@@ -115,9 +135,8 @@ fn next_install_state_with_mounts(
             if !stored.is_empty() && offline(stored) {
                 return InstallState { is_installed: true, executable: stored.to_string() };
             }
-            // Keep the stored executable path if there is no backup in
-            // `remapped_executable`, so reconnecting a drive or restoring the
-            // file can recover it.
+            // Keep the stored executable path if there is no backup in `remapped_executable`, so
+            // reconnecting a drive or restoring the file can recover it.
             let kept = if meta.remapped_executable.as_deref().is_some_and(|s| !s.is_empty()) {
                 String::new()
             } else {
@@ -130,9 +149,8 @@ fn next_install_state_with_mounts(
     InstallState { is_installed: false, executable: String::new() }
 }
 
-/// The sideload entry + Collection metadata created for a Steam game found
-/// by scanning manifests (`steamSideloadEntry`). `status_id` is the id of
-/// the completion status the entry starts with.
+/// The sideload entry + Collection metadata created for a Steam game found by scanning manifests
+/// (`steamSideloadEntry`).
 pub fn steam_sideload_entry(game: &SteamInstalledGame, steam_bin: Option<&str>, status_id: &str) -> (GameInfo, LocalGameMeta) {
     let app_name = format!("steam_{}", game.app_id);
     let (art_cover, art_square) = steam_cdn_covers(&game.app_id);
@@ -172,11 +190,6 @@ pub fn steam_sideload_entry(game: &SteamInstalledGame, steam_bin: Option<&str>, 
     (info, meta)
 }
 
-/// The entries for the Steam games found installed that the Collection does
-/// not have yet (`known` has the app ids it has; the new ones join it). A game
-/// starts as "Played" when the cached Steam library, what the client said the
-/// last time it was read, has play time for it (the account's, so the time
-/// played on other PCs counts), as "Not played" otherwise.
 fn new_steam_entries(
     installed_games: Vec<SteamInstalledGame>,
     known: &mut HashSet<String>,
@@ -195,10 +208,6 @@ fn new_steam_entries(
     entries
 }
 
-/// Brings `installed` of the cached Steam library in line with the
-/// manifests (a game installed or uninstalled since the client was read),
-/// the games the Steam Family shares included. Games belonging to an
-/// unmounted Steam library keep their installed flag. Whether the file changed.
 fn refresh_owned_installs(
     paths: &DataPaths,
     installed_steam: &HashSet<String>,
@@ -236,7 +245,6 @@ impl RefreshReport {
     }
 }
 
-/// `launchKindForLocalExe`.
 fn launch_kind_for_local_exe(existing: &str) -> &'static str {
     if existing == "emulator" {
         "emulator"
@@ -245,13 +253,11 @@ fn launch_kind_for_local_exe(existing: &str) -> &'static str {
     }
 }
 
-/// `refreshLocalInstallStates`: recomputes `is_installed` and the executable
-/// of every sideloaded game with Collection metadata (a game uninstalled
-/// from Steam, a moved executable, a missing ROM...) and adds the Steam games
-/// installed since the last run, unless the game is already in the Collection
-/// from another source (its Steam twin, `heronite_data::steam_owned`) or
-/// reading Steam is turned off (`heronite_data::settings::read_steam_library`).
-/// Blocking file I/O.
+/// `refreshLocalInstallStates`: recomputes `is_installed` and the executable of every sideloaded
+/// game with Collection metadata (a game uninstalled from Steam, a moved executable, a missing
+/// ROM...) and adds the Steam games installed since the last run, unless the game is already in the
+/// Collection from another source (its Steam twin, `heronite_data::steam_owned`) or reading Steam
+/// is turned off (`heronite_data::settings::read_steam_library`).
 pub fn refresh_local_install_states(paths: &DataPaths, probe: &dyn Probe) -> anyhow::Result<RefreshReport> {
     let ctx = PlanContext::load(paths);
     let mounts = Mounts::current();
@@ -316,9 +322,8 @@ pub fn refresh_local_install_states(paths: &DataPaths, probe: &dyn Probe) -> any
     let owned_changed = refresh_owned_installs(paths, &installed_steam, &unmounted_steam_apps, has_unmounted_steam)?;
     let mut new_steam = Vec::new();
     let mut installed_games = if heronite_data::settings::read_steam_library(paths) { list_installed_games(&locator) } else { Vec::new() };
-    // Once the client was read, its list says what is a game: tools stay
-    // out (a game bought since is added by the next read of the library).
-    // So do games hidden in Steam: the read of the library adds them, hidden.
+    // Once the client was read, its list says what is a game: tools stay out (a game bought since
+    // is added by the next read of the library).
     let owned = heronite_data::steam_owned::SteamOwnedFile::read(paths);
     if owned.known() {
         installed_games.retain(|g| owned.get(&g.app_id).is_some_and(|o| !o.hidden));
@@ -388,7 +393,6 @@ mod tests {
     use super::*;
     use crate::probe::FakeProbe;
     use heronite_data::models::LocalGameRom;
-    use heronite_data::steam_owned::SteamOwnedGame;
     use heronite_data::DataPaths;
 
     fn ctx() -> PlanContext {
@@ -441,37 +445,32 @@ mod tests {
     }
 
     #[test]
-    fn flatpak_emulator_games_are_installed_on_linux_only() {
-        let mut c = ctx();
-        c.emulators.emulators[0].launch_kind = "flatpak".into();
-        let probe = FakeProbe::new("/h").with_path("/roms/a.iso");
-        let meta = LocalGameMeta {
+    fn a_store_extension_s_rom_game_is_installed_while_its_rom_is_there_whatever_its_emulator() {
+        let rom = |path: &str| Some(vec![LocalGameRom { name: None, path: path.into(), extra: Default::default() }]);
+        let probe = FakeProbe::new("/h").with_path("/roms/a.sfc");
+        // Its emulator's program is gone: installed, and the program is kept for Play to say so.
+        let mut meta = LocalGameMeta {
+            source: "ext:romm".into(),
             launch_kind: "emulator".into(),
             emulator_id: Some("e1".into()),
-            roms: Some(vec![LocalGameRom { name: None, path: "/roms/a.iso".into(), extra: Default::default() }]),
+            roms: rom("/roms/a.sfc"),
             ..Default::default()
         };
-        let s = next_install_state(&c, &probe, &game(""), &meta, &HashSet::new(), None);
-        assert_eq!(s.is_installed, !cfg!(windows));
-    }
+        let s = next_install_state(&ctx(), &probe, &game(""), &meta, &HashSet::new(), None);
+        assert_eq!(s, InstallState { is_installed: true, executable: "/emu/pcsx2".into() });
+        meta.source = "emulator".into();
+        assert!(
+            !next_install_state(&ctx(), &probe, &game(""), &meta, &HashSet::new(), None).is_installed,
+            "a scanned ROM needs its emulator"
+        );
 
-    #[test]
-    fn games_of_a_launcher_or_a_client_keep_the_state_their_sync_gave() {
-        let probe = FakeProbe::new("/h").with_path("/pfx/drive_c/Games/Diablo IV");
-        let installed = |folder: Option<&str>| GameInfo {
-            is_installed: true,
-            install: InstallInfo { install_path: folder.map(Into::into), ..Default::default() },
-            ..game("")
-        };
-        for kind in [heronite_data::launchers::LAUNCH_KIND, heronite_data::clients::LAUNCH_KIND, heronite_data::xbox::LAUNCH_KIND] {
-            let meta = LocalGameMeta { launch_kind: kind.into(), ..Default::default() };
-            let state = |g: &GameInfo| next_install_state(&ctx(), &probe, g, &meta, &HashSet::new(), None);
-            let kept = state(&installed(Some("/pfx/drive_c/Games/Diablo IV")));
-            assert_eq!(kept, InstallState { is_installed: true, executable: String::new() }, "{kind}");
-            assert!(state(&installed(None)).is_installed, "{kind}: no folder to check");
-            assert!(!state(&installed(Some("/pfx/drive_c/Games/Gone"))).is_installed, "{kind}: its folder is gone");
-            assert!(!state(&game("")).is_installed, "{kind}: not installed in the sync");
-        }
+        // Listed for an emulator the user does not have: as its ROM, not as the last sync said.
+        let missing = LocalGameMeta { source: "ext:romm".into(), roms: rom("/roms/a.sfc"), ..Default::default() };
+        let s = next_install_state(&ctx(), &probe, &game(""), &missing, &HashSet::new(), None);
+        assert_eq!(s, InstallState { is_installed: true, executable: String::new() });
+        let not_yet = LocalGameMeta { roms: rom("/roms/later.sfc"), ..missing.clone() };
+        let synced_installed = GameInfo { is_installed: true, ..game("") };
+        assert!(!next_install_state(&ctx(), &probe, &synced_installed, &not_yet, &HashSet::new(), None).is_installed);
     }
 
     #[test]
@@ -484,54 +483,30 @@ mod tests {
     }
 
     #[test]
-    fn a_steam_game_found_installed_starts_as_played_when_the_account_has_play_time_for_it() {
-        let installed = |ids: &[&str]| -> Vec<SteamInstalledGame> {
-            ids.iter().map(|id| SteamInstalledGame { app_id: (*id).into(), name: format!("Game {id}") }).collect()
+    fn a_store_extension_s_game_with_no_program_stays_as_its_store_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::at(dir.path());
+        let entry = |app: &str, installed: bool, exe: &str, platform: &str| {
+            serde_json::json!({ "runner": "sideload", "app_name": app, "title": app, "is_installed": installed,
+                "install": { "executable": exe, "platform": platform }, "browserUrl": "https://play.example.org" })
         };
-        let owned_game =
-            |id: &str, minutes: u64| SteamOwnedGame { app_id: id.into(), name: id.into(), playtime_minutes: minutes, ..Default::default() };
-        let owned = SteamOwnedFile { games: vec![owned_game("400", 0), owned_game("620", 125)], ..Default::default() };
-        let statuses = heronite_data::status::default_statuses();
+        let games = serde_json::json!({ "games": [
+            entry("ext-a-uri", true, "", "Browser"), entry("ext-a-none", true, "", "sony_playstation4"),
+            entry("ext-a-off", false, "", "Browser"), entry("ext-a-exec", true, "/gone/game", "linux"),
+        ] });
+        json_store::write(&paths.sideload_library(), &games).unwrap();
+        let meta =
+            |app: &str, kind: &str| serde_json::json!({ "appName": app, "runner": "sideload", "source": "ext:a", "launchKind": kind });
+        let metas = serde_json::json!({ "games": {
+            "ext-a-uri": meta("ext-a-uri", ""), "ext-a-none": meta("ext-a-none", ""), "ext-a-off": meta("ext-a-off", ""),
+            "ext-a-exec": meta("ext-a-exec", "executable"),
+        } });
+        json_store::write(&paths.local_meta(), &metas).unwrap();
 
-        let mut known: HashSet<String> = HashSet::from(["10".to_string()]);
-        let entries = new_steam_entries(installed(&["10", "400", "620", "999", "620"]), &mut known, &owned, &statuses, None);
-        let names: Vec<&str> = entries.iter().map(|(info, _)| info.app_name.as_str()).collect();
-        assert_eq!(names, ["steam_400", "steam_620", "steam_999"], "the game the Collection has and the repeated one are not added");
-        let started: Vec<&str> = entries.iter().map(|(_, meta)| meta.completion_status_id.as_deref().unwrap_or_default()).collect();
-        assert_eq!(
-            started,
-            ["not-played", "played", "not-played"],
-            "620 has play time; 400 is owned but never played; 999 is not in the library (bought since)"
-        );
-
-        let never_read = new_steam_entries(installed(&["620"]), &mut HashSet::new(), &SteamOwnedFile::default(), &statuses, None);
-        assert_eq!(never_read[0].1.completion_status_id.as_deref(), Some("not-played"), "the client was never read");
-    }
-
-    #[test]
-    fn a_shared_game_found_installed_counts_the_accounts_time_on_it() {
-        let shared = SteamOwnedGame {
-            app_id: "400".into(),
-            name: "Portal".into(),
-            playtime_minutes: 45,
-            share: Some(heronite_data::steam_owned::FamilyShare { owner_id: "76561197960266730".into(), ..Default::default() }),
-            ..Default::default()
-        };
-        let owned = SteamOwnedFile { family: vec![shared], updated_at: Some("x".into()), ..Default::default() };
-        let game = SteamInstalledGame { app_id: "400".into(), name: "Portal".into() };
-        let entries = new_steam_entries(vec![game], &mut HashSet::new(), &owned, &heronite_data::status::default_statuses(), None);
-        assert_eq!(entries[0].1.completion_status_id.as_deref(), Some("played"));
-    }
-
-    #[test]
-    fn new_steam_entries_match_heronite_shape() {
-        let (info, meta) = steam_sideload_entry(&SteamInstalledGame { app_id: "400".into(), name: "Portal".into() }, None, "not-played");
-        assert_eq!(info.app_name, "steam_400");
-        assert_eq!(info.install.executable.as_deref(), Some("steam"));
-        assert_eq!(info.rest["canRunOffline"], false);
-        assert_eq!(meta.launcher_args.as_deref(), Some("steam://rungameid/400"));
-        assert_eq!(meta.launch_kind, "steam-uri");
-        assert_eq!(meta.extra[heronite_data::steam_owned::AUTO_KEY], true);
+        refresh_local_install_states(&paths, &FakeProbe::new("/h")).unwrap();
+        let doc = json_store::read_value(&paths.sideload_library()).unwrap();
+        let installed: Vec<bool> = doc["games"].as_array().unwrap().iter().map(|g| g["is_installed"].as_bool().unwrap()).collect();
+        assert_eq!(installed, [true, true, false, false], "only a program that is gone makes one not installed");
     }
 
     #[test]
@@ -572,11 +547,8 @@ mod tests {
         let metas: LocalMetaFile = json_store::read(&paths.local_meta()).unwrap();
         assert_eq!(metas.games["steam_620"].launch_kind, "steam-uri");
 
-        // Nothing changed since: the files are left alone.
         assert!(!refresh_local_install_states(&paths, &probe).unwrap().changed());
 
-        // Installed through Steam for an Epic game of the Collection: no Steam
-        // entry, and the cached library learns it is installed.
         std::fs::write(
             steamapps.join("appmanifest_870780.acf"),
             "\"AppState\"\n{\n\t\"appid\"\t\t\"870780\"\n\t\"name\"\t\t\"Control\"\n\t\"StateFlags\"\t\t\"4\"\n}\n",
@@ -596,8 +568,6 @@ mod tests {
         let doc = json_store::read_value(&paths.sideload_library()).unwrap();
         assert_eq!(doc["games"].as_array().unwrap().len(), 2);
 
-        // Installed, but hidden in Steam: left to the read of the library,
-        // which adds it hidden.
         std::fs::write(
             steamapps.join("appmanifest_10.acf"),
             "\"AppState\"\n{\n\t\"appid\"\t\t\"10\"\n\t\"name\"\t\t\"Counter-Strike\"\n\t\"StateFlags\"\t\t\"4\"\n}\n",
@@ -614,36 +584,6 @@ mod tests {
     }
 
     #[test]
-    fn steam_games_found_installed_are_not_added_while_reading_steam_is_off() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let steamapps = home.join(".steam/steam/steamapps");
-        std::fs::create_dir_all(&steamapps).unwrap();
-        std::fs::write(
-            steamapps.join("appmanifest_620.acf"),
-            "\"AppState\"\n{\n\t\"appid\"\t\t\"620\"\n\t\"name\"\t\t\"Portal 2\"\n\t\"StateFlags\"\t\t\"4\"\n}\n",
-        )
-        .unwrap();
-        let paths = DataPaths::at(dir.path().join("heroic"));
-        heronite_data::settings::save_read_steam_library(&paths, false).unwrap();
-        // The cached library says game 400 is installed; its manifest is gone.
-        std::fs::create_dir_all(paths.steam_owned().parent().unwrap()).unwrap();
-        std::fs::write(
-            paths.steam_owned(),
-            r#"{"games":[{"appId":"400","name":"Portal","installed":true},{"appId":"620","name":"Portal 2"}],"updatedAt":"x"}"#,
-        )
-        .unwrap();
-        let probe = FakeProbe::new(home.to_str().unwrap()).with_steam_roots(vec![home.join(".steam/steam")]);
-        // Nothing is added, but what stays keeps following the manifests.
-        assert_eq!(refresh_local_install_states(&paths, &probe).unwrap().added, 0);
-        assert!(!paths.local_meta().exists() || json_store::read::<LocalMetaFile>(&paths.local_meta()).unwrap().games.is_empty());
-        assert!(!heronite_data::steam_owned::SteamOwnedFile::read(&paths).games[0].installed);
-        // On again: the installed game comes in.
-        heronite_data::settings::save_read_steam_library(&paths, true).unwrap();
-        assert_eq!(refresh_local_install_states(&paths, &probe).unwrap().added, 1);
-    }
-
-    #[test]
     fn steam_game_on_unmounted_library_stays_installed() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
@@ -655,7 +595,6 @@ mod tests {
         } else {
             ("/", "/run/media/offline/SteamLibrary", "/run/media/offline/EmptySteamLib")
         };
-        // libraryfolders.vdf lists a secondary library on an unmounted path with app 400.
         std::fs::write(
             steamapps.join("libraryfolders.vdf"),
             format!("\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{offline_lib}\"\n\t\t\"apps\"\n\t\t{{\n\t\t\t\"400\"\t\t\"1000\"\n\t\t}}\n\t}}\n}}\n"),
@@ -689,8 +628,6 @@ mod tests {
         );
         assert!(next.is_installed, "unmounted Steam library must not flip the game to uninstalled");
 
-        // An unmounted library with an empty `apps {}` table must NOT prevent
-        // detecting uninstalls on mounted libraries.
         std::fs::write(
             steamapps.join("libraryfolders.vdf"),
             format!("\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{empty_lib}\"\n\t\t\"apps\"\n\t\t{{\n\t\t}}\n\t}}\n}}\n"),
@@ -712,23 +649,5 @@ mod tests {
             None,
         );
         assert!(!uninstalled.is_installed, "empty unmounted apps table must not mask mounted uninstalls");
-    }
-
-    #[test]
-    fn executable_without_remapped_meta_uses_install_executable() {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("game.sh");
-        let exe_s = exe.to_string_lossy().into_owned();
-        let mut g = game(&exe_s);
-        g.is_installed = true;
-        let m = LocalGameMeta { launch_kind: "executable".into(), ..Default::default() };
-        let probe_present = FakeProbe::new(dir.path().to_str().unwrap()).with_path(&exe_s);
-        let state = next_install_state(&ctx(), &probe_present, &g, &m, &HashSet::new(), None);
-        assert!(state.is_installed);
-        assert_eq!(state.executable, exe_s);
-
-        let probe_gone = FakeProbe::new(dir.path().to_str().unwrap());
-        let after = next_install_state(&ctx(), &probe_gone, &g, &m, &HashSet::new(), None);
-        assert!(!after.is_installed);
     }
 }

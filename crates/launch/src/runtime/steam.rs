@@ -1,7 +1,4 @@
 //! Steam games: open the `steam://` URI and follow the game through Steam's logs.
-//! On Windows the game's scripts run before and after, and its programs
-//! alongside while it runs (see [`crate::steam_extras`]); Steam still starts
-//! the game itself.
 
 use heronite_i18n::tr;
 use std::cell::RefCell;
@@ -18,7 +15,7 @@ use crate::log_writer::GameLog;
 use crate::plan::SteamExtras;
 use crate::playtime_watch::{wait_for_steam_session, LogMarks, SteamWaitOutcome, SteamWaitSources};
 use crate::prepare::Notice;
-use crate::procs::processes_matching;
+use crate::procs::{processes_matching, Procs};
 use crate::record;
 use crate::settings::GlobalSettings;
 use crate::steam::{KEY_CLOSE_AFTER_GAME, KEY_START_SILENT};
@@ -142,9 +139,6 @@ pub(super) fn run_steam(
                 log.info("Steam is preparing the game (update, shaders, or setup); waiting for it to finish");
             }
             // Windows has no other way to ask Steam than the one that was used.
-            // A silent launch invokes the Steam client directly and handles
-            // quick exits and desktop fallback itself (`open_steam_silent`),
-            // so the delivery check does not re-open Steam without `-silent`.
             if cfg!(unix) && !silent_steam && !checked_delivery && sent_at.elapsed() >= shared.cfg.steam.delivery_check {
                 checked_delivery = true;
                 if !steam_got_uri(shared, &marks, uri, opened_steam) {
@@ -196,10 +190,6 @@ pub(super) fn run_steam(
     }
 }
 
-/// Whether Steam got `uri` (some time after it was sent). A running Steam
-/// logs every URL it executes; a Steam this launch opened gets the URI on its
-/// command line, so it got it once its client runs. Without any Steam log
-/// there is nothing to tell, so it counts as received.
 fn steam_got_uri(shared: &Shared, marks: &LogMarks, uri: &str, opened_steam: bool) -> bool {
     if opened_steam {
         return shared.steam.client_running(&*shared.procs);
@@ -208,9 +198,20 @@ fn steam_got_uri(shared: &Shared, marks: &LogMarks, uri: &str, opened_steam: boo
     files.is_empty() || marks.steam_received(&files, uri)
 }
 
-/// Whether the game is gone after its tracking stopped: Stop in the app ends
-/// its processes too (they get the grace period), so its programs alongside
-/// close with it; tracking dropped while the game runs leaves them running.
+/// The processes of the game `app_id` when a Flatpak Steam runs `pids` (what its log names): it
+/// starts its games through Flatpak's portal, in a sandbox beside its own, so they do not descend
+/// from those. They share its process ids and carry the app's id in their environment.
+pub(super) fn flatpak_game_pids(procs: &dyn Procs, pids: &[u32], app_id: &str) -> Vec<u32> {
+    let sandbox = procs.sandboxed_steam_pids();
+    if !sandbox.values().any(|p| pids.contains(p)) {
+        return Vec::new();
+    }
+    let mut game: Vec<u32> =
+        sandbox.into_values().filter(|p| !pids.contains(p) && procs.env_var(*p, "SteamAppId").as_deref() == Some(app_id)).collect();
+    game.sort_unstable();
+    game
+}
+
 fn game_gone(shared: &Shared, control: &Control) -> bool {
     let pids: Vec<u32> = control.steam_pids.lock().unwrap().iter().copied().collect();
     let deadline = Instant::now() + shared.cfg.kill_grace;
@@ -225,9 +226,9 @@ fn game_gone(shared: &Shared, control: &Control) -> bool {
     }
 }
 
-/// Closes Steam (opened for `title`, which just ended) when the setting asks
-/// for it, unless it is still needed: another Steam game this app follows, or
-/// any game Steam runs (its `reaper`), started from Steam itself meanwhile.
+/// Closes Steam (opened for `title`, which just ended) when the setting asks for it, unless it is
+/// still needed: another Steam game this app follows, or any game Steam runs (its `reaper`),
+/// started from Steam itself meanwhile.
 pub(super) fn close_steam(shared: &Shared, title: &str) {
     if !GlobalSettings::load(&shared.paths).flag(KEY_CLOSE_AFTER_GAME) || !shared.steam.client_running(&*shared.procs) {
         return;

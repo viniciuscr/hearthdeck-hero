@@ -1,33 +1,26 @@
-//! `header.collection__header`: 42px. Left, over the list column: ☰, the
-//! search pill and the View button (its menu is `view_menu/`, its hover
-//! arrow shows or hides the quick toolbar); then the quick toolbar when on and
-//! there is room, and the active filters it does not already show; right: the view switches
-//! and the metadata pill (refresh is on the ☰ menu's Collection row).
-
 use std::time::Duration;
 
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::{FacetKind, InstallFilter};
+use heronite_package::ui_parts::UiPart;
 
 use super::view_menu::Pick;
 use super::CollectionView;
 use crate::icons::Icon;
 use crate::theme;
 use crate::ui::dropdown::{dropdown, Align, PART_BUTTON};
+use crate::ui::hidden_parts::hidden;
 use crate::ui::window_controls;
 use crate::ui::{icon, tool_button_base};
 use heronite_i18n::tr;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Menu {
-    /// Show / sort / group / filter.
     View,
     Nav,
-    /// The downloads pill's queue.
     Downloads,
-    /// The update pill's release and actions.
     Update,
     /// The Steam pill's restart (`steam_pill.rs`).
     Steam,
@@ -99,19 +92,16 @@ impl CollectionView {
         if self.open_menu != Some(menu) {
             self.open_menu = Some(menu);
             self.menu_parts = PART_BUTTON;
-            self.nav_addons = 0;
-            self.nav_addons_close = None;
+            self.nav_flyout_parts = 0;
+            self.nav_flyout_close = None;
             // A menu closed under the pointer saw no hover end.
-            self.pages.collection_hovered = false;
+            self.pages.nav_hovered = None;
         }
         self.menu_open = None;
         self.menu_close = None;
         cx.notify();
     }
 
-    /// `part`: which piece of the dropdown changed hover (see
-    /// `ui::dropdown::PART_*`). Opens after [`OPEN_DELAY`] on the button and
-    /// closes 180ms after the last part is left.
     pub(super) fn menu_hover(&mut self, menu: Menu, part: u8, hovered: bool, cx: &mut Context<Self>) {
         if hovered {
             if self.open_menu != Some(menu) {
@@ -170,9 +160,6 @@ impl CollectionView {
         )
     }
 
-    /// "Show hidden games": persists the flag and reloads the library with or
-    /// without the games hidden in Heroic. Behind a PIN, turning it on asks
-    /// for the PIN first; turning it off locks them again.
     pub(super) fn set_show_hidden(&mut self, on: bool, cx: &mut Context<Self>) {
         use crate::services::hidden_lock as lock;
         if !on {
@@ -232,7 +219,7 @@ impl CollectionView {
 
     /// Whether the View menu hides any game (its button turns accent).
     fn view_filtered(&self) -> bool {
-        self.ui.active_filters() > 0 || self.ui.show_hidden
+        self.filters_on() > 0 || self.ui.show_hidden
     }
 
     /// The View button and its menu (show / sort / group / filter).
@@ -253,8 +240,6 @@ impl CollectionView {
         self.hover_dropdown(Menu::View, view_btn, Align::Left, |this, cx| this.view_menu(cx), cx)
     }
 
-    /// The canvas that measures the lane of the quick toolbar (it notifies
-    /// only when the lane's width changes).
     fn quick_lane_watch(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let measured = self.toolbar.width.clone();
         let entity = cx.entity_id();
@@ -271,12 +256,14 @@ impl CollectionView {
         .size_full()
     }
 
-    /// One piece of the header on its own, for a desktop theme's
-    /// `layouts/shell.xml` (`nav.menu_button`, `search.box`...), `w` px of
-    /// room. `None`: nothing to show now (no pill is up, no filter is set).
     pub(super) fn header_widget(&mut self, id: &str, w: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if crate::ui::hidden_parts::widget_hidden(id) {
+            return None;
+        }
         Some(match id {
             "nav.menu_button" => self.nav_dropdown(cx).into_any_element(),
+            // The theme's layout gives the tabs their room.
+            "nav.tabs" => self.nav_tabs_strip(&self.nav_tabs(), w, window, cx)?.el,
             "search.box" => div().flex().flex_none().w(px(w.clamp(180., 360.))).child(self.search_box(window, cx)).into_any_element(),
             "view.filter_button" => self.view_dropdown(cx).into_any_element(),
             "view.quick_toolbar" => {
@@ -337,23 +324,48 @@ impl CollectionView {
         if self.ui.ext_slots != shared {
             self.ui.ext_slots = shared;
         }
-        crate::ui::hui::pictures::sync_library(self.lib.as_ref(), &self.cover_chains, cx);
-        let view = self.view_dropdown(cx);
-        let view = self.view_button_group(view, cx);
+        crate::ui::hui::pictures::sync_library(self.lib.as_ref(), &self.art, cx);
+        // `[interface] hide` and `[[contributes.hide]]` take these away.
+        let (quick_on, pills) = (!hidden(UiPart::QuickToolbar), !hidden(UiPart::StatusPills));
+        let view = (!hidden(UiPart::FilterButton)).then(|| {
+            let view = self.view_dropdown(cx);
+            self.view_button_group(view, cx)
+        });
         let (nav, search, onboarding) = (self.nav_dropdown(cx), self.search_box(window, cx), self.onboarding_button(cx));
         // Spans the list column (up to its border) so the search reads as
-        // the list's own.
-        let left = self.header_left((list_w - 24.).max(300.), move |el, t| el.child(nav).child(search).child(view(t)));
+        // the list's own; the tabs (`nav_tabs`), when there are any, come
+        // between the ☰ button and the search and widen it by their own.
+        let left_w = (list_w - 24.).max(300.);
+        let tabs = self.nav_tabs();
+        let strip = self.header_tabs(&tabs, left_w, window, cx);
+        let strip_w = strip.as_ref().map_or(0., |s| s.width + 6.);
+        let strip = strip.map(|s| s.el);
+        let left =
+            self.header_left(left_w + strip_w, move |el, t| el.child(nav).children(strip).child(search).children(view.map(|v| v(t))));
         let widths = self.quick_widths(window);
         // "Getting started" follows the quick controls in their lane.
         let reserved = if onboarding.is_some() { f32::from(theme::TOOL_BTN) + super::toolbar::GAP } else { 0. };
-        let shown = self.quick_fit(&widths, &self.chip_widths(window), reserved);
-        let chips = self.filter_chips(shown, window, cx);
-        let quick = self.quick_toolbar(shown.controls, &widths, window, cx);
-        let pins = self.pinned_groups(shown.pins, &widths, window, cx);
+        // With no quick toolbar, no chip is shown there instead.
+        let shown = if quick_on { self.quick_fit(&widths, &self.chip_widths(window), reserved) } else { super::toolbar::Shown::default() };
+        let chips = if hidden(UiPart::FilterChips) { Vec::new() } else { self.filter_chips(shown, window, cx) };
+        let quick = self.quick_toolbar(shown.controls, &widths, window, cx).filter(|_| quick_on);
+        let pins = self.pinned_groups(shown.pins, &widths, window, cx).filter(|_| quick_on);
         // This flex lane has zero basis and min-width: its children cannot
-        // change its allocation. Notify only when that allocation changes.
+        // change its allocation.
         let watch = self.quick_lane_watch(cx);
+
+        let right: Vec<AnyElement> = [self.ffmpeg_pill(cx), self.steam_pill(cx), self.update_pill(cx), self.downloads_pill(window, cx)]
+            .into_iter()
+            .flatten()
+            .filter(|_| pills)
+            .map(IntoElement::into_any_element)
+            .chain(if pills { self.ext_status_pills() } else { Vec::new() })
+            .chain(self.ext_header_actions_row(cx))
+            .chain((!hidden(UiPart::ModeSwitch)).then(|| self.view_mode_controls(window, cx).into_any_element()))
+            .chain(self.metadata_pill(window, cx).filter(|_| pills).map(IntoElement::into_any_element))
+            .chain(window_controls::controls(window, cx).map(IntoElement::into_any_element))
+            .collect();
+        let measured = !tabs.is_empty();
 
         div()
             .relative()
@@ -390,19 +402,12 @@ impl CollectionView {
                         .children(chips.into_iter().map(|chip| chip.occlude())),
                     ),
             )
-            .children(self.ffmpeg_pill(cx))
-            .children(self.steam_pill(cx))
-            .children(self.update_pill(cx))
-            .children(self.downloads_pill(window, cx))
-            .children(self.ext_status_pills())
-            .children(self.ext_header_actions_row(cx))
-            .child(self.view_mode_controls(window, cx))
-            .children(self.metadata_pill(window, cx))
-            .children(window_controls::controls(window, cx))
+            // With tabs, the header and what follows the middle lane are
+            // measured for the room the tabs have; without, it is as it was.
+            .when(measured, |h| h.child(self.header_watch(cx)))
+            .map(|h| if measured { h.child(self.header_right(right, cx)) } else { h.children(right) })
     }
 
-    /// Extension `shell.header.actions`: capped at 2 visible icon buttons, with
-    /// an overflow `…` dropdown when more actions are contributed.
     fn ext_header_actions_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use crate::ui::hui::{cached_manifests, contribution_slot, eval_ext_when, ext_icon, Contribution, ExtWhenGame};
         let manifests = cached_manifests();
@@ -490,10 +495,6 @@ impl CollectionView {
         Some(row.into_any_element())
     }
 
-    /// The `shell` widgets of the extensions, live (their surface), each in
-    /// a compact box of the header's height and at most a pill wide: they sit
-    /// with the header actions, where a theme's shell has its
-    /// `ext.region.header_actions` (or the app's own header).
     fn ext_shell_widgets(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use crate::ui::hui::widgets::{widget_view, WidgetShown};
         use crate::ui::hui::{cached_manifests, contribution_slot, Contribution};
@@ -521,8 +522,6 @@ impl CollectionView {
             .collect()
     }
 
-    /// Extension `shell.status.pills`: compact header pills for active
-    /// extension background jobs.
     fn ext_status_pills(&self) -> Vec<AnyElement> {
         let jobs = crate::ui::hui::active_jobs();
         jobs.into_iter()
@@ -556,8 +555,6 @@ impl CollectionView {
         self.view_tokens().into_iter().map(|(kind, choice)| (choice.pick, chip_width(kind, &choice.label, window))).collect()
     }
 
-    /// One removable chip per filter the View menu has set, except those the
-    /// quick toolbar's `shown` controls and pins already carry.
     fn filter_chips(&self, shown: super::toolbar::Shown, window: &Window, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
         self.view_tokens()
             .into_iter()
@@ -572,8 +569,6 @@ impl CollectionView {
             .collect()
     }
 
-    /// 32px pill: faint fill, brighter with an accent ring while focused;
-    /// a clear button once something is typed.
     fn search_box(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let focused = self.search_input.read(cx).focus_handle(cx).is_focused(window);
         let has_text = !self.search.is_empty();
@@ -628,8 +623,6 @@ impl CollectionView {
     }
 }
 
-/// Active filter in the header: faint pill, `kind` muted before the value;
-/// clicking it removes the filter.
 fn chip_width(kind: Option<&str>, label: &str, window: &Window) -> f32 {
     (35. + super::toolbar::text_width(label, window) + kind.map_or(0., |k| super::toolbar::text_width(k, window) + 6.)).min(220.)
 }
@@ -663,22 +656,15 @@ impl CollectionView {
         self.navigate(crate::pages::Page::Settings, window, cx);
     }
 
-    /// Hands the Settings page what it needs from the Collection (the
-    /// settings already loaded and the focused game's stage artwork).
     pub(super) fn offer_settings_data(&self, cx: &mut Context<Self>) {
         let Some(lib) = self.lib.as_ref() else { return };
-        let chain = self.selected.as_ref().and_then(|k| self.stage_chains.get(k).cloned()).unwrap_or_default();
+        let chain = self.selected.as_ref().map(|k| self.art.stage(k)).unwrap_or_default();
         crate::pages::settings::offer(lib.settings.clone(), chain, self.library_offer(), cx);
     }
 
     /// The library and its art, for the Settings page's Storage section.
     pub(super) fn library_offer(&self) -> Option<crate::pages::settings::LibraryOffer> {
         let lib = self.lib.clone()?;
-        Some(crate::pages::settings::LibraryOffer {
-            lib,
-            chains: (*self.cover_chains).clone(),
-            stages: self.stage_chains.clone(),
-            wide: self.family_chains.wide.clone(),
-        })
+        Some(crate::pages::settings::LibraryOffer { lib, art: self.art.clone() })
     }
 }

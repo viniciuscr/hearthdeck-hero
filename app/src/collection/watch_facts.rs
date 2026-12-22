@@ -72,7 +72,7 @@ pub(super) fn facts_line(space: Space, g: &CollectionGame) -> String {
             // The year, or the range a series prints ("2011–2019").
             let year = release_year(g)
                 .map(|year| year.to_string())
-                .or_else(|| g.details.release_date.as_deref().map(str::trim).filter(|date| !date.is_empty()).map(str::to_owned));
+                .or_else(|| g.release_date().map(str::trim).filter(|date| !date.is_empty()).map(str::to_owned));
             facts.extend(year);
         }
     }

@@ -62,7 +62,8 @@ fn slot_of(after: Option<Section>) -> Slot {
         None => Slot::Before,
         Some(Section::Overview) => Slot::AfterOverview,
         Some(Section::Screenshots | Section::Media) => Slot::AfterImages,
-        Some(Section::Details) => Slot::AfterFacts,
+        // A film has no How Long To Beat block: what sits after it follows the facts.
+        Some(Section::Details | Section::Hltb) => Slot::AfterFacts,
         Some(_) => Slot::End,
     }
 }
@@ -147,6 +148,8 @@ fn is_scalar(value: &serde_json::Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{published, slot_of, Slot};
     use heronite_data::appearance::Section;
     use heronite_themes::ExtThemeData;
@@ -155,11 +158,11 @@ mod tests {
     fn only_the_extensions_with_a_value_for_the_title_get_a_block() {
         let mut data = ExtThemeData::default();
         for ext in ["steam-news", "quiet", "lister"] {
-            data.installed.insert(ext.to_owned());
+            Arc::make_mut(&mut data.installed).insert(ext.to_owned());
         }
         data.game.insert("steam-news.headline".into(), serde_json::json!("Patch 1.2"));
         data.game.insert("quiet.nested.value".into(), serde_json::json!("still a line"));
-        data.global.insert("lister.rows".into(), serde_json::json!([1, 2]));
+        Arc::make_mut(&mut data.global).insert("lister.rows".into(), serde_json::json!([1, 2]));
         assert_eq!(
             published(&data),
             ["quiet", "steam-news"],
@@ -170,8 +173,8 @@ mod tests {
     #[test]
     fn a_colour_is_not_a_line_either() {
         let mut data = ExtThemeData::default();
-        data.installed.insert("palette".to_owned());
-        data.colors.insert("palette.accent".into(), "#ff8800".into());
+        Arc::make_mut(&mut data.installed).insert("palette".to_owned());
+        Arc::make_mut(&mut data.colors).insert("palette.accent".into(), "#ff8800".into());
         assert!(published(&data).is_empty(), "a colour styles the page, it is not a value to print");
     }
 

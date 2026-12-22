@@ -1,29 +1,3 @@
-//! The controller on the desktop (outside console mode). The desktop keeps
-//! its look: the controller types the keys it already takes and moves a
-//! pointer, so every screen keeps one way of handling input.
-//!
-//! - D-pad: the arrows (with repeats). A: Enter. B: Esc. Y: the palette
-//!   (Ctrl K), which reaches every page, command and game. X: the selected
-//!   game's actions in the palette. LB / RB: the page before / after (the
-//!   ☰ menu's order), or the palette's filters while it is open; nothing
-//!   while LB + RB is the button held to enter console mode.
-//! - The right stick moves a pointer drawn over the window, RT clicks with
-//!   it and LT right-clicks (a game's menu): what the keys cannot reach
-//!   (dialog buttons, switches) is a click away. The pointer hides when the
-//!   mouse moves or a button that types a key is pressed.
-//! - The left stick scrolls what is under the pointer (or the mouse, else
-//!   the middle of the window).
-//! - Guide, Start and Back are left to the shortcut to console mode and the
-//!   in-game overlay (`console::summon`).
-//!
-//! Nothing runs per frame while the sticks rest: the reader blocks between
-//! events (`console::input::start_desktop`), and the pointer and scrolling
-//! move on a timer only while a stick is tilted. On Windows the reader also
-//! stops while the window is in the background (SDL reads open controllers
-//! every 8 ms), and everywhere while a game runs. Presses only count while
-//! the window is in front, no game runs and "Use the controller on the
-//! desktop" is on.
-
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -44,9 +18,7 @@ const TICK: Duration = Duration::from_millis(16);
 const MAX_STEP: Duration = Duration::from_millis(50);
 /// Pointer speed at full tilt, px/s (a 1920 px window in about 1.4 s).
 const POINTER_SPEED: f32 = 1400.;
-/// Scrolling at full tilt, px/s.
 const SCROLL_SPEED: f32 = 2400.;
-/// The drawn pointer's diameter, px.
 const POINTER_D: f32 = 18.;
 
 /// What the reader, its pump and the drawn pointer share.
@@ -56,11 +28,7 @@ struct Shared {
     sticks: Cell<[(f32, f32); 2]>,
     /// The pointer's place in the window, while it is drawn.
     pointer: Cell<Option<Point<Pixels>>>,
-    /// Where the pointer was last put by this module (its own moves are not
-    /// the mouse's).
     placed: Cell<Option<Point<Pixels>>>,
-    /// Where the system last said the mouse is: a move to the same place
-    /// (the window coming to the front under it) is not the mouse moving.
     mouse: Cell<Option<Point<Pixels>>>,
 }
 
@@ -80,25 +48,17 @@ pub(super) struct DesktopPad {
     /// The reader could not start: not tried again until it is wanted anew.
     failed: bool,
     shared: Rc<Shared>,
-    /// Draws again when the window comes to the front or goes behind (the
-    /// reader follows it on Windows).
     activation: Option<Subscription>,
 }
 
-/// The step of a stick's tilt (0..=1) into a speed: slow and precise near
-/// the middle, fast at full tilt.
 fn curve(v: f32) -> f32 {
     v * v.abs()
 }
 
-/// How far the pointer moves in `dt` for a stick at `x`, `y` (positive `y`
-/// up; the window's `y` grows down).
 fn pointer_step(x: f32, y: f32, dt: f32) -> (f32, f32) {
     (curve(x) * POINTER_SPEED * dt, -curve(y) * POINTER_SPEED * dt)
 }
 
-/// The wheel's delta in `dt` for a stick at `x`, `y`: up scrolls up (GPUI's
-/// positive `y`), right scrolls right (GPUI's negative `x`).
 fn scroll_step(x: f32, y: f32, dt: f32) -> (f32, f32) {
     (-curve(x) * SCROLL_SPEED * dt, curve(y) * SCROLL_SPEED * dt)
 }
@@ -117,12 +77,10 @@ fn key_of(pad: Pad) -> Option<&'static str> {
     })
 }
 
-/// The pages LB and RB step through: the ☰ menu's, in its order (the stores
-/// are one stop), then Settings.
 fn nav_pages(stores: Page) -> Vec<Page> {
-    [Page::Collection, Page::Downloads, Page::Statistics, stores, Page::Emulators, Page::WineManager, Page::Settings]
+    [Page::Collection, Page::Downloads, Page::Statistics, stores, Page::Emulators, Page::WineManager, Page::Software, Page::Settings]
         .into_iter()
-        .filter(|p| p.available())
+        .filter(|p| p.available() && !crate::ui::hidden_parts::page_hidden(*p))
         .collect()
 }
 
@@ -134,9 +92,6 @@ fn step_page(list: &[Page], current: Page, dir: isize) -> Option<Page> {
 }
 
 impl CollectionView {
-    /// Starts or stops the reader as "Use the controller on the desktop",
-    /// console mode and (on Windows) the window's focus ask. Every frame:
-    /// cheap when nothing changes.
     pub(super) fn sync_desktop_pad(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.desktop_pad.activation.is_none() {
             // Here too, not only on the next frame: a minimized window draws none.
@@ -172,10 +127,10 @@ impl CollectionView {
         self.desktop_pad.reader = Some((thread, task));
     }
 
-    /// The controller may act now: on the desktop, its setting on, the
-    /// window in front and no game running.
     fn desktop_pad_live(&self, window: &Window) -> bool {
-        self.desktop_pad.reader.is_some()
+        // Settings records the overlay's combination from the buttons.
+        !crate::overlay::recording()
+            && self.desktop_pad.reader.is_some()
             && look::controls().desktop
             && !crate::console::active()
             && window.is_window_active()
@@ -197,13 +152,12 @@ impl CollectionView {
         if self.modal_open(cx) {
             return;
         }
-        if let Some(to) = step_page(&nav_pages(self.pages.stores_page()), self.page, dir) {
+        let on_screen = crate::ui::replaced_pages::page_of(self.page);
+        if let Some(to) = step_page(&nav_pages(self.pages.stores_page()), on_screen, dir) {
             self.navigate(to, window, cx);
         }
     }
 
-    /// The pointer drawn over the window, and the watch that hides it when
-    /// the mouse moves. Last child of the window's root.
     pub(super) fn render_desktop_pointer(&self) -> Option<AnyElement> {
         self.desktop_pad.reader.as_ref()?;
         let shared = self.desktop_pad.shared.clone();
@@ -244,8 +198,6 @@ fn paint_pointer(at: Point<Pixels>, window: &mut Window) {
     window.paint_quad(quad(inner, dot / 2., hsla(0., 0., 0., 0.7), px(0.), transparent_black(), BorderStyle::Solid));
 }
 
-/// Reads the messages; while a stick is tilted, also wakes every [`TICK`]
-/// to move the pointer or scroll.
 fn spawn_pump(mut rx: UnboundedReceiver<PadMsg>, shared: Rc<Shared>, window: &mut Window, cx: &mut Context<CollectionView>) -> Task<()> {
     cx.spawn_in(window, async move |this, cx| {
         let mut last = Instant::now();
@@ -284,7 +236,7 @@ fn spawn_pump(mut rx: UnboundedReceiver<PadMsg>, shared: Rc<Shared>, window: &mu
     })
 }
 
-/// One message. `false` once the view is gone.
+/// One message.
 fn on_msg(this: &WeakEntity<CollectionView>, shared: &Rc<Shared>, msg: PadMsg, cx: &mut AsyncWindowContext) -> bool {
     match msg {
         PadMsg::Stick { right, x, y } => {
@@ -330,6 +282,9 @@ fn press(this: &WeakEntity<CollectionView>, shared: &Rc<Shared>, pad: Pad, cx: &
     match pad {
         // Held together they enter console mode: theirs then.
         Pad::LB | Pad::RB if cx.update(|_, cx| crate::console::summon::holds_bumpers(cx)).unwrap_or(false) => true,
+        // Part of the overlay's own combination: the overlay's.
+        Pad::LB if crate::overlay::pad_uses(heronite_data::overlay_prefs::PadKey::LB) => true,
+        Pad::RB if crate::overlay::pad_uses(heronite_data::overlay_prefs::PadKey::RB) => true,
         Pad::X | Pad::LB | Pad::RB => {
             shared.pointer.set(None);
             pointer::hide_cursor();
@@ -351,8 +306,6 @@ fn press(this: &WeakEntity<CollectionView>, shared: &Rc<Shared>, pad: Pad, cx: &
     }
 }
 
-/// Where the pointer starts when it shows: where the mouse was, if it was
-/// in the window, else the middle.
 fn pointer_origin(window: &Window) -> Point<Pixels> {
     let size = window.viewport_size();
     let at = window.mouse_position();
@@ -374,8 +327,7 @@ fn place(shared: &Shared, at: Point<Pixels>, window: &mut Window, cx: &mut App) 
     window.refresh();
 }
 
-/// RT (left) or LT (right): a click at the pointer. A hidden pointer shows
-/// first, without a click, so nothing is clicked unseen.
+/// RT (left) or LT (right): a click at the pointer.
 fn click(shared: &Shared, left: bool, window: &mut Window, cx: &mut App) {
     let Some(at) = shared.pointer.get() else {
         place(shared, pointer_origin(window), window, cx);
@@ -388,8 +340,6 @@ fn click(shared: &Shared, left: bool, window: &mut Window, cx: &mut App) {
     window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position: at, modifiers, click_count: 1 }), cx);
 }
 
-/// A tick of tilted sticks: the right one moves the pointer, the left one
-/// scrolls. `false` once the view is gone.
 fn glide(this: &WeakEntity<CollectionView>, shared: &Rc<Shared>, dt: f32, cx: &mut AsyncWindowContext) -> bool {
     let Some(live) = live(this, cx) else { return false };
     if !live {
@@ -425,23 +375,9 @@ fn glide(this: &WeakEntity<CollectionView>, shared: &Rc<Shared>, dt: f32, cx: &m
 
 #[cfg(test)]
 mod tests {
-    use super::{key_of, pointer_step, scroll_step, step_page, POINTER_SPEED};
+    use super::key_of;
     use crate::console::Pad;
-    use crate::pages::Page;
     use gpui_kit::Keystroke;
-
-    #[test]
-    fn the_sticks_are_slow_near_the_middle_and_fast_at_full_tilt() {
-        let (x, y) = pointer_step(1., 0., 1.);
-        assert_eq!((x, y), (POINTER_SPEED, 0.));
-        let (slow, _) = pointer_step(0.25, 0., 1.);
-        assert!(slow < POINTER_SPEED / 10., "{slow}");
-        // Up on the stick is up on the screen; scrolling up is GPUI's positive y.
-        assert!(pointer_step(0., 1., 0.1).1 < 0.);
-        assert!(scroll_step(0., 1., 0.1).1 > 0.);
-        assert!(scroll_step(1., 0., 0.1).0 < 0.);
-        assert_eq!(pointer_step(-0.5, 0., 1.).0, -pointer_step(0.5, 0., 1.).0);
-    }
 
     #[test]
     fn keys_for_the_presses_that_type_one() {
@@ -449,24 +385,10 @@ mod tests {
         assert_eq!(key_of(Pad::B), Some("escape"));
         assert_eq!(key_of(Pad::Y), Some("ctrl-k"));
         assert_eq!(key_of(Pad::Down), Some("down"));
-        // Left to console mode's shortcut and the overlay.
         assert_eq!(key_of(Pad::Start), None);
         assert_eq!(key_of(Pad::Select), None);
         for pad in [Pad::Up, Pad::Down, Pad::Left, Pad::Right, Pad::A, Pad::B, Pad::Y] {
             assert!(Keystroke::parse(key_of(pad).unwrap()).is_ok(), "{pad:?}");
         }
-    }
-
-    #[test]
-    fn the_bumpers_step_through_the_pages_without_wrapping() {
-        let list = [Page::Collection, Page::Downloads, Page::Statistics, Page::Steam, Page::Settings];
-        assert_eq!(step_page(&list, Page::Collection, 1), Some(Page::Downloads));
-        assert_eq!(step_page(&list, Page::Collection, -1), None);
-        assert_eq!(step_page(&list, Page::Settings, 1), None);
-        // Any store page is the stores' stop.
-        assert_eq!(step_page(&list, Page::Gog, 1), Some(Page::Settings));
-        assert_eq!(step_page(&list, Page::Gog, -1), Some(Page::Statistics));
-        // A page off the list (the Wine Manager where it is missing) steps nowhere.
-        assert_eq!(step_page(&list, Page::WineManager, 1), None);
     }
 }

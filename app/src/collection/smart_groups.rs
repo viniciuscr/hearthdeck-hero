@@ -1,9 +1,3 @@
-//! Smart groups in the Collection (`heronite_data::smart_groups`): a picked
-//! group filters the list like a category (the games of any picked group),
-//! the View menu lists them, the editor makes and changes them, and the
-//! pinned ones sit in the header. Nothing of it shows until the user makes a
-//! group.
-
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
@@ -13,6 +7,7 @@ use heronite_data::smart_groups::{self, Facts, Field, Rule, SmartGroup, SmartGro
 use heronite_data::CollectionGame;
 use heronite_i18n::tr;
 
+use super::ext_views::is_ext_id;
 use super::CollectionView;
 use crate::dialogs::smart_group::{GroupCtx, GroupSaved, SmartGroupDialog};
 use crate::theme;
@@ -22,8 +17,6 @@ pub(super) fn group_colour(group: &SmartGroup) -> Rgba {
     group.colour.as_deref().and_then(theme::parse_hex).unwrap_or_else(theme::accent)
 }
 
-/// The console filter's `group` (0 = any, else `groups[group - 1]`) of
-/// `old` in `new`: the same group at its new place, or 0 when it is gone.
 fn follow_group(group: usize, old: &[SmartGroup], new: &[SmartGroup]) -> usize {
     let id = group.checked_sub(1).and_then(|i| old.get(i)).map(|g| &g.id);
     id.and_then(|id| new.iter().position(|g| &g.id == id)).map_or(0, |i| i + 1)
@@ -45,20 +38,25 @@ impl CollectionView {
         }
     }
 
-    /// The game is in one of the picked categories, manual or smart (or
-    /// none is picked): they share one section, so they add up as the
-    /// manual ones do among themselves.
+    /// `g` is in a picked category, smart group or extension's collection
+    /// (any of them), or none is picked.
     pub(super) fn in_picked_categories(&self, g: &CollectionGame) -> bool {
-        let (manual, smart) = (&self.ui.categories, &self.ui.smart_groups);
-        if manual.is_empty() && smart.is_empty() {
+        let views = &self.ext_views;
+        let manual = &self.ui.categories;
+        // An extension's collection that does not narrow (not gathered, not
+        // offered, or its list not published yet) is no pick: the Collection
+        // is not empty meanwhile.
+        let mut smart = self.ui.smart_groups.iter().filter(|id| !is_ext_id(id) || views.narrowing(id).is_some()).peekable();
+        if manual.is_empty() && smart.peek().is_none() {
             return true;
         }
         (!manual.is_empty() && self.categories.matches(manual, &g.runner, &g.app_name))
-            || smart.iter().filter_map(|id| self.smart_groups.get(id)).any(|group| self.group_members(group).contains(&g.key))
+            || smart.any(|id| match views.narrowing(id) {
+                Some(collection) => collection.has(&g.key),
+                None => self.smart_groups.get(id).is_some_and(|group| self.group_members(group).contains(&g.key)),
+            })
     }
 
-    /// Keys of the library's games in `group`, worked out once until the
-    /// list is built again (for its count, the covers and Group by).
     pub(super) fn group_members(&self, group: &SmartGroup) -> Rc<HashSet<String>> {
         if let Some(keys) = self.group_members.borrow().get(&group.id) {
             return keys.clone();
@@ -75,14 +73,10 @@ impl CollectionView {
         self.group_members(group).len()
     }
 
-    /// Some group asks whether a game has an update: keep the list current
-    /// as "Only with an update" does.
     pub(super) fn groups_need_updates(&self) -> bool {
         self.smart_groups.groups.iter().any(|g| g.rule.uses(Field::HasUpdate))
     }
 
-    /// Reads `groups.json` again (after an edit) and drops picked groups that
-    /// are gone.
     pub(super) fn reload_smart_groups(&mut self, cx: &mut Context<Self>) {
         let groups = SmartGroups::load(&self.data_paths);
         // Console mode's Filters panel keeps a group by its place in the
@@ -100,15 +94,21 @@ impl CollectionView {
     }
 
     pub(super) fn prune_smart_group_filter(&mut self) {
-        let groups = &self.smart_groups;
-        if self.ui.prune_smart_groups(|id| groups.get(id).is_some()) {
+        let mut ui = std::mem::take(&mut self.ui);
+        let changed = ui.prune_smart_groups(|id| self.keeps_group_pick(id));
+        self.ui = ui;
+        if changed {
             self.save_ui();
         }
     }
 
-    /// Picks or drops one group of the filter (several add up).
+    /// Picks or drops one group (or extension's collection) of the filter
+    /// (several add up).
     pub(super) fn toggle_smart_group_filter(&mut self, id: &str, cx: &mut Context<Self>) {
         self.ui.toggle_smart_group(id);
+        if is_ext_id(id) {
+            self.follow_listed_sort(id);
+        }
         self.save_ui();
         self.refresh_groups();
         self.scroll_list_to_top();
@@ -136,8 +136,6 @@ impl CollectionView {
         }
     }
 
-    /// The editor on the group `id`, or on a new group of `rule` (the
-    /// current filters, or none).
     pub(super) fn open_group_editor(&mut self, id: Option<&str>, rule: Option<Rule>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ctx) = self.dialog_ctx() else { return };
         self.open_menu = None;

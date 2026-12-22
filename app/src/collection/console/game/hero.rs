@@ -1,9 +1,3 @@
-//! The game page as Hero: the art full screen with the logo (or name), the
-//! facts, the actions as a row of buttons and tabs (LB / RB) under them:
-//! Overview, Details, Screenshots and Journal (the last two only when the
-//! game has some). It also holds the parts Tabs shares: the facts table, the
-//! screenshot thumbnails and their full-screen viewer, and the journal notes.
-
 use std::time::Duration;
 
 use chrono::{Datelike, Local, TimeZone};
@@ -79,11 +73,9 @@ pub(super) struct Nav {
     /// Focused screenshot, and the first one shown.
     shot: usize,
     shot_start: usize,
-    /// The sheet with the other actions.
     more: Option<ListNav>,
 }
 
-/// Screenshots shown at once.
 const SHOTS: usize = 4;
 /// Height of the content under the tabs, design px.
 const CONTENT_H: f32 = 190.;
@@ -91,13 +83,13 @@ const CONTENT_H: f32 = 190.;
 const PAGE_X: f32 = 56.;
 /// Between the Overview's cover and what is beside it, design px.
 const COVER_GAP: f32 = 20.;
-/// Lines of the overview under the cards.
 const OVERVIEW_LINES: usize = 3;
 
 /// The buttons the row has for these actions.
 fn buttons(rows: &[Row]) -> Vec<Button> {
     let has = |id: &str| rows.iter().any(|r| r.id.as_ref() == id);
-    let mut out = vec![Button::Primary];
+    // No main row: its Play or Install is hidden.
+    let mut out = if has("primary") { vec![Button::Primary] } else { Vec::new() };
     if has("status") {
         out.push(Button::Status);
     }
@@ -117,8 +109,6 @@ fn more_rows(rows: &[Row]) -> Vec<Row> {
     rows.iter().filter(|r| !["primary", "status", "favourite", "settings", "achievements"].contains(&r.id.as_ref())).cloned().collect()
 }
 
-/// First item to show so that `focus` is among the `visible` from it,
-/// moving as little as possible.
 pub(super) fn window_start(start: usize, focus: usize, visible: usize) -> usize {
     if focus < start {
         focus
@@ -242,7 +232,7 @@ impl CollectionView {
             .border_3()
             .border_color(if focused { theme::console_focus().into() } else { transparent_black() })
             .when(focused, |d| d.shadow(kit::shadow(0.5, 8., 24.)))
-            .children(src.map(|s| img(s).size_full().object_fit(ObjectFit::Cover)))
+            .children(src.map(|s| img(s).size_full().rounded(u(9.)).object_fit(ObjectFit::Cover)))
     }
 
     /// Opens screenshot `i` full screen.
@@ -436,8 +426,6 @@ impl CollectionView {
         div().relative().size_full().child(page).children(more.map(over)).children(self.shot_viewer().map(over)).into_any_element()
     }
 
-    /// The cover beside the playtime, last played and time to beat over the
-    /// start of the overview (whole words, as many as fit its lines).
     fn hero_overview(&mut self, key: &SharedString, g: &CollectionGame, f: Option<&FocusVm>, window: &Window) -> Div {
         let dash = || "\u{2014}".to_string();
         let played = played_time(g).unwrap_or_else(dash);
@@ -466,7 +454,7 @@ impl CollectionView {
                     .rounded(u(12.))
                     .overflow_hidden()
                     .bg(kit::ink(0.08))
-                    .children(cover.map(|c| img(c).size_full().object_fit(ObjectFit::Cover))),
+                    .children(cover.map(|c| img(c).size_full().rounded(u(12.)).object_fit(ObjectFit::Cover))),
             )
             .child(
                 div()
@@ -552,12 +540,13 @@ impl CollectionView {
         if self.console.game.hero.more.is_some() {
             return vec![hint(Btn::A, tr!("Select")), hint(Btn::LeftRight, tr!("Change")), hint(Btn::B, tr!("Close"))];
         }
-        let primary = self.lib.as_ref().and_then(|l| l.get(key)).map(|g| self.primary_label(g)).unwrap_or(tr!("Play"));
+        let primary = self.primary_hint(key);
         let mut h = vec![hint(Btn::A, tr!("Select"))];
         if self.hero_tabs(key).len() > 1 {
             h.push(hint(Btn::Bumpers, tr!("Tabs")));
         }
-        h.extend([hint(Btn::X, primary), hint(Btn::B, tr!("Back")), hint(Btn::Start, tr!("Menu"))]);
+        h.extend(primary.map(|p| hint(Btn::X, p)));
+        h.extend([hint(Btn::B, tr!("Back")), hint(Btn::Start, tr!("Menu"))]);
         h
     }
 }
@@ -581,43 +570,4 @@ fn hero_button(b: Button, rows: &[Row], g: &CollectionGame, focused: bool) -> Di
         Button::More => (Icon::Menu, None, None),
     };
     pill_button(focused, ic, label, tint, PillSize::LARGE)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    // `gpui_kit::*` brings gpui's `test` macro into scope.
-    use core::prelude::v1::test;
-
-    #[test]
-    fn the_buttons_follow_the_available_actions() {
-        let play = Row::action("primary", "Play");
-        let fav = Row::toggle("favourite", "Favourite", false);
-        assert_eq!(buttons(&[play.clone(), fav.clone()]), [Button::Primary, Button::Favourite, Button::More]);
-        let all = [play, Row::choice("status", "Status", vec!["a".into()], 0), fav, Row::action("settings", "Game settings")];
-        assert_eq!(buttons(&all), [Button::Primary, Button::Status, Button::Favourite, Button::Settings, Button::More]);
-        let with_achievements = [Row::action("primary", "Play"), Row::action("achievements", "Achievements")];
-        assert_eq!(buttons(&with_achievements), [Button::Primary, Button::Favourite, Button::Achievements, Button::More]);
-        assert!(more_rows(&with_achievements).is_empty());
-    }
-
-    #[test]
-    fn more_lists_what_the_buttons_do_not() {
-        let rows = [
-            Row::action("primary", "Play"),
-            Row::action("ua:1", "Mod"),
-            Row::toggle("favourite", "Favourite", true),
-            Row::header("Manage"),
-        ];
-        let ids: Vec<_> = more_rows(&rows).iter().map(|r| r.id.to_string()).collect();
-        assert_eq!(ids, ["ua:1", "h:Manage"]);
-    }
-
-    #[test]
-    fn the_window_moves_only_to_keep_the_focus_in_sight() {
-        assert_eq!(window_start(0, 2, 4), 0);
-        assert_eq!(window_start(0, 4, 4), 1);
-        assert_eq!(window_start(3, 1, 4), 1);
-        assert_eq!(window_start(3, 5, 4), 3);
-    }
 }

@@ -1,8 +1,4 @@
-//! Settings → Cloud: the card at the top. Before an account is connected,
-//! what the cloud does and the three steps to it, the first one lit; after,
-//! where things go, how much is up (one line for everything: all sent, what
-//! is not, the upload running with Stop, or why uploads wait), "Account"
-//! (the page unfolds the account under it) and "Send everything now".
+//! Settings → Cloud: the card at the top.
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -140,7 +136,10 @@ fn status_line(d: &SettingsPage, p: &SyncPrefs, cx: &mut Context<SettingsPage>) 
     }
     if let Some(at) = retry {
         let at: chrono::DateTime<chrono::Local> = at.into();
-        return text_line(amber, tr!("The account is refusing requests for now: trying again at {time}.", time = at.format("%H:%M")));
+        return text_line(
+            amber,
+            tr!("The account is refusing requests for now: trying again at {time}.", time = at.format(heronite_i18n::time_pattern())),
+        );
     }
     let on: Vec<Kind> = Kind::ALL.into_iter().filter(|k| is_on(*k, p)).collect();
     if on.is_empty() {

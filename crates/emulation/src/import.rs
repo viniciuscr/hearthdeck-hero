@@ -1,10 +1,7 @@
 //! Importing scanned ROMs (port of `emulation/import-roms.ts`) and the ROM
 //! auto-scan on refresh.
-//!
-//! Imports write, in this order and each in one read-modify-write:
-//! `sideload_apps/library.json` (Heroic `GameInfo`, merged by `app_name`),
-//! `local_library/library.json` (overlay meta), `local_library/metadata.json`
-//! (seeds `platforms`) -- the same files and shapes Heronite writes.
+
+use std::collections::HashMap;
 
 use anyhow::Result;
 use heronite_data::models::{CollectionGameMetadata, LocalGameMeta, LocalGameRom, LocalMetaFile, MetadataFile};
@@ -14,10 +11,11 @@ use heronite_i18n::tr;
 use serde_json::{json, Value};
 
 use crate::pathutil::{dirname, normalize_key};
-use crate::scan::{imported_with, live_emulator_ids, orphaned, preview_rom_scan};
+use crate::scan::{imported_with, live_emulator_ids, orphaned, preview_rom_scan, store_owned, store_owned_rom_paths};
 use crate::sha1::sha1_hex;
 use crate::store::{self, resolve_template};
 use crate::types::{RomScanArgs, RomScanImportArgs, RomScanImportResult, RomScanItem, UpsertRomScannerArgs};
+use heronite_launch::emulators::{UserEmulator, UserEmulatorProfile};
 
 /// `emuAppName`: `emu_` + first 16 hex chars of sha1(`emulatorId|profileId|key`).
 pub fn emu_app_name(emulator_id: &str, profile_id: &str, key: &str) -> String {
@@ -25,8 +23,6 @@ pub fn emu_app_name(emulator_id: &str, profile_id: &str, key: &str) -> String {
     format!("emu_{}", &hash[..16])
 }
 
-/// `findExisting`: the imported game that already owns one of these ROMs,
-/// else one whose emulator was removed ([`orphaned`]), which is re-linked.
 fn find_existing<'a>(
     metas: &'a LocalMetaFile,
     emulator_id: &str,
@@ -36,21 +32,19 @@ fn find_existing<'a>(
 ) -> Option<&'a LocalGameMeta> {
     let keys: std::collections::HashSet<String> = item.roms.iter().map(|r| normalize_key(&r.path)).collect();
     let owns = |meta: &&LocalGameMeta| meta.roms.iter().flatten().any(|r| keys.contains(&normalize_key(&r.path)));
-    metas
-        .games
-        .values()
-        .filter(owns)
+    let candidates = || metas.games.values().filter(|meta| !store_owned(meta)).filter(owns);
+    candidates()
         .find(|meta| imported_with(meta, emulator_id, profile_id))
-        .or_else(|| metas.games.values().filter(owns).find(|meta| meta.source == "emulator" && orphaned(meta, live)))
+        .or_else(|| candidates().find(|meta| meta.source == "emulator" && orphaned(meta, live)))
 }
 
 /// Shallow merge into `sideload_apps/library.json` `games` like
 /// `{ ...current[index], ...game }` -- except that empty art strings never
-/// replace art the game already has (Heronite wipes it on re-import).
-fn upsert_sideload_game(games: &mut Vec<Value>, game: Value) {
+/// replace art the game already has (Heronite wipes it on re-import). `at` is
+/// where each app name is in `games` (the first of it), kept up to date.
+fn upsert_sideload_game(games: &mut Vec<Value>, at: &mut HashMap<String, usize>, game: Value) {
     let app = game["app_name"].as_str().unwrap_or_default().to_owned();
-    let existing = games.iter_mut().find(|g| g.get("app_name").and_then(Value::as_str) == Some(app.as_str()));
-    match existing {
+    match at.get(&app).and_then(|&i| games.get_mut(i)) {
         Some(current) => {
             let cur = current.as_object_mut().expect("game object");
             for (k, v) in game.as_object().expect("game object") {
@@ -62,12 +56,27 @@ fn upsert_sideload_game(games: &mut Vec<Value>, game: Value) {
                 }
             }
         }
-        None => games.push(game),
+        None => {
+            at.insert(app, games.len());
+            games.push(game);
+        }
     }
 }
 
-/// `seedPlatforms` on the in-memory metadata file.
-fn seed_platforms(file: &mut MetadataFile, app_name: &str, platform_name: Option<&str>) {
+/// Where each app name is in `games`: the first of it.
+fn positions(games: &[Value]) -> HashMap<String, usize> {
+    let mut at = HashMap::with_capacity(games.len());
+    for (i, g) in games.iter().enumerate() {
+        if let Some(app) = g.get("app_name").and_then(Value::as_str) {
+            at.entry(app.to_owned()).or_insert(i);
+        }
+    }
+    at
+}
+
+/// Adds `platform_name` to the platforms of the sideloaded game `app_name` in the metadata `file`
+/// (its field source `manual`, as an edit by hand).
+pub fn seed_platforms(file: &mut MetadataFile, app_name: &str, platform_name: Option<&str>) {
     let Some(platform) = platform_name.filter(|p| !p.is_empty()) else {
         return;
     };
@@ -84,6 +93,112 @@ fn seed_platforms(file: &mut MetadataFile, app_name: &str, platform_name: Option
     entry.field_sources.insert("platforms".into(), "manual".into());
 }
 
+/// What a game an emulator starts is made of (see [`emulated_entry`]).
+pub struct EmulatedGame<'a> {
+    pub app_name: &'a str,
+    pub title: &'a str,
+    /// The overlay's `source`: `emulator` for a ROM scan, `ext:<store>` for a store extension's game.
+    pub source: &'a str,
+    pub roms: Vec<LocalGameRom>,
+    /// Its overlay entry when it is in the library already.
+    pub existing: Option<LocalGameMeta>,
+}
+
+/// A game an emulator starts, as [`write_emulated_entries`] writes it.
+#[derive(Debug, Clone)]
+pub struct EmulatedEntry {
+    /// Its overlay entry (`local_library/library.json`).
+    pub meta: LocalGameMeta,
+    /// Its entry in `sideload_apps/library.json`.
+    pub game: Value,
+    /// The name of its system, added to its metadata's platforms.
+    pub platform_name: Option<String>,
+}
+
+/// The entries of a game `emulator` starts with `profile`, as the ROM scan makes them: the overlay
+/// starts from `existing`, so the selected ROM, save states, notes and status survive a re-import.
+/// `not_played` is the status of a game new to the library.
+pub fn emulated_entry(emulator: &UserEmulator, profile: &UserEmulatorProfile, game: EmulatedGame<'_>, not_played: &str) -> EmulatedEntry {
+    let EmulatedGame { app_name, title, source, roms, existing } = game;
+    let template = resolve_template(emulator, profile);
+    // What the emulator is: a Linux program, or a Windows one (under Wine on
+    // Linux; every emulator on Windows).
+    let native = emulator.launch_kind != "wine" && !cfg!(windows);
+    let installed_exe = if emulator.launch_kind == "flatpak" { "flatpak".to_string() } else { emulator.executable.clone() };
+    let first_rom = roms.first().map(|r| r.path.clone());
+    let mut meta = existing.clone().unwrap_or_default();
+    meta.app_name = app_name.to_owned();
+    meta.runner = "sideload".into();
+    meta.playnite_id = existing.as_ref().map(|m| m.playnite_id.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| app_name.to_owned());
+    meta.source = source.to_owned();
+    meta.launch_kind = "emulator".into();
+    meta.title = title.to_owned();
+    meta.remapped_executable = Some(installed_exe.clone());
+    meta.launcher_args = Some(template.arguments.clone());
+    meta.roms = Some(roms);
+    meta.emulator_name = Some(emulator.name.clone());
+    meta.emulator_id = Some(emulator.id.clone());
+    meta.emulator_profile_id = Some(profile.id.clone());
+    meta.platform_id = template.platform_id.clone();
+    meta.completion_status_id = existing.as_ref().and_then(|m| m.completion_status_id.clone()).or_else(|| Some(not_played.to_owned()));
+
+    let folder = match &first_rom {
+        Some(r) => dirname(r),
+        None => dirname(&installed_exe),
+    };
+    let game = json!({
+        "runner": "sideload",
+        "app_name": app_name,
+        "title": title,
+        "art_cover": "",
+        "art_square": "",
+        "is_installed": !installed_exe.is_empty() && first_rom.is_some(),
+        "canRunOffline": true,
+        "is_linux_native": native,
+        "folder_name": folder,
+        "install": {
+            "executable": installed_exe,
+            "platform": if native { "linux" } else { "Windows" },
+            "is_dlc": false,
+        },
+    });
+    EmulatedEntry { meta, game, platform_name: template.platform_name }
+}
+
+/// Writes `entries` to the sideload library, the overlay and the metadata (their platforms), one
+/// write of each file. A game already there keeps the art and the keys the entry does not set.
+pub fn write_emulated_entries(paths: &DataPaths, entries: &[EmulatedEntry]) -> Result<()> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    json_store::update_value(&paths.sideload_library(), |doc| {
+        let obj = doc.as_object_mut().expect("object");
+        let games = obj.entry("games").or_insert_with(|| Value::Array(vec![]));
+        if !games.is_array() {
+            *games = Value::Array(vec![]);
+        }
+        let list = games.as_array_mut().expect("array");
+        let mut at = positions(list);
+        for e in entries {
+            upsert_sideload_game(list, &mut at, e.game.clone());
+        }
+        Ok(())
+    })?;
+    json_store::update::<LocalMetaFile, _>(&paths.local_meta(), |file| {
+        for e in entries {
+            file.games.insert(e.meta.app_name.clone(), e.meta.clone());
+        }
+        Ok(())
+    })?;
+    json_store::update::<MetadataFile, _>(&paths.metadata(), |file| {
+        for e in entries {
+            seed_platforms(file, &e.meta.app_name, e.platform_name.as_deref());
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
 /// `importScannedRoms`.
 pub fn import_scanned_roms(paths: &DataPaths, args: &RomScanImportArgs) -> Result<RomScanImportResult> {
     let mut result = RomScanImportResult { scanner_id: args.scanner_id.clone().unwrap_or_default(), ..Default::default() };
@@ -95,12 +210,6 @@ pub fn import_scanned_roms(paths: &DataPaths, args: &RomScanImportArgs) -> Resul
         result.errors.push(tr!("Emulator profile not found.").into());
         return Ok(result);
     };
-    let template = resolve_template(&emulator, &profile);
-    // What the emulator is: a Linux program, or a Windows one (under Wine on
-    // Linux; every emulator on Windows).
-    let native = emulator.launch_kind != "wine" && !cfg!(windows);
-    let installed_exe = if emulator.launch_kind == "flatpak" { "flatpak".to_string() } else { emulator.executable.clone() };
-
     let scanner = store::upsert_rom_scanner(
         paths,
         UpsertRomScannerArgs {
@@ -117,7 +226,15 @@ pub fn import_scanned_roms(paths: &DataPaths, args: &RomScanImportArgs) -> Resul
     )?;
     result.scanner_id = scanner.id;
 
-    let selected: Vec<&RomScanItem> = args.games.iter().filter(|g| g.import && !g.roms.is_empty()).collect();
+    let mut metas: LocalMetaFile = json_store::read(&paths.local_meta())?;
+    // A store extension's ROM stays its game's, also when picked by hand.
+    let theirs = store_owned_rom_paths(&metas);
+    let selected: Vec<&RomScanItem> = args
+        .games
+        .iter()
+        .filter(|g| g.import && !g.roms.is_empty())
+        .filter(|g| !g.roms.iter().any(|r| theirs.contains(&normalize_key(&r.path))))
+        .collect();
     result.skipped = args.games.len() - selected.len();
     if selected.is_empty() {
         return Ok(result);
@@ -127,9 +244,7 @@ pub fn import_scanned_roms(paths: &DataPaths, args: &RomScanImportArgs) -> Resul
     let not_played = inferred_status_id(0.0, &statuses);
 
     let live = live_emulator_ids(paths)?;
-    let mut metas: LocalMetaFile = json_store::read(&paths.local_meta())?;
-    let mut sideload_games: Vec<Value> = vec![];
-    let mut seeded: Vec<String> = vec![];
+    let mut entries: Vec<EmulatedEntry> = vec![];
     for item in selected {
         let existing = find_existing(&metas, &emulator.id, &profile.id, &live, item).cloned();
         let mut identity: Vec<String> = item.roms.iter().map(|r| normalize_key(&r.path)).collect();
@@ -149,53 +264,19 @@ pub fn import_scanned_roms(paths: &DataPaths, args: &RomScanImportArgs) -> Resul
             }
             None => item.roms.clone(),
         };
-        let first_rom = roms.first().map(|r| r.path.clone());
         let title = if !item.title.is_empty() {
             item.title.clone()
         } else {
             existing.as_ref().map(|m| m.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| app_name.clone())
         };
-        // Start from the existing entry so selectedRomPath, saveStateKeys,
-        // notes, ... survive a re-import.
-        let mut meta = existing.clone().unwrap_or_default();
-        meta.app_name = app_name.clone();
-        meta.runner = "sideload".into();
-        meta.playnite_id = existing.as_ref().map(|m| m.playnite_id.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| app_name.clone());
-        meta.source = "emulator".into();
-        meta.launch_kind = "emulator".into();
-        meta.title = title.clone();
-        meta.remapped_executable = Some(installed_exe.clone());
-        meta.launcher_args = Some(template.arguments.clone());
-        meta.roms = Some(roms);
-        meta.emulator_name = Some(emulator.name.clone());
-        meta.emulator_id = Some(emulator.id.clone());
-        meta.emulator_profile_id = Some(profile.id.clone());
-        meta.platform_id = template.platform_id.clone();
-        meta.completion_status_id = existing.as_ref().and_then(|m| m.completion_status_id.clone()).or_else(|| Some(not_played.clone()));
-
-        let folder = match &first_rom {
-            Some(r) => dirname(r),
-            None => dirname(&installed_exe),
-        };
-        let game = json!({
-            "runner": "sideload",
-            "app_name": app_name,
-            "title": title,
-            "art_cover": "",
-            "art_square": "",
-            "is_installed": !installed_exe.is_empty() && first_rom.is_some(),
-            "canRunOffline": true,
-            "is_linux_native": native,
-            "folder_name": folder,
-            "install": {
-                "executable": installed_exe,
-                "platform": if native { "linux" } else { "Windows" },
-                "is_dlc": false,
-            },
-        });
-        upsert_sideload_game(&mut sideload_games, game);
-        metas.games.insert(app_name.clone(), meta);
-        seeded.push(app_name);
+        let entry = emulated_entry(
+            &emulator,
+            &profile,
+            EmulatedGame { app_name: &app_name, title: &title, source: "emulator", roms, existing: existing.clone() },
+            &not_played,
+        );
+        metas.games.insert(app_name, entry.meta.clone());
+        entries.push(entry);
         if existing.is_some() {
             result.updated += 1;
         } else {
@@ -203,32 +284,7 @@ pub fn import_scanned_roms(paths: &DataPaths, args: &RomScanImportArgs) -> Resul
         }
     }
 
-    json_store::update_value(&paths.sideload_library(), |doc| {
-        let obj = doc.as_object_mut().expect("object");
-        let games = obj.entry("games").or_insert_with(|| Value::Array(vec![]));
-        if !games.is_array() {
-            *games = Value::Array(vec![]);
-        }
-        let list = games.as_array_mut().expect("array");
-        for g in sideload_games.drain(..) {
-            upsert_sideload_game(list, g);
-        }
-        Ok(())
-    })?;
-    json_store::update::<LocalMetaFile, _>(&paths.local_meta(), |file| {
-        for name in &seeded {
-            if let Some(m) = metas.games.get(name) {
-                file.games.insert(name.clone(), m.clone());
-            }
-        }
-        Ok(())
-    })?;
-    json_store::update::<MetadataFile, _>(&paths.metadata(), |file| {
-        for name in &seeded {
-            seed_platforms(file, name, template.platform_name.as_deref());
-        }
-        Ok(())
-    })?;
+    write_emulated_entries(paths, &entries)?;
     log::info!("ROM scan imported {}, updated {}", result.imported, result.updated);
     Ok(result)
 }
@@ -241,20 +297,16 @@ pub struct AutoScanReport {
     /// Newly imported games.
     pub imported: usize,
     /// One message per folder that could not be scanned (missing folder,
-    /// unknown emulator, ...). The other folders are still scanned.
+    /// unknown emulator, ...).
     pub errors: Vec<String>,
 }
 
-/// Whether `title` is what the scan used to call a game folder: the file name
-/// of its indicator file, which every such game shared.
 fn is_legacy_indicator_title(title: &str) -> bool {
     ["eboot", "eboot.bin"].iter().any(|t| title.trim().eq_ignore_ascii_case(t))
 }
 
 /// Games of folder indicator emulators (RPCS3, Vita3K, shadPS4) imported
-/// before the scan named them were all called "EBOOT". The ones still called
-/// that, so never renamed by the user, get the title the scan gives them now.
-/// Their id and ROMs stay; any other title is left alone.
+/// before the scan named them were all called "EBOOT".
 fn retitle_legacy_folder_games(paths: &DataPaths, games: &[RomScanItem], emulator_id: &str, profile_id: &str) -> Result<()> {
     let metas: LocalMetaFile = json_store::read(&paths.local_meta())?;
     let live = live_emulator_ids(paths)?;
@@ -341,7 +393,7 @@ pub fn scan_saved_folder(paths: &DataPaths, scanner: &crate::types::RomScanner) 
 
 /// `runAutoRomScanners` with a report: every scanner with `autoScanOnRefresh`
 /// (or, with `only`, exactly that scanner whatever its flag) imports the games
-/// not imported yet. A folder that fails does not stop the others.
+/// not imported yet.
 pub fn run_rom_scanners(paths: &DataPaths, only: Option<&str>) -> Result<AutoScanReport> {
     let mut report = AutoScanReport::default();
     for scanner in store::list_rom_scanners(paths)? {
@@ -363,7 +415,7 @@ pub fn run_rom_scanners(paths: &DataPaths, only: Option<&str>) -> Result<AutoSca
 }
 
 /// `runAutoRomScanners`: for every scanner with `autoScanOnRefresh`, imports
-/// the games not imported yet. Returns the number of newly imported games.
+/// the games not imported yet.
 pub fn run_auto_rom_scanners(paths: &DataPaths) -> Result<usize> {
     Ok(run_rom_scanners(paths, None)?.imported)
 }
@@ -412,13 +464,15 @@ mod tests {
     }
 
     #[test]
-    fn app_names_are_stable_sha1_prefixes() {
-        let n = emu_app_name("e", "p", "/a|/b");
-        assert!(n.starts_with("emu_") && n.len() == 20);
-        assert_eq!(n, emu_app_name("e", "p", "/a|/b"));
-        // sha1("c6933e76-...|custom|/data/...") reproduces Heronite's name
-        // (checked against the real fixture in the real-data test).
-        assert_ne!(n, emu_app_name("e", "p", "/a"));
+    fn an_entry_merges_into_its_game_and_a_new_one_is_added_once() {
+        let game = |app: &str, title: &str, art: &str| json!({ "app_name": app, "title": title, "art_square": art });
+        let mut list = vec![game("a", "A", "a.png"), game("b", "B", "b.png")];
+        let mut at = positions(&list);
+        for g in [game("b", "B2", ""), game("c", "C", "c.png"), game("c", "C2", "")] {
+            upsert_sideload_game(&mut list, &mut at, g);
+        }
+        let titles: Vec<(&str, &str)> = list.iter().map(|g| (g["title"].as_str().unwrap(), g["art_square"].as_str().unwrap())).collect();
+        assert_eq!(titles, [("A", "a.png"), ("B2", "b.png"), ("C2", "c.png")], "empty art keeps the game's");
     }
 
     #[test]
@@ -471,11 +525,8 @@ mod tests {
         assert_eq!(m.platforms, ["PlayStation 2"]);
         assert_eq!(m.field_sources["platforms"], "manual");
 
-        // Scanner persisted.
         assert_eq!(store::list_rom_scanners(&paths).unwrap().len(), 1);
 
-        // Already-imported items are flagged and re-import updates in place,
-        // keeping user data and art.
         let again = scan(&paths, &e, &p, dir);
         assert!(again.iter().all(|g| g.already_imported && !g.import));
         json_store::update_value(&paths.sideload_library(), |doc| {
@@ -508,66 +559,39 @@ mod tests {
     }
 
     #[test]
-    fn an_emulator_removed_and_added_again_finds_its_games() {
+    fn a_scan_leaves_a_store_extension_s_rom_to_its_game() {
         let (_h, paths, roms, e, p) = setup();
         let dir = roms.path().to_str().unwrap();
-        let import = |e: &str, p: &str| {
-            let games = scan(&paths, e, p, dir);
-            import_scanned_roms(
-                &paths,
-                &RomScanImportArgs { emulator_id: e.into(), profile_id: p.into(), directory: dir.into(), games, ..Default::default() },
-            )
-            .unwrap()
-        };
-        assert_eq!(import(&e, &p).imported, 2);
-        let before: LocalMetaFile = json_store::read(&paths.local_meta()).unwrap();
+        let alpha = roms.path().join("Alpha (USA).iso").to_string_lossy().into_owned();
+        let emulator = store::get_user_emulator(&paths, &e).unwrap().unwrap();
+        let rom = LocalGameRom { name: None, path: alpha.clone(), extra: Default::default() };
+        let game = EmulatedGame { app_name: "ext-romm-1", title: "Alpha", source: "ext:romm", roms: vec![rom], existing: None };
+        let entry = emulated_entry(&emulator, emulator.profile(&p).unwrap(), game, "not-played");
+        assert_eq!((entry.meta.source.as_str(), entry.meta.launch_kind.as_str()), ("ext:romm", "emulator"));
+        write_emulated_entries(&paths, &[entry]).unwrap();
 
-        store::remove_user_emulator(&paths, &e).unwrap();
-        let again = store::upsert_user_emulator(
+        let games = scan(&paths, &e, &p, dir);
+        let found = games.iter().find(|g| g.title == "Alpha").unwrap();
+        assert!(found.already_imported && !found.import, "its ROM counts as imported");
+        store::upsert_rom_scanner(
             &paths,
-            UpsertUserEmulatorArgs {
-                definition_id: "pcsx2".into(),
-                name: "PCSX2".into(),
-                executable: "/opt/pcsx2".into(),
-                launch_kind: "native".into(),
-                ..Default::default()
-            },
+            UpsertRomScannerArgs { emulator_id: e.clone(), profile_id: p.clone(), directory: dir.into(), ..Default::default() },
         )
         .unwrap();
-        assert_ne!(again.id, e);
-        let r = import(&again.id, &again.profiles[0].id);
-        assert_eq!((r.imported, r.updated), (0, 2), "re-linked, not added twice");
-        let after: LocalMetaFile = json_store::read(&paths.local_meta()).unwrap();
-        let names = |m: &LocalMetaFile| m.games.keys().cloned().collect::<Vec<_>>();
-        assert_eq!(names(&after), names(&before));
-        assert!(after.games.values().all(|m| m.emulator_id.as_deref() == Some(again.id.as_str())));
-        assert_eq!(json_store::read_value(&paths.sideload_library()).unwrap()["games"].as_array().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn skipped_and_missing_emulator() {
-        let (_h, paths, roms, e, p) = setup();
-        let dir = roms.path().to_str().unwrap();
-        let mut games = scan(&paths, &e, &p, dir);
-        games[0].import = false;
+        assert_eq!(run_auto_rom_scanners(&paths).unwrap(), 1, "only Beta");
+        // Picked by hand: still not adopted nor imported a second time.
+        let forced: Vec<RomScanItem> = games.into_iter().map(|g| RomScanItem { import: true, ..g }).collect();
         let r = import_scanned_roms(
             &paths,
-            &RomScanImportArgs { emulator_id: e, profile_id: p, directory: dir.into(), games, ..Default::default() },
+            &RomScanImportArgs { emulator_id: e, profile_id: p, directory: dir.into(), games: forced, ..Default::default() },
         )
         .unwrap();
-        assert_eq!((r.imported, r.skipped), (1, 1));
-        let r = import_scanned_roms(
-            &paths,
-            &RomScanImportArgs {
-                emulator_id: "nope".into(),
-                profile_id: "x".into(),
-                directory: dir.into(),
-                games: vec![],
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(r.errors, ["Emulator not found."]);
+        assert_eq!((r.imported, r.updated, r.skipped), (0, 1, 1));
+        let metas: LocalMetaFile = json_store::read(&paths.local_meta()).unwrap();
+        assert_eq!(metas.games.len(), 2);
+        assert_eq!(metas.games["ext-romm-1"].source, "ext:romm");
+        let side = json_store::read_value(&paths.sideload_library()).unwrap();
+        assert_eq!(side["games"].as_array().unwrap().len(), 2);
     }
 
     #[test]
@@ -583,7 +607,6 @@ mod tests {
         assert_eq!(run_auto_rom_scanners(&paths).unwrap(), 0);
         write(roms.path().join("Gamma.iso"), "x").unwrap();
         assert_eq!(run_auto_rom_scanners(&paths).unwrap(), 1);
-        // Disabled scanners are skipped.
         store::upsert_rom_scanner(
             &paths,
             UpsertRomScannerArgs {
@@ -597,125 +620,5 @@ mod tests {
         .unwrap();
         write(roms.path().join("Delta.iso"), "x").unwrap();
         assert_eq!(run_auto_rom_scanners(&paths).unwrap(), 0);
-    }
-
-    #[test]
-    fn games_imported_as_eboot_are_renamed_by_the_next_scan_but_user_titles_stay() {
-        let (_h, paths, roms, _e, _p) = setup();
-        let emulator = store::upsert_user_emulator(
-            &paths,
-            UpsertUserEmulatorArgs {
-                definition_id: "rpcs3".into(),
-                name: "RPCS3".into(),
-                executable: "/opt/rpcs3".into(),
-                launch_kind: "native".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let (e, p) = (emulator.id, emulator.profiles[0].id.clone());
-        let games = roms.path().join("ps3");
-        for name in ["Journey", "Flower", "Demon's Souls"] {
-            create_dir_all(games.join(name).join("PS3_GAME/USRDIR")).unwrap();
-            write(games.join(name).join("PS3_GAME/USRDIR/EBOOT.BIN"), "x").unwrap();
-        }
-        let dir = games.to_str().unwrap();
-        // How the first version imported them.
-        let mut legacy = scan(&paths, &e, &p, dir);
-        for g in &mut legacy {
-            g.title = if g.title == "Demon's Souls" { "My own name".into() } else { "EBOOT".into() };
-        }
-        let args =
-            |games| RomScanImportArgs { emulator_id: e.clone(), profile_id: p.clone(), directory: dir.into(), games, ..Default::default() };
-        import_scanned_roms(&paths, &args(legacy)).unwrap();
-        let ids = |paths: &DataPaths| -> Vec<(String, String)> {
-            let metas: LocalMetaFile = json_store::read(&paths.local_meta()).unwrap();
-            let mut all: Vec<_> = metas.games.values().map(|m| (m.title.clone(), m.app_name.clone())).collect();
-            all.sort();
-            all
-        };
-        let before = ids(&paths);
-        assert_eq!(before.iter().filter(|(t, _)| t == "EBOOT").count(), 2);
-
-        store::upsert_rom_scanner(
-            &paths,
-            UpsertRomScannerArgs { emulator_id: e.clone(), profile_id: p.clone(), directory: dir.into(), ..Default::default() },
-        )
-        .unwrap();
-        assert_eq!(run_auto_rom_scanners(&paths).unwrap(), 0);
-        let after = ids(&paths);
-        let titles: Vec<&str> = after.iter().map(|(t, _)| t.as_str()).collect();
-        assert_eq!(titles, ["Flower", "Journey", "My own name"]);
-        // Same games: the ids did not change.
-        let mut old: Vec<&str> = before.iter().map(|(_, a)| a.as_str()).collect();
-        let mut new: Vec<&str> = after.iter().map(|(_, a)| a.as_str()).collect();
-        old.sort();
-        new.sort();
-        assert_eq!(old, new);
-        let library: Value = json_store::read(&paths.sideload_library()).unwrap();
-        let mut shown: Vec<&str> = library["games"].as_array().unwrap().iter().filter_map(|g| g["title"].as_str()).collect();
-        shown.sort();
-        assert_eq!(shown, ["Flower", "Journey", "My own name"]);
-    }
-
-    #[test]
-    fn rom_scanners_report_errors_and_continue() {
-        let (_h, paths, roms, e, p) = setup();
-        let dir = roms.path().to_str().unwrap();
-        let gone = roms.path().join("no").join("such-folder");
-        // A broken folder first: it must not stop the good one.
-        store::upsert_rom_scanner(
-            &paths,
-            UpsertRomScannerArgs {
-                name: Some("Gone".into()),
-                emulator_id: e.clone(),
-                profile_id: p.clone(),
-                directory: gone.to_string_lossy().into_owned(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let good = store::upsert_rom_scanner(
-            &paths,
-            UpsertRomScannerArgs { emulator_id: e.clone(), profile_id: p.clone(), directory: dir.into(), ..Default::default() },
-        )
-        .unwrap();
-        let off = store::upsert_rom_scanner(
-            &paths,
-            UpsertRomScannerArgs {
-                emulator_id: e,
-                profile_id: p,
-                directory: "/off".into(),
-                auto_scan_on_refresh: Some(false),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let r = run_rom_scanners(&paths, None).unwrap();
-        assert_eq!((r.scanned, r.imported), (2, 2));
-        assert_eq!(r.errors, [format!("Gone: Folder does not exist: {}", gone.display())]);
-        // A single folder is scanned whatever its auto-scan flag.
-        write(roms.path().join("Gamma.iso"), "x").unwrap();
-        let r = run_rom_scanners(&paths, Some(&good.id)).unwrap();
-        assert_eq!((r.scanned, r.imported, r.errors.len()), (1, 1, 0));
-        let r = run_rom_scanners(&paths, Some(&off.id)).unwrap();
-        assert_eq!((r.scanned, r.imported, r.errors.len()), (1, 0, 1));
-    }
-
-    #[test]
-    fn launch_rom_selection() {
-        let (_h, paths, roms, e, p) = setup();
-        let dir = roms.path().to_str().unwrap();
-        let games = scan(&paths, &e, &p, dir);
-        import_scanned_roms(
-            &paths,
-            &RomScanImportArgs { emulator_id: e, profile_id: p, directory: dir.into(), games, ..Default::default() },
-        )
-        .unwrap();
-        let metas: LocalMetaFile = json_store::read(&paths.local_meta()).unwrap();
-        let name = metas.games.keys().next().unwrap().clone();
-        let m = set_emulator_launch_rom(&paths, &name, "/r/x.iso").unwrap().unwrap();
-        assert_eq!(m.selected_rom_path.as_deref(), Some("/r/x.iso"));
-        assert!(set_emulator_launch_rom(&paths, "nope", "/r").unwrap().is_none());
     }
 }

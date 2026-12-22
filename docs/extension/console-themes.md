@@ -96,12 +96,12 @@ in **All options** and export.
 | `hero` | the focused game's name or logo, facts and overview |
 | `tiles` | the covers: `shape`, `size`, `titles`, `badges`, `corners`, `focus` |
 | `background` | `source` (`art`, `cover`, `screenshots`, `game-colour`, `solid`, `image`), `dim`, `blur`, `motion`, `image`, `silhouette` |
-| `interface` | `accent`, `font`, `scale`, `clock`, `date`, `tabBar`, `headings` |
+| `interface` | `accent`, `font`, `scale`, `clock`, `date`, `statusIcons` (controller, Bluetooth, network and battery), `tabBar`, `headings` |
 | `colors` | `background`, `panel`, `text`, `muted`, `focusText`, `on` (`#rrggbb`) |
 | `controls` | `hints`, `hintStyle`, `colourGlyphs`, `sounds`, `soundStyle` |
 | `gamePage` | `classic`, `hero`, `tabs`, `sheet`, `showcase` |
 | `menu` | the ☰ menu: `style`, `side`, `items` |
-| `layouts` | each layout's own options (`gridPanel`, `gridPanelArt`, `carouselStyle`, `carouselReflect`, `spotlightSections`...) |
+| `layouts` | each layout's own options (`gridPanel`, `gridPanelArt`, `carouselStyle`, `carouselReflect`, `spotlightSections`, `dashboard`...); `dashboard.art` is `art` (the game's art), `square` or `portrait` (covers of that shape) |
 | `launch` | the screen while a game starts and the card when it ends |
 
 The layouts are `shelves`, `spotlight`, `cinema`, `dashboard`, `grid`,

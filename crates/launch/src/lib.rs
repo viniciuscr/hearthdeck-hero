@@ -1,17 +1,11 @@
 //! Launching games and tracking playtime.
-//!
-//! * [`plan`]: pure `LaunchPlan` building (Steam URI, native, Wine/Proton/umu,
-//!   emulators, legendary).
-//! * [`runtime`]: the [`runtime::Launcher`] that executes plans through a
-//!   [`runtime::Spawner`], tracks the game and emits [`runtime::LaunchEvent`]s.
-//! * [`record`]: session / playtime / recent-games writes, in Heronite's
-//!   formats.
-//! * [`steam`]: `steam://` URIs and installed-app detection.
 
 pub mod actions;
 pub mod anticheat_data;
 pub mod antimicrox;
 mod args;
+mod client_fixes;
+pub mod client_game;
 mod clients;
 pub mod companions;
 pub mod diagnose;
@@ -29,6 +23,7 @@ pub mod galaxy;
 pub mod gfxmods;
 pub mod gog;
 pub mod gpu;
+pub mod hooks;
 pub mod host;
 pub mod install_state;
 pub mod keep_awake;
@@ -37,12 +32,12 @@ pub mod launch_option;
 pub mod legendary;
 pub mod legendary_install;
 pub mod legendary_windows;
-pub mod library;
 pub mod live_fps;
 pub mod log_reader;
 pub mod log_writer;
 pub mod lsfg;
 pub mod mako;
+pub mod mangohud;
 pub mod native;
 pub mod native_setup;
 pub mod net;
@@ -60,10 +55,13 @@ pub mod sandbox;
 pub mod scripts;
 pub mod settings;
 pub mod shared_folders;
+pub mod software;
 pub mod steam;
+pub mod steam_command;
 pub mod steam_extras;
 pub mod steam_launcher;
 pub mod store_tools;
+pub mod system_packages;
 pub mod tools;
 pub mod umu_ids;
 pub mod vdf;

@@ -1,5 +1,3 @@
-//! Reactions to field changes and the Wine list loading.
-
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::game_config;
@@ -26,7 +24,6 @@ impl AddGameDialog {
         }
     }
 
-    /// The prefix named after the title; none while there is no title.
     fn suggestion(&self, cx: &App) -> String {
         let title = text_of(&self.title, cx);
         if title.trim().is_empty() {
@@ -99,6 +96,7 @@ impl AddGameDialog {
     }
 
     pub(super) fn set_platform(&mut self, platform: SideloadPlatform, cx: &mut Context<Self>) {
+        self.name_only = false;
         self.platform = platform;
         self.platform_manual = true;
         self.open_select = None;
@@ -106,6 +104,15 @@ impl AddGameDialog {
         if platform == SideloadPlatform::Windows && self.wine_list.is_none() && !self.is_edit() {
             self.load_wine_list(cx);
         }
+        cx.notify();
+    }
+
+    /// "No files yet": only the name is added (the platform stays for later).
+    pub(super) fn set_name_only(&mut self, cx: &mut Context<Self>) {
+        self.name_only = true;
+        self.open_select = None;
+        self.error.clear();
+        self.notice.clear();
         cx.notify();
     }
 

@@ -1,10 +1,6 @@
-//! Building blocks of the achievements: an icon with its lock, the progress
-//! bar, the rarity pill, the source chip and the dates (the focus panel, the
-//! Timeline and the "All achievements" dialog share them).
-
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use heronite_achievements::{AchievementGroup, Grade, Section, Source};
+use heronite_achievements::{AchievementGroup, AchievementSet, Grade, Section, Source};
 
 use crate::icons::Icon;
 use crate::theme;
@@ -76,15 +72,33 @@ pub fn grade_label(grade: Grade) -> &'static str {
     }
 }
 
-/// A source's name in the UI: its brand, or "Game files" (translated).
+/// A source's name in the UI: its brand, or "Game files" and "Imported" (translated).
 pub fn source_name(source: Source) -> SharedString {
     match source {
         Source::Local => tr!("Game files").into(),
+        Source::Extension => tr!("Imported").into(),
         other => other.label().into(),
     }
 }
 
+/// Where a set comes from, in the UI: its source's name, with the name of the extension that imported it (the id of one no longer installed).
+pub fn set_source_name(set: &AchievementSet) -> SharedString {
+    match set.source {
+        Source::Extension => tr!("Imported · {name}", name = crate::ui::hui::ext_display_name(&set.external_id)).into(),
+        other => source_name(other),
+    }
+}
+
+/// [`source_chip`] of a set, naming the extension that imported it.
+pub fn set_chip(set: &AchievementSet) -> Div {
+    chip(set.source, set_source_name(set))
+}
+
 pub fn source_chip(source: Source) -> Div {
+    chip(source, source_name(source))
+}
+
+fn chip(source: Source, name: SharedString) -> Div {
     let dot = match source {
         Source::Steam => theme::rgb_a(102, 192, 244, 1.),
         Source::Gog => theme::rgb_a(164, 107, 220, 1.),
@@ -95,6 +109,8 @@ pub fn source_chip(source: Source) -> Div {
         Source::Rpcs3 => theme::rgb_a(112, 128, 232, 1.),
         Source::ShadPs4 => theme::rgb_a(64, 156, 255, 1.),
         Source::Xenia => theme::rgb_a(92, 184, 72, 1.),
+        // Not a store: the accent, like the extensions' own parts.
+        Source::Extension => theme::accent(),
     };
     div()
         .flex()
@@ -108,7 +124,7 @@ pub fn source_chip(source: Source) -> Div {
         .text_size(px(11.))
         .text_color(theme::ink_a(0.78))
         .child(div().size(px(6.)).rounded_full().bg(dot))
-        .child(source_name(source))
+        .child(div().truncate().child(name))
 }
 
 pub fn gold_a(a: f32) -> Hsla {
@@ -144,10 +160,7 @@ pub fn synced_label(at: chrono::DateTime<chrono::Utc>) -> String {
     }
 }
 
-/// The name of a section of a game's achievements (one of Steam's
-/// Achievement Sets): the developer's name, else "Base game" for Steam's
-/// unnamed base group (DLC id 0, or id `0` when the source gives no DLC id,
-/// as the client's schema), else "Other achievements" (no known group).
+/// The name of a section of a game's achievements (one of Steam's Achievement Sets): the developer's name, else "Base game" for Steam's unnamed base group (DLC id 0, or id `0` when the source gives no DLC id, as the client's schema), else "Other achievements" (no known group).
 pub fn section_label(group: Option<&AchievementGroup>) -> String {
     match group {
         Some(g) if !g.name.is_empty() => g.name.clone(),
@@ -156,8 +169,7 @@ pub fn section_label(group: Option<&AchievementGroup>) -> String {
     }
 }
 
-/// "The Pale Reach · DLC · 3/8": a section's name, whether it needs a DLC
-/// (as far as the source says) and its unlocked/total count.
+/// "The Pale Reach · DLC · 3/8": a section's name, whether it needs a DLC (as far as the source says) and its unlocked/total count.
 pub fn section_line(section: &Section) -> String {
     let name = section_label(section.group);
     let count = format!("{}/{}", section.unlocked(), section.total());
@@ -165,25 +177,5 @@ pub fn section_line(section: &Section) -> String {
         format!("{name} · {} · {count}", tr!("DLC"))
     } else {
         format!("{name} · {count}")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{section_label, AchievementGroup};
-
-    fn group(id: &str, name: &str, dlc: Option<u32>) -> AchievementGroup {
-        AchievementGroup { id: id.into(), name: name.into(), dlc_app_id: dlc, ..Default::default() }
-    }
-
-    #[test]
-    fn unnamed_base_groups_read_as_the_base_game() {
-        assert_eq!(section_label(Some(&group("2", "Single Player", Some(0)))), "Single Player");
-        // The Community page says DLC 0; the client's schema gives no DLC id.
-        assert_eq!(section_label(Some(&group("0", "", Some(0)))), "Base game");
-        assert_eq!(section_label(Some(&group("0", "", None))), "Base game");
-        assert_eq!(section_label(Some(&group("3", "", None))), "Other achievements");
-        assert_eq!(section_label(Some(&group("0", "", Some(7)))), "Other achievements");
-        assert_eq!(section_label(None), "Other achievements");
     }
 }

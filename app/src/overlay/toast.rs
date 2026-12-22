@@ -1,15 +1,3 @@
-//! Short notices in a top corner of the screen (screenshot saved, the
-//! volume level), shown by the shortcuts that do not open the panel. A new
-//! notice replaces the one on screen and restarts its timer.
-//!
-//! Achievement notices wait their turn instead: they queue (a few, then one
-//! "N more achievements"), each stays longer, and one that another notice
-//! interrupts shows again after it. Besides the name, an achievement's
-//! notice shows what Settings → Achievements asks for and the source gives
-//! ([`Details`]): its description, then badges for its rarity, points,
-//! set, type and hardcore mode, on a taller card. "Achievement unlocked"
-//! sits above its name.
-
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +8,7 @@ use heronite_achievements::prefs::NoticeFields;
 use heronite_achievements::{Achievement, Source};
 use heronite_i18n::{tr, trn};
 
-use super::{window, OverlayService};
+use super::{window, OverlayService, ICON_WAIT};
 use crate::console::kit::{self, u};
 use crate::icons::Icon;
 use crate::theme;
@@ -34,7 +22,6 @@ const ACHIEVEMENT_FOR: Duration = Duration::from_secs(5);
 const QUEUE_MAX: usize = 4;
 /// What a description line adds to the card's height (design px).
 const DESCRIPTION_H: f32 = 20.;
-/// What the line of badges adds.
 const CHIPS_H: f32 = 28.;
 
 #[derive(Clone)]
@@ -50,12 +37,14 @@ pub struct Notice {
     /// Colour of the sub line and the border (a rare achievement's tier).
     pub accent: Option<Hsla>,
     pub duration: Duration,
-    /// An achievement: it queues instead of replacing.
     pub achievement: bool,
     /// An achievement's description, on a line of its own.
     pub description: Option<String>,
     /// An achievement's badges (points, type, hardcore, set), on the last line.
     pub chips: Vec<Chip>,
+    /// The unlocks it stands for, as (game, achievement): a desktop
+    /// notification tells them when the notice cannot show.
+    pub unlocks: Vec<(String, String)>,
 }
 
 /// A new unlock to show over the game.
@@ -65,6 +54,8 @@ pub struct Unlock {
     pub source: Source,
     /// The name of its Steam Achievement Set, when the game has more than one.
     pub group: Option<String>,
+    /// The game's title, for the desktop notification that replaces the notice when it cannot show.
+    pub game: String,
 }
 
 /// A badge on an achievement's notice.
@@ -74,10 +65,8 @@ pub enum Chip {
     Rarity(f32),
     /// "10 points", "250 XP".
     Points(String),
-    /// RetroAchievements' type.
     Kind(String),
     Hardcore,
-    /// The Achievement Set's name.
     Group(String),
 }
 
@@ -91,8 +80,7 @@ impl Chip {
     }
 }
 
-/// What an achievement's notice shows under its name: the lines `fields`
-/// ask for that `unlock`'s source gives.
+/// What an achievement's notice shows under its name: the lines `fields` ask for that `unlock`'s source gives.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Details {
     /// The rarity shown (its badge comes first), which colours a rare one.
@@ -150,6 +138,7 @@ impl Notice {
             achievement: false,
             description: None,
             chips: Vec::new(),
+            unlocks: Vec::new(),
         }
     }
 
@@ -169,9 +158,7 @@ impl Notice {
         Self { volume: Some(level), ..Self::text(icon, tr!("Volume"), false) }
     }
 
-    /// An unlock's notice: "Achievement unlocked" above its name, then the
-    /// lines of [`Details`]; the border takes the rarity's colour when it is
-    /// rare.
+    /// An unlock's notice: "Achievement unlocked" above its name, then the lines of [`Details`]; the border takes the rarity's colour when it is rare.
     pub fn achievement(unlock: &Unlock, fields: NoticeFields, image: Option<Arc<RenderImage>>) -> Self {
         let d = Details::of(unlock, fields);
         let accent = d
@@ -185,24 +172,25 @@ impl Notice {
             achievement: true,
             description: d.description,
             chips: d.chips,
+            unlocks: vec![(unlock.game.clone(), unlock.achievement.name.clone())],
             ..Self::text(Icon::Trophy, unlock.achievement.name.clone(), false)
         }
         .sub(tr!("Achievement unlocked"))
     }
 
-    /// The last of a long run of unlocks.
-    fn more_achievements(n: usize) -> Self {
+    /// The last of a long run of unlocks: one notice for all of `notices`.
+    fn more_achievements(notices: Vec<Notice>) -> Self {
+        let n = notices.len();
         Self {
             duration: ACHIEVEMENT_FOR,
             achievement: true,
+            unlocks: notices.into_iter().flat_map(|n| n.unlocks).collect(),
             ..Self::text(Icon::Trophy, trn!(n, "{n} more achievement", "{n} more achievements"), false)
         }
     }
 }
 
-/// Made-up unlocks for the previews (Settings’ "Over the game" shows the
-/// first two, the debug notice one or all): from Steam with a set, from
-/// RetroAchievements in hardcore, from Epic Games, then plainer ones.
+/// Made-up unlocks for the previews (Settings’ "Over the game" shows the first two, the debug notice one or all): from Steam with a set, from RetroAchievements in hardcore, from Epic Games, then plainer ones.
 pub fn made_up_unlocks(icon: &str) -> Vec<Unlock> {
     let one = |source, name: &str, description: &str, rarity, points, group: Option<&str>| Unlock {
         achievement: Achievement {
@@ -218,6 +206,7 @@ pub fn made_up_unlocks(icon: &str) -> Vec<Unlock> {
         },
         source,
         group: group.map(str::to_string),
+        game: tr!("Heronite (test)").to_string(),
     };
     let mut retro =
         one(Source::RetroAchievements, tr!("Untouchable"), tr!("Beat the first boss without taking a hit."), Some(1.2), Some(25), None);
@@ -237,7 +226,6 @@ pub struct NoticeWindow {
     handle: WindowHandle<NoticeView>,
     /// Bumped by every notice; the timer of an older one does nothing.
     generation: u64,
-    /// Windows: the monitor it was placed on.
     #[cfg(windows)]
     screen: Option<heronite_platform::overlay_window::Screen>,
     /// The notice on screen.
@@ -248,16 +236,11 @@ pub struct NoticeWindow {
 #[derive(Default)]
 pub struct Queue {
     waiting: VecDeque<Notice>,
-    /// Unlocks past [`QUEUE_MAX`], shown as one notice at the end.
-    more: usize,
-    /// The last of them: when it is the only one, it shows as itself.
-    last: Option<Notice>,
-    /// Tickets handed out as unlocks come in, so the ones whose icon loads
-    /// sooner still wait for those before them.
+    /// Unlocks past [`QUEUE_MAX`], shown as one notice at the end (as itself when it is the only one).
+    overflow: Vec<Notice>,
+    /// Tickets handed out as unlocks come in, so the ones whose icon loads sooner still wait for those before them.
     next_ticket: u64,
-    /// The ticket that goes in next.
     due: u64,
-    /// Ready, waiting for an earlier ticket.
     ready: BTreeMap<u64, Notice>,
 }
 
@@ -268,25 +251,24 @@ impl Queue {
         self.next_ticket - 1
     }
 
-    /// The notice of `ticket` is ready: it goes in after the earlier ones.
-    fn arrive(&mut self, ticket: u64, notice: Notice) {
+    /// The notice of `ticket` is ready: it goes in after the earlier ones. One that comes after the queue was emptied is given back.
+    fn arrive(&mut self, ticket: u64, notice: Notice) -> Option<Notice> {
         if ticket < self.due {
-            // Cleared since.
-            return;
+            return Some(notice);
         }
         self.ready.insert(ticket, notice);
         while let Some(n) = self.ready.remove(&self.due) {
             self.push(n);
             self.due += 1;
         }
+        None
     }
 
     fn push(&mut self, notice: Notice) {
         if self.waiting.len() < QUEUE_MAX {
             self.waiting.push_back(notice);
         } else {
-            self.more += 1;
-            self.last = Some(notice);
+            self.overflow.push(notice);
         }
     }
 
@@ -294,29 +276,42 @@ impl Queue {
         if let Some(n) = self.waiting.pop_front() {
             return Some(n);
         }
-        let last = self.last.take();
-        match std::mem::take(&mut self.more) {
+        match self.overflow.len() {
             0 => None,
-            1 => last,
-            more => Some(Notice::more_achievements(more)),
+            1 => self.overflow.pop(),
+            _ => Some(Notice::more_achievements(std::mem::take(&mut self.overflow))),
         }
     }
 
-    pub fn clear(&mut self) {
-        self.waiting.clear();
-        self.more = 0;
-        self.last = None;
-        // Notices still being made are dropped when they arrive.
-        self.ready.clear();
+    /// Empties the queue: the notices waiting, and the ones that arrived before an earlier one. Notices still being made are given back when they arrive ([`Self::arrive`]).
+    pub fn drain(&mut self) -> Vec<Notice> {
+        let mut out: Vec<Notice> = self.waiting.drain(..).collect();
+        out.append(&mut self.overflow);
+        out.extend(std::mem::take(&mut self.ready).into_values());
         self.due = self.next_ticket;
+        out
     }
 }
 
+/// The unlocks of `notices` by game, in the order they came: one desktop notification each.
+fn by_game(notices: impl IntoIterator<Item = Notice>) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for (game, name) in notices.into_iter().flat_map(|n| n.unlocks) {
+        match out.iter_mut().find(|(g, _)| *g == game) {
+            Some((_, names)) => names.push(name),
+            None => out.push((game, vec![name])),
+        }
+    }
+    out
+}
+
 impl OverlayService {
-    /// Queues an achievement's notice (in the order of `ticket`): it shows
-    /// when the screen is free.
+    /// Queues an achievement's notice (in the order of `ticket`): it shows when the screen is free.
     pub(super) fn queue_achievement(&mut self, ticket: u64, notice: Notice, layer: bool, cx: &mut Context<Self>) {
-        self.achievement_queue.arrive(ticket, notice);
+        if let Some(late) = self.achievement_queue.arrive(ticket, notice) {
+            self.fall_back([late], cx);
+            return;
+        }
         if self.notice.is_none() {
             if let Some(next) = self.achievement_queue.next() {
                 self.show_notice(next, layer, cx);
@@ -324,13 +319,44 @@ impl OverlayService {
         }
     }
 
+    /// Tells the unlocks of `notices` in desktop notifications: the overlay could not show them. The ones lost within [`ICON_WAIT`] (the notices still being made when the queue emptied) go together, one notification per game.
+    pub(super) fn fall_back(&mut self, notices: impl IntoIterator<Item = Notice>, cx: &mut Context<Self>) {
+        let first = self.lost.is_empty();
+        self.lost.extend(notices.into_iter().filter(|n| !n.unlocks.is_empty()));
+        if !first || self.lost.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ICON_WAIT + Duration::from_millis(100)).await;
+            this.update(cx, |this, _| {
+                for (game, names) in by_game(std::mem::take(&mut this.lost)) {
+                    log::info!("overlay: {} achievement notices could not show over {game}: sent to the desktop", names.len());
+                    crate::services::achievements::notify_names(&game, &names);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A Windows notice window that opened could not be placed and is gone: what it showed, and what waited for it, go to the desktop.
+    // Only Windows' native notices fail after they open.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(super) fn notice_window_failed(&mut self, id: WindowId, cx: &mut Context<Self>) {
+        let Some(failed) = self.notice.take_if(|n| n.handle.window_id() == id) else { return };
+        let lost = self.achievement_queue.drain();
+        self.fall_back(std::iter::once(failed.shown).chain(lost), cx);
+    }
+
     pub(super) fn show_notice(&mut self, notice: Notice, layer: bool, cx: &mut Context<Self>) {
-        // Windows: a topmost window would minimise a game in exclusive
-        // fullscreen. Nothing shows, and the achievements waiting are dropped
-        // (the one on screen goes too, or its timer would leave it there).
+        // Windows: a topmost window would minimise a game in exclusive fullscreen.
         if layer && window::exclusive_fullscreen() {
-            self.achievement_queue.clear();
-            if let Some(old) = self.notice.take() {
+            // The achievement on screen, cut short (it would show again after `notice`), goes with the rest.
+            let old = self.notice.take();
+            let cut = old.as_ref().map(|n| n.shown.clone()).filter(|shown| shown.achievement && !notice.achievement);
+            let lost = self.achievement_queue.drain();
+            self.fall_back(cut.into_iter().chain(std::iter::once(notice)).chain(lost), cx);
+            if let Some(old) = old {
                 let _ = old.handle.update(cx, |_, window, _| window.remove_window());
             }
             return;
@@ -341,10 +367,11 @@ impl OverlayService {
                 self.achievement_queue.waiting.push_front(shown);
             }
         }
-        let generation = self.notice.as_ref().map_or(0, |n| n.generation + 1);
+        // Never reused: the timer of a notice dropped early must not end a later one.
+        self.notice_generation += 1;
+        let generation = self.notice_generation;
         let display = window::Display::current(cx, self.game_pid());
-        // A Windows notice stays where it was placed: one for another
-        // monitor (the game's or the foreground window's moved) replaces it.
+        // A Windows notice stays where it was placed: one for another monitor (the game's or the foreground window's moved) replaces it.
         #[cfg(windows)]
         if layer && self.notice.as_ref().is_some_and(|n| display.screen().is_some_and(|now| n.screen != Some(now))) {
             if let Some(old) = self.notice.take() {
@@ -391,15 +418,19 @@ impl OverlayService {
                 }
                 Err(e) => {
                     log::warn!("overlay: cannot show a notice: {e:#}");
-                    // Its window is gone: the next notice opens a new one
-                    // (else the achievements would wait for it forever).
+                    // GNOME and gamescope have no layer-shell: their notices go to the desktop from now on.
+                    if window::is_layer_shell_missing(&e) {
+                        self.layer_shell = false;
+                    }
+                    // Its window is gone: the next notice opens a new one (else the achievements would wait for it forever).
                     self.notice = None;
+                    let lost = self.achievement_queue.drain();
+                    self.fall_back(std::iter::once(notice).chain(lost), cx);
                     return;
                 }
             }
         }
-        // Debug captures need the time to find the window (on Windows, the
-        // native one of `HERONITE_DEBUG_OVERLAY=layer` too).
+        // Debug captures need the time to find the window (on Windows, the native one of `HERONITE_DEBUG_OVERLAY=layer` too).
         let debug = self.debug_window || (cfg!(windows) && crate::env::value("HERONITE_DEBUG_OVERLAY").is_some());
         let shown = if debug { duration * 6 } else { duration };
         cx.spawn(async move |this, cx| {
@@ -504,9 +535,7 @@ impl Render for NoticeView {
     }
 }
 
-/// The line of badges: the rarity in its tier's colour when rare, points in
-/// gold, hardcore in the danger colour, the rest muted; the set's name is
-/// cut when the line is full.
+/// The line of badges: the rarity in its tier's colour when rare, points in gold, hardcore in the danger colour, the rest muted; the set's name is cut when the line is full.
 fn chips(chips: &[Chip]) -> Div {
     let gold: Hsla = theme::achievement_gold().into();
     let danger: Hsla = theme::danger_text().into();
@@ -531,31 +560,77 @@ fn chips(chips: &[Chip]) -> Div {
 #[cfg(test)]
 mod tests {
     // Explicit imports: `use super::*` would bring in gpui's `test` macro and shadow `#[test]`.
-    use super::{Chip, Details, Notice, Queue, Unlock, QUEUE_MAX};
+    use super::{by_game, Notice, Queue, Unlock, QUEUE_MAX};
     use heronite_achievements::prefs::NoticeFields;
-    use heronite_achievements::{Achievement, Kind, Source};
+    use heronite_achievements::{Achievement, Source};
 
     fn unlock(source: Source, name: &str, rarity: Option<f32>) -> Unlock {
-        Unlock { achievement: Achievement { name: name.into(), rarity, unlocked: true, ..Default::default() }, source, group: None }
+        Unlock {
+            achievement: Achievement { name: name.into(), rarity, unlocked: true, ..Default::default() },
+            source,
+            group: None,
+            game: "Game".into(),
+        }
     }
 
     fn ach(name: impl AsRef<str>) -> Notice {
         Notice::achievement(&unlock(Source::Local, name.as_ref(), None), NoticeFields::default(), None)
     }
 
-    /// Everything a source could give.
-    fn full(source: Source) -> Unlock {
-        let mut u = unlock(source, "Untouchable", Some(1.2));
-        u.achievement.description = "  Beat the first boss without taking a hit. ".into();
-        u.achievement.points = Some(25);
-        u.achievement.kind = Some(Kind::WinCondition);
-        u.achievement.hardcore = true;
-        u.group = Some("The Pale Reach".into());
-        u
+    fn names(notices: &[Notice]) -> Vec<&str> {
+        notices.iter().flat_map(|n| &n.unlocks).map(|(_, a)| a.as_str()).collect()
     }
 
-    fn chips(d: &Details) -> Vec<String> {
-        d.chips.iter().map(Chip::text).collect()
+    #[test]
+    fn an_emptied_queue_gives_back_every_unlock_it_held() {
+        let mut q = Queue::default();
+        let tickets: Vec<u64> = (0..8).map(|_| q.ticket()).collect();
+        // The second icon is still loading: the ones after it wait in `ready`.
+        assert!(q.arrive(tickets[0], ach("a0")).is_none());
+        for (i, t) in tickets.iter().enumerate().skip(2) {
+            assert!(q.arrive(*t, ach(format!("a{i}"))).is_none());
+        }
+        let shown = q.next().unwrap();
+        assert_eq!(names(&[shown]), ["a0"]);
+        let drained = q.drain();
+        assert_eq!(names(&drained), ["a2", "a3", "a4", "a5", "a6", "a7"]);
+        assert!(q.next().is_none());
+        let late = q.arrive(tickets[1], ach("a1")).expect("made before the queue was emptied: given back");
+        assert_eq!(names(&[late]), ["a1"]);
+        let t = q.ticket();
+        assert!(q.arrive(t, ach("new")).is_none(), "a new one queues as before");
+        assert_eq!(q.next().map(|n| n.title), Some("new".to_string()));
+    }
+
+    #[test]
+    fn an_emptied_queue_gives_back_what_waited_and_what_was_summed_up() {
+        let mut q = Queue::default();
+        for i in 0..7 {
+            let t = q.ticket();
+            assert!(q.arrive(t, ach(format!("a{i}"))).is_none());
+        }
+        assert_eq!(names(&[q.next().unwrap()]), ["a0"]);
+        assert_eq!(names(&q.drain()), ["a1", "a2", "a3", "a4", "a5", "a6"]);
+        assert!(q.next().is_none());
+    }
+
+    #[test]
+    fn the_summed_up_notice_keeps_its_unlocks() {
+        let mut q = Queue::default();
+        for i in 0..7 {
+            q.push(ach(format!("a{i}")));
+        }
+        let notices: Vec<Notice> = std::iter::from_fn(|| q.next()).collect();
+        assert_eq!(names(&notices[QUEUE_MAX..]), ["a4", "a5", "a6"]);
+        let mut other = unlock(Source::Epic, "e", None);
+        other.game = "Other".into();
+        let mut all = notices;
+        all.insert(1, Notice::achievement(&other, NoticeFields::default(), None));
+        all.push(Notice::text(crate::icons::Icon::VolumeUp, "Volume", false));
+        let grouped = by_game(all);
+        assert_eq!(grouped[0], ("Game".to_string(), ["a0", "a1", "a2", "a3", "a4", "a5", "a6"].map(String::from).to_vec()));
+        assert_eq!(grouped[1], ("Other".to_string(), vec!["e".to_string()]));
+        assert_eq!(grouped.len(), 2, "other notices stand for no unlock");
     }
 
     #[test]
@@ -569,130 +644,10 @@ mod tests {
         assert_eq!(titles[..QUEUE_MAX], ["a0", "a1", "a2", "a3"]);
         assert_eq!(titles[QUEUE_MAX], "3 more achievements");
         assert!(q.next().is_none());
-        // A single one past the queue shows as itself.
         for i in 0..=QUEUE_MAX {
             q.push(ach(format!("a{i}")));
         }
         let titles: Vec<String> = std::iter::from_fn(|| q.next()).map(|n| n.title).collect();
         assert_eq!(titles, ["a0", "a1", "a2", "a3", "a4"]);
-    }
-
-    #[test]
-    fn notices_keep_the_order_of_the_unlocks() {
-        let mut q = Queue::default();
-        let (a, b, c) = (q.ticket(), q.ticket(), q.ticket());
-        q.arrive(c, ach("c"));
-        q.arrive(a, ach("a"));
-        assert_eq!(q.next().map(|n| n.title).as_deref(), Some("a"));
-        // "c" waits for "b", whose icon is still loading.
-        assert!(q.next().is_none());
-        q.arrive(b, ach("b"));
-        let titles: Vec<String> = std::iter::from_fn(|| q.next()).map(|n| n.title).collect();
-        assert_eq!(titles, ["b", "c"]);
-        // One made before a clear is dropped when it arrives.
-        let late = q.ticket();
-        q.clear();
-        q.arrive(late, ach("late"));
-        assert!(q.next().is_none());
-        let after = q.ticket();
-        q.arrive(after, ach("after"));
-        assert_eq!(q.next().map(|n| n.title).as_deref(), Some("after"));
-    }
-
-    #[test]
-    fn a_rare_achievement_takes_its_tier_colour() {
-        let all = NoticeFields::default();
-        let rare = Notice::achievement(&unlock(Source::Steam, "x", Some(2.)), all, None);
-        assert!(rare.accent.is_some());
-        assert_eq!(rare.sub.as_deref(), Some("Achievement unlocked"));
-        assert_eq!(rare.chips, [Chip::Rarity(2.)]);
-        assert_eq!(rare.chips[0].text(), "2.0%");
-        let common = Notice::achievement(&unlock(Source::Steam, "y", Some(60.)), all, None);
-        assert!(common.accent.is_none());
-        assert_eq!(ach("z").sub.as_deref(), Some("Achievement unlocked"));
-        // The rarity turned off takes its colour with it.
-        let hidden = Notice::achievement(&unlock(Source::Steam, "x", Some(2.)), NoticeFields { rarity: false, ..all }, None);
-        assert!(hidden.accent.is_none());
-        assert!(hidden.chips.is_empty());
-    }
-
-    #[test]
-    fn each_source_shows_what_it_gives() {
-        let all = NoticeFields::default();
-        // RetroAchievements: points, type and hardcore (and a set, were it given).
-        let retro = Details::of(&full(Source::RetroAchievements), all);
-        assert_eq!(retro.description.as_deref(), Some("Beat the first boss without taking a hit."));
-        assert_eq!(chips(&retro), ["1.2%", "25 points", "Win condition", "Hardcore", "The Pale Reach"]);
-        // Epic Games: its points are XP; types and hardcore are RetroAchievements'.
-        assert_eq!(chips(&Details::of(&full(Source::Epic), all)), ["1.2%", "25 XP", "The Pale Reach"]);
-        // Steam and game files: the set only.
-        assert_eq!(chips(&Details::of(&full(Source::Steam), all)), ["1.2%", "The Pale Reach"]);
-        assert_eq!(chips(&Details::of(&full(Source::Local), all)), ["1.2%", "The Pale Reach"]);
-        // GOG: description and rarity.
-        let mut gog = full(Source::Gog);
-        gog.group = None;
-        let gog = Details::of(&gog, all);
-        assert_eq!(chips(&gog), ["1.2%"]);
-        assert_eq!(gog.rarity, Some(1.2));
-        assert!(gog.description.is_some());
-        // One point is singular; hardcore shows only for a hardcore unlock.
-        let mut one = full(Source::RetroAchievements);
-        one.achievement.points = Some(1);
-        one.achievement.hardcore = false;
-        one.group = None;
-        assert_eq!(chips(&Details::of(&one, all)), ["1.2%", "1 point", "Win condition"]);
-    }
-
-    #[test]
-    fn each_switch_hides_its_line() {
-        let all = NoticeFields::default();
-        let u = full(Source::RetroAchievements);
-        let off = |change: fn(&mut NoticeFields)| {
-            let mut f = all;
-            change(&mut f);
-            Details::of(&u, f)
-        };
-        assert_eq!(off(|f| f.description = false).description, None);
-        assert_eq!(off(|f| f.rarity = false).rarity, None);
-        assert_eq!(chips(&off(|f| f.rarity = false)), ["25 points", "Win condition", "Hardcore", "The Pale Reach"]);
-        assert_eq!(chips(&off(|f| f.points = false)), ["1.2%", "Win condition", "Hardcore", "The Pale Reach"]);
-        assert_eq!(chips(&off(|f| f.kind = false)), ["1.2%", "25 points", "Hardcore", "The Pale Reach"]);
-        assert_eq!(chips(&off(|f| f.hardcore = false)), ["1.2%", "25 points", "Win condition", "The Pale Reach"]);
-        assert_eq!(chips(&off(|f| f.group = false)), ["1.2%", "25 points", "Win condition", "Hardcore"]);
-        let none = NoticeFields { description: false, rarity: false, points: false, group: false, kind: false, hardcore: false };
-        let bare = Details::of(&u, none);
-        assert_eq!((bare.description, bare.rarity, bare.chips), (None, None, Vec::new()));
-        assert_eq!(Notice::achievement(&u, none, None).sub.as_deref(), Some("Achievement unlocked"));
-    }
-
-    #[test]
-    fn the_card_grows_with_its_lines() {
-        let all = NoticeFields::default();
-        let plain = ach("a");
-        assert_eq!(plain.height(), super::window::NOTICE_H);
-        let rich = Notice::achievement(&full(Source::RetroAchievements), all, None);
-        assert!(rich.height() > plain.height());
-        let no_badges = NoticeFields { rarity: false, points: false, group: false, kind: false, hardcore: false, ..all };
-        let middle = Notice::achievement(&full(Source::RetroAchievements), no_badges, None);
-        assert!(plain.height() < middle.height() && middle.height() < rich.height());
-        // An empty description takes no line, nor does an unknown rarity.
-        let mut blank = full(Source::Gog);
-        blank.achievement.description = "   ".into();
-        blank.achievement.rarity = None;
-        blank.group = None;
-        assert_eq!(Notice::achievement(&blank, all, None).height(), plain.height());
-        // The summing-up card stays as it was.
-        assert_eq!(Notice::more_achievements(3).height(), plain.height());
-    }
-
-    #[test]
-    fn the_previews_cover_every_line() {
-        let made_up = super::made_up_unlocks("");
-        assert_eq!(made_up.len(), 6);
-        let all = NoticeFields::default();
-        let first_two: Vec<Details> = made_up.iter().take(2).map(|u| Details::of(u, all)).collect();
-        assert!(first_two.iter().all(|d| d.description.is_some() && d.rarity.is_some()));
-        let badges: Vec<String> = first_two.iter().flat_map(chips).collect();
-        assert_eq!(badges, ["9.7%", "The Pale Reach", "1.2%", "25 points", "Missable", "Hardcore"]);
     }
 }

@@ -140,7 +140,13 @@ impl CollectionView {
                 "nav" => Some(Menu::Nav),
                 // The ☰ menu with its Add-ons flyout open.
                 "nav-addons" => {
-                    self.nav_addons = 1;
+                    self.nav_flyout_parts = 1;
+                    Some(Menu::Nav)
+                }
+                // The ☰ menu with its Software flyout open.
+                "nav-software" => {
+                    self.nav_flyout = super::nav::NavFlyout::Software;
+                    self.nav_flyout_parts = 1;
                     Some(Menu::Nav)
                 }
                 "downloads" => Some(Menu::Downloads),
@@ -399,10 +405,6 @@ impl CollectionView {
                 let path = std::path::PathBuf::from(&w["extension-file:".len()..]);
                 self.open_sources(crate::dialogs::extensions::SourcesRequest::File(path), window, cx);
             }
-            // The Themes modal on its Installed tab (`themes-installed`), on
-            // "Get more themes" (`themes:<id>` picks that entry) and the
-            // installer of a package (`theme-file:<path>`) or of a
-            // repository's theme (`theme-repo:<address>`).
             "themes-installed" => self.open_themes(crate::services::themes::ThemesRequest::Manage, window, cx),
             // extensions | extensions-browse: the Extensions dialog on that tab.
             "extensions" => self.open_extensions_manager(crate::dialogs::extensions_manager::ExtensionsModalTab::Installed, window, cx),
@@ -444,6 +446,12 @@ impl CollectionView {
             "achievements" => {
                 if let Some(key) = self.selected.as_ref().map(|k| k.to_string()) {
                     self.open_achievements(&key, window, cx);
+                }
+            }
+            // The confirmation of "Remove…" of the selected game's imported achievements (none when it has none).
+            "remove-imported" => {
+                if let Some(key) = self.selected.as_ref().map(|k| k.to_string()) {
+                    self.confirm_remove_imported(&key, window, cx);
                 }
             }
             // The store's install dialog of the selected game.

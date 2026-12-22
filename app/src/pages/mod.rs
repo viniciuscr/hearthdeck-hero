@@ -1,11 +1,4 @@
-//! Pages reachable from the ☰ menu in the header. The Collection is the
-//! main surface; every other page is its own view (`Entity<P>` with
-//! `P: Render + EventEmitter<PageEvent>`) drawn by `CollectionView` below a
-//! slim header (nav button + title) over the same stage background.
-//!
-//! Conventions: same as dialogs (`docs/UI-CONVENTIONS.md`) — no I/O on the
-//! UI thread, shared files only through the backend crates. Lay the content
-//! out with [`sheet`] so pages share the chrome, width and padding.
+//! Pages reachable from the ☰ menu in the header.
 
 pub mod clients;
 pub mod commands;
@@ -16,6 +9,7 @@ pub mod ext_page;
 pub mod methods;
 pub mod settings;
 pub mod side_nav;
+pub mod software;
 pub mod stats;
 pub mod steam;
 pub mod store;
@@ -43,22 +37,17 @@ pub enum Page {
     Gog,
     Amazon,
     Itch,
-    /// The Steam page of the Stores (the library read from the Steam client).
     Steam,
-    /// The Xbox page of the Stores (Windows): the Microsoft Store and PC Game
-    /// Pass games installed as packages.
     Xbox,
-    /// The pages of the Stores that run the store's own program, under Wine
-    /// on Linux (`heronite_clients`).
     BattleNet,
     Ea,
     Ubisoft,
     Rockstar,
     Emulators,
+    /// The software tools of the user, listed with the stores.
+    Software,
     Statistics,
-    /// Global settings (☰ → Settings, listed last).
     Settings,
-    /// A page an extension contributes (`nav_pages`): its surface fills the page.
     Ext(ext_page::ExtPage),
 }
 
@@ -69,7 +58,6 @@ impl Page {
             Page::Downloads => tr!("Downloads"),
             Page::WineManager => tr!("Wine Manager"),
             Page::Epic => tr!("Epic Games"),
-            // Brands: not translated.
             Page::Gog => "GOG",
             Page::Amazon => "Amazon Games",
             Page::Itch => "itch.io",
@@ -80,6 +68,7 @@ impl Page {
             Page::Ubisoft => "Ubisoft Connect",
             Page::Rockstar => "Rockstar Games",
             Page::Emulators => tr!("Emulators"),
+            Page::Software => tr!("Software"),
             Page::Statistics => tr!("Statistics"),
             Page::Settings => tr!("Settings"),
             Page::Ext(p) => p.title(),
@@ -102,6 +91,7 @@ impl Page {
             Page::Ubisoft => Icon::BrandUbisoft,
             Page::Rockstar => Icon::BrandRockstar,
             Page::Emulators => Icon::SportsEsports,
+            Page::Software => Icon::Build,
             Page::Statistics => Icon::BarChart,
             Page::Settings => Icon::Settings,
             Page::Ext(p) => p.icon(),
@@ -112,7 +102,7 @@ impl Page {
     pub fn available(self) -> bool {
         use heronite_platform::{supported, Feature};
         match self {
-            Page::Collection | Page::Statistics | Page::Settings | Page::Steam => true,
+            Page::Collection | Page::Software | Page::Statistics | Page::Settings | Page::Steam => true,
             Page::Downloads => heronite_platform::features::any_store(),
             Page::Epic => supported(Feature::EpicStore),
             Page::Gog => supported(Feature::GogStore),
@@ -137,7 +127,68 @@ impl Page {
         }
     }
 
-    /// Parses a `HERONITE_DEBUG_PAGE` value.
+    /// The page a route of Heronite names (a header tab's `route`).
+    pub fn of_route(route: heronite_package::ui_parts::Route) -> Page {
+        use heronite_package::ui_parts::Route;
+        match route {
+            Route::Collection => Page::Collection,
+            Route::Downloads => Page::Downloads,
+            Route::Stats => Page::Statistics,
+            Route::Wine => Page::WineManager,
+            Route::Emulators => Page::Emulators,
+            Route::Software => Page::Software,
+            Route::Epic => Page::Epic,
+            Route::Gog => Page::Gog,
+            Route::Amazon => Page::Amazon,
+            Route::Itch => Page::Itch,
+            Route::Steam => Page::Steam,
+            Route::Xbox => Page::Xbox,
+            Route::BattleNet => Page::BattleNet,
+            Route::Ea => Page::Ea,
+            Route::Ubisoft => Page::Ubisoft,
+            Route::Rockstar => Page::Rockstar,
+            Route::Settings => Page::Settings,
+        }
+    }
+
+    /// The route of a page of Heronite ([`Self::of_route`] takes it back);
+    /// none for an extension's page.
+    pub fn as_route(self) -> Option<heronite_package::ui_parts::Route> {
+        heronite_package::ui_parts::Route::parse(&self.route())
+    }
+
+    /// The page's route name, which [`Self::from_debug`] takes back: what
+    /// `page.changed` and `app.info` tell an extension.
+    pub fn route(self) -> String {
+        let id = match self {
+            Page::Collection => "collection",
+            Page::Downloads => "downloads",
+            Page::WineManager => "wine",
+            Page::Epic => "epic",
+            Page::Gog => "gog",
+            Page::Amazon => "amazon",
+            Page::Itch => "itch",
+            Page::Steam => "steam",
+            Page::Xbox => "xbox",
+            Page::BattleNet => "battlenet",
+            Page::Ea => "ea",
+            Page::Ubisoft => "ubisoft",
+            Page::Rockstar => "rockstar",
+            Page::Emulators => "emulators",
+            Page::Software => "software",
+            Page::Statistics => "stats",
+            Page::Settings => "settings",
+            Page::Ext(p) => {
+                return p
+                    .ids()
+                    .map_or_else(|| heronite_ext::events::OTHER_EXTENSION_ROUTE.to_owned(), |(ext, page)| format!("ext:{ext}/{page}"))
+            }
+        };
+        id.to_owned()
+    }
+
+    /// Parses a `HERONITE_DEBUG_PAGE` value, which is also a route
+    /// `app.navigate` takes (the same names as a header tab's).
     pub fn from_debug(s: &str) -> Option<Page> {
         match s {
             "collection" => Some(Page::Collection),
@@ -154,9 +205,8 @@ impl Page {
             "ubisoft" => Some(Page::Ubisoft),
             "rockstar" => Some(Page::Rockstar),
             "emulators" => Some(Page::Emulators),
-            // `stats[:week|month|year|all]`, see `stats::StatsPage`.
+            "software" => Some(Page::Software),
             s if s == "stats" || s.starts_with("stats:") => Some(Page::Statistics),
-            // `settings[:section[:tab]]`, see `settings::SettingsPage`.
             s if s == "settings" || s.starts_with("settings:") => Some(Page::Settings),
             // `ext:<extension id>/<page id>`: a page an extension contributes.
             s if s.starts_with("ext:") => ext_page::ExtPage::from_route(s).map(Page::Ext),
@@ -165,7 +215,6 @@ impl Page {
     }
 }
 
-/// Paths every page needs.
 #[derive(Clone)]
 pub struct PageCtx {
     pub data_paths: DataPaths,
@@ -174,49 +223,22 @@ pub struct PageCtx {
 
 #[derive(Clone, Debug)]
 pub enum PageEvent {
-    /// Data the Collection shows changed on disk (it reloads the library).
     LibraryChanged,
-    /// Show a toast (`true` = error).
     Toast(String, bool),
     Navigate(Page),
-    /// Open the "Add emulated games" dialog (preview and import) on the Collection.
     ScanRoms(crate::dialogs::scan_roms::ScanInitial),
-    /// "Show hidden games" changed in Settings: the Collection saves the flag
-    /// and reloads its library.
     ShowHidden(bool),
-    /// Settings → Library: open the PIN dialog of hidden games (set, change
-    /// or turn off the PIN).
     HiddenPin(crate::dialogs::hidden_pin::PinMode),
-    /// Settings → Library: open "Removed games" to bring back games of a
-    /// store or launcher taken out of the Collection.
     RestoreRemoved,
-    /// Open the store page shown last (the Emulators page's link).
     OpenStores,
-    /// Select this game (`CollectionGame::key`) on the Collection.
     ShowGame(String),
-    /// Play this game (`CollectionGame::key`) the way its card does; a game
-    /// that is not installed is only selected.
     Play(String),
-    /// Uninstall this game (`CollectionGame::key`) the way its context menu
-    /// does; the page stays on screen under the dialog.
     Uninstall(String),
-    /// Settings → Appearance: the Focus list and the grid drawer go back to
-    /// their default widths (kept in the Collection's `ui-state.json`).
     ResetPanelWidths,
-    /// Settings → Appearance changed the look: the Collection under the page
-    /// repaints.
     AppearanceChanged,
-    /// Settings → Console mode changed how the app opens or what a controller
-    /// connecting does: the Collection starts or stops its controller watcher.
     ConsoleStartOptionsChanged,
-    /// Console mode's Settings → Extensions: open the console Extensions
-    /// screen (installed ones, their commands, settings and permissions).
     OpenConsoleExtensions,
-    /// Open the Extensions window (Settings → Extensions while they are off
-    /// for the run: it lists them, to turn one off for the next start).
     OpenExtensions,
-    /// Open the Extensions window on its gallery (Settings → Extensions with
-    /// none installed).
     BrowseExtensions,
 }
 
@@ -232,11 +254,7 @@ pub fn content_width(window: &Window) -> f32 {
 }
 
 /// Glass sheet floating over the (dimmed) Collection: title (Rubik 26, none
-/// when empty) + lead on the left, `actions` on the right, then a scrolling body. Title and body
-/// share one column of at most `max_w`, centred in the sheet, so a wide
-/// window gets even margins instead of an empty right side. The round close
-/// button sits in the sheet's top-right corner, as in Settings. Pages render
-/// this as their whole view (Downloads, Wine Manager, Epic Games, Emulators).
+/// when empty) + lead on the left, `actions` on the right, then a scrolling body.
 pub fn sheet(
     id: impl Into<ElementId>,
     title: impl Into<SharedString>,
@@ -297,7 +315,7 @@ pub fn sheet(
 }
 
 /// Columns of equal width side by side, top-aligned, when `wide`; otherwise
-/// the same blocks stacked in order. Each block is a flex column.
+/// the same blocks stacked in order.
 pub fn columns(wide: bool, blocks: impl IntoIterator<Item = Div>) -> Div {
     let mut row = div().flex().w_full();
     row = if wide { row.items_start().gap(px(24.)) } else { row.flex_col() };
@@ -308,7 +326,7 @@ pub fn columns(wide: bool, blocks: impl IntoIterator<Item = Div>) -> Div {
 }
 
 /// One row of a list card: optional leading element (cover, icon), the
-/// content (grows) and trailing controls. Padding 12px 0, like [`crate::ui::controls::row`].
+/// content (grows) and trailing controls.
 pub fn list_item(leading: Option<AnyElement>, content: impl IntoElement, trailing: impl IntoElement) -> Div {
     div()
         .flex()
@@ -321,7 +339,6 @@ pub fn list_item(leading: Option<AnyElement>, content: impl IntoElement, trailin
 }
 
 /// Round 32px icon button for list rows (pause, remove, move up...).
-/// Disabled ones are dimmed and the caller must not attach a click handler.
 pub fn icon_action(id: impl Into<ElementId>, ic: Icon, enabled: bool) -> Stateful<Div> {
     div()
         .id(id)
@@ -367,9 +384,7 @@ pub fn tag_pill(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// Caption with an action on the right ("Completed" + "Clear list"). As
-/// tall as a plain caption (the action overflows it), so the cards below
-/// line up with those of neighbouring columns.
+/// Caption with an action on the right ("Completed" + "Clear list").
 pub fn caption_with(text: impl Into<SharedString>, action: impl IntoElement) -> Div {
     div()
         .flex()
@@ -386,4 +401,26 @@ pub fn caption_with(text: impl Into<SharedString>, action: impl IntoElement) -> 
 /// Empty / info row inside a card.
 pub fn empty_row(text: impl Into<SharedString>) -> Div {
     div().py(px(14.)).text_size(px(13.)).text_color(theme::text_dim()).child(text.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Page;
+
+    #[test]
+    fn every_route_opens_the_page_app_navigate_opens() {
+        for &route in heronite_package::ui_parts::Route::ALL {
+            assert_eq!(Page::from_debug(route.id()), Some(Page::of_route(route)), "{}", route.id());
+        }
+    }
+
+    #[test]
+    fn a_page_s_route_opens_the_same_page_again() {
+        for &route in heronite_package::ui_parts::Route::ALL {
+            let page = Page::of_route(route);
+            assert_eq!(page.route(), route.id());
+            assert_eq!(Page::from_debug(&page.route()), Some(page));
+            assert_eq!(page.as_route(), Some(route));
+        }
+    }
 }

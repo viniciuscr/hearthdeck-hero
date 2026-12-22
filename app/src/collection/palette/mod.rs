@@ -16,11 +16,15 @@
 //!   Ctrl N and F5 work wherever the focus is (not over a dialog, also a
 //!   page's own), and the arrows, Tab, Enter and Esc drive the list while
 //!   the palette is open.
+//! * The running extensions' searches (`ext_search.rs`) are entries too;
+//!   typing one's keyword and a space lists what its `onSearch` answers.
 //!
 //! Debug: `HERONITE_DEBUG_PALETTE=<query>` opens it with that query (`-` for
 //! none); `HERONITE_DEBUG_PALETTE=<query>@pages|actions|games` also picks the
 //! filter, and `HERONITE_DEBUG_PALETTE_KEYS=down,right,...` feeds it keys.
 
+mod ext_search;
+mod ext_views;
 mod games;
 pub(crate) mod launcher;
 mod random;
@@ -45,7 +49,6 @@ use super::game_actions::GameAction;
 use super::CollectionView;
 use crate::pages::Page;
 
-/// Items kept in the palette's history.
 const HISTORY: usize = 20;
 
 /// Puts `id` first in a palette history (ids, most recent first).
@@ -55,8 +58,6 @@ pub(crate) fn remember(recent: &mut Vec<String>, id: &str) {
     recent.truncate(HISTORY);
 }
 
-/// The pages, the Settings sections and the global actions, dimmed when they
-/// cannot run now.
 pub(crate) fn global_entries(cx: &App) -> Vec<Entry> {
     let mut v = sources::static_entries();
     let signed_in = crate::services::downloads_started(cx).map(|s| s.read(cx).account().logged_in);
@@ -79,7 +80,6 @@ pub(crate) fn global_entries(cx: &App) -> Vec<Entry> {
 pub(super) struct Host {
     view: Option<Entity<PaletteView>>,
     sub: Option<Subscription>,
-    /// Keeps the keystroke interceptor alive.
     _keys: Option<Subscription>,
     debug_done: bool,
     /// The last random picks, most recent first (`random.rs`).
@@ -104,15 +104,12 @@ impl Host {
 }
 
 impl CollectionView {
-    /// Opens the palette (the ☰ menu offers it too). Does nothing while a
-    /// dialog is open.
+    /// Opens the palette (the ☰ menu offers it too).
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_onboarding(crate::dialogs::onboarding::Step::Palette);
         self.open_palette_with("", window, cx);
     }
 
-    /// A dialog (the Collection's or the shown page's own) or the screenshot
-    /// viewer is up.
     pub(super) fn modal_open(&self, cx: &App) -> bool {
         self.dialog.is_some() || self.shots.is_open() || self.page_modal(cx)
     }
@@ -126,9 +123,14 @@ impl CollectionView {
         }
         self.open_menu = None;
         self.context_menu = None;
-        let entries = Rc::new(self.palette_entries(cx));
+        // The extensions' searches are the window's palette's only (console
+        // mode has none, the quick launcher offers none).
+        let searches = Rc::new(ext_search::current());
+        let mut entries = self.palette_entries(cx);
+        entries.extend(searches.iter().map(ext_search::entry));
+        let entries = Rc::new(entries);
         let recent = Rc::new(self.ui.palette_recent.clone());
-        let setup = Setup { entries, recent, covers: self.cover_chains.clone(), data_paths: self.data_paths.clone(), mode: Mode::InApp };
+        let setup = Setup { entries, recent, art: self.art.clone(), data_paths: self.data_paths.clone(), mode: Mode::InApp, searches };
         let view = cx.new(|cx| PaletteView::new(setup, query, window, cx));
         self.palette.sub = Some(cx.subscribe_in(&view, window, Self::on_palette_event));
         self.palette.view = Some(view.clone());
@@ -136,8 +138,6 @@ impl CollectionView {
         Some(view)
     }
 
-    /// Opens the palette on the actions of the game `key` (the controller's
-    /// X on the desktop). Esc goes back to the palette's list.
     pub(super) fn open_palette_on_game(&mut self, key: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
         let Some(game) = self.lib.as_ref().and_then(|l| l.get(key)).cloned() else { return };
         let Some(view) = self.open_palette_with("", window, cx) else { return };
@@ -167,6 +167,15 @@ impl CollectionView {
                 self.remember_palette_item(id);
                 self.palette_random(scope.clone(), view, window, cx);
             }
+            PaletteEvent::Run { act: Act::ExtSearch { keyword }, id } => {
+                self.remember_palette_item(id);
+                view.update(cx, |p, cx| p.enter_search(keyword, window, cx));
+            }
+            // An answer of a search is not kept in the history: it is not there to choose again.
+            PaletteEvent::Run { act: act @ Act::ExtResult { .. }, .. } => {
+                self.close_palette(window, cx);
+                self.run_palette_act(act.clone(), window, cx);
+            }
             PaletteEvent::Run { act, id } => {
                 self.remember_palette_item(id);
                 self.close_palette(window, cx);
@@ -187,9 +196,6 @@ impl CollectionView {
         self.save_ui();
     }
 
-    /// An item chosen in the quick launcher that runs here: kept in the
-    /// history and run as if chosen in Ctrl K.
-    /// A window that has just opened runs it once its library is loaded.
     pub(crate) fn run_from_launcher(&mut self, act: Act, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         // A dialog is up, or console mode is on (Ctrl K is not there either):
         // the window comes up and nothing runs under them.
@@ -238,9 +244,6 @@ impl CollectionView {
         self.ui.palette_recent.clone()
     }
 
-    /// Everything the palette offers now: pages and global actions, the
-    /// selected game's actions, the View menu, the pages' commands and the
-    /// games of the library.
     fn palette_entries(&mut self, cx: &mut Context<Self>) -> Vec<sources::Entry> {
         let mut v = global_entries(cx);
         // The game selected in the Collection: its actions, by name (those
@@ -255,6 +258,7 @@ impl CollectionView {
         v.extend(self.random_entries());
         let smart: Vec<(String, String)> = self.smart_groups.groups.iter().map(|g| (g.id.clone(), g.name.clone())).collect();
         v.extend(sources::view_entries(&self.ui, &collect_facet_options(&lib.games), &self.categories, &smart));
+        v.extend(ext_views::entries(&self.ui, &self.ext_views));
         let (systems, emulators) = (&self.game_extras.systems, &self.game_extras.emulators);
         v.extend(sources::emulated_filter_entries(
             &self.ui,
@@ -266,8 +270,7 @@ impl CollectionView {
         v
     }
 
-    /// Every keystroke of the window, before anything else sees it. Returns
-    /// whether it was taken.
+    /// Every keystroke of the window, before anything else sees it.
     fn palette_key(&mut self, ks: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // F11: fullscreen on / off, in both modes (`--fullscreen` starts there).
         let plain = !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform && !ks.modifiers.shift;
@@ -326,8 +329,6 @@ impl CollectionView {
         false
     }
 
-    /// Runs what the palette item asks for, through the same paths as the
-    /// menus, buttons and context menu.
     fn run_palette_act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         match act {
             Act::Go(page) => self.navigate(page, window, cx),
@@ -386,10 +387,11 @@ impl CollectionView {
             Act::GameActions(_) => {}
             // Run with the palette open (`on_palette_event`).
             Act::Random(_) => {}
-            Act::ExtCommand { ext_id, command } => {
-                let args = self.selected.as_deref().map(|k| serde_json::json!({ "gameKey": k })).unwrap_or(serde_json::Value::Null);
-                self.invoke_ext_command(ext_id, command, args, cx);
-            }
+            Act::ExtCommand { ext_id, command } => self.run_ext_command_for_user(ext_id, command, cx),
+            // Run with the palette open (`on_palette_event`).
+            Act::ExtSearch { .. } => {}
+            // As the user chose it, with the item's own `args` (no `gameKey`).
+            Act::ExtResult { ext_id, command, args } => self.invoke_ext_command(ext_id, command, args.0, cx),
         }
     }
 
@@ -415,6 +417,7 @@ impl CollectionView {
                 self.ui.statuses.clear();
                 self.ui.systems.clear();
                 self.ui.emulators.clear();
+                self.ui.ext_filters.clear();
                 self.save_ui();
                 self.refresh_groups();
             }
@@ -427,6 +430,8 @@ impl CollectionView {
             ViewCmd::SmartCategory(id) => self.toggle_smart_group_filter(&id, cx),
             ViewCmd::ManageCategories => self.open_manage_categories(window, cx),
             ViewCmd::NewSmartCategory => self.open_group_editor(None, None, window, cx),
+            ViewCmd::ExtFilter(id, value) => self.toggle_ext_filter(&id, value.as_deref(), cx),
+            ViewCmd::ExtSort(id) => self.set_ext_sort(&id, cx),
         }
         self.reveal_selected();
         cx.notify();
@@ -450,8 +455,6 @@ impl CollectionView {
         cx.notify();
     }
 
-    /// Called from `render`: opens the palette the debug hook asks for and
-    /// drops it when a dialog came up (e.g. the quit question).
     pub(super) fn drive_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.view.is_some() && self.modal_open(cx) {
             self.close_palette(window, cx);

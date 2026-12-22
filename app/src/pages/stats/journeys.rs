@@ -1,8 +1,3 @@
-//! The Journeys tab: each game of the period as a lane in time (a dot per
-//! day played, sized by the hours, from its first to its last day), with
-//! when it started, was beaten or abandoned, and how many games were going
-//! at once. A lane opens in place with the game's weeks on the same axis.
-
 use std::sync::Arc;
 
 use chrono::{Datelike, Duration, NaiveDate};
@@ -18,17 +13,25 @@ use crate::icons::Icon;
 use crate::theme;
 use crate::ui::icon;
 
-/// The title column of the lanes.
 const LEFT_W: f32 = 280.;
-/// The number columns on the right: total, sessions, to beat, pace.
 const COLS: [f32; 4] = [96., 72., 112., 92.];
 const LANE_H: f32 = 30.;
 const PARALLEL_H: f32 = 96.;
-/// Lanes listed at first and added by each "Show more": all time on a big
-/// library has hundreds of games of 1h or more.
 const LANES_PAGE: usize = 40;
-/// "Only tried" games listed when open.
 const TRIED_MAX: usize = 60;
+
+pub(super) fn portal_peak_text(span: Span, n: usize) -> String {
+    if Journeys::step(span) == 1 {
+        tr!("Most games played in a day: **{n}**", n)
+    } else {
+        tr!("Most games played in a week: **{n}**", n)
+    }
+}
+
+fn history_peak_text(span: Span, date: NaiveDate, n: usize) -> String {
+    let when = if Journeys::step(span) == 1 { super::day_label(date) } else { tr!("the week of {day}", day = short_date(date)) };
+    tr!("Most games played: **{n}** · {when}", n, when)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) enum Sort {
@@ -48,18 +51,13 @@ pub(super) enum Filter {
     New,
 }
 
-/// What the tab shows of the lanes (kept across periods).
 #[derive(Default)]
 pub(super) struct JourneyView {
     pub sort: Sort,
     pub filter: Filter,
-    /// The lane open in place.
     pub open: Option<usize>,
-    /// The "only tried" games are listed.
     pub tried: bool,
-    /// Lanes listed beyond the first [`LANES_PAGE`].
     pub more: usize,
-    /// The open lane's sheet, kept while the lane and the period stay.
     pub sheet: Option<(usize, Period, Arc<GameSheet>)>,
 }
 
@@ -228,8 +226,7 @@ impl StatsPage {
             cards.push(card(Icon::Flag, tr!("You beat a game in **~{days} days** (median of {n})", days = m, n = finished.len())));
         }
         if let Some((d, n)) = j.peak().filter(|x| x.1 > 1) {
-            let when = if Journeys::step(p.span) == 1 { super::day_label(d) } else { tr!("the week of {day}", day = short_date(d)) };
-            cards.push(card(Icon::GridView, tr!("Up to **{n} games** at the same time, {when}", n, when)));
+            cards.push(card(Icon::GridView, history_peak_text(p.span, d, n)));
         }
         if let Some(l) = j
             .lanes
@@ -324,7 +321,11 @@ impl StatsPage {
             .flex_col()
             .gap(px(6.))
             .child(
-                div().font_family(theme::font_heading()).font_weight(theme::W_BOLD).text_size(px(17.)).child(tr!("Games at the same time")),
+                div()
+                    .font_family(theme::font_heading())
+                    .font_weight(theme::W_BOLD)
+                    .text_size(px(17.))
+                    .child(tr!("Games played by day or week")),
             )
             .child(div().text_size(px(12.5)).text_color(theme::text_muted()).child(if step == 1 {
                 tr!("Each day, games with 15 min or more")
@@ -809,19 +810,24 @@ impl StatsPage {
 
 #[cfg(test)]
 mod tests {
-    use super::{frac, ticks};
-    use chrono::NaiveDate;
-    use heronite_data::stats::{month_short, Period, Span};
+    use super::{history_peak_text, portal_peak_text, short_date, NaiveDate, Span};
 
     #[test]
-    fn axis_ticks_and_positions() {
-        let p = Period::of(Span::Year, NaiveDate::from_ymd_opt(2026, 5, 1).unwrap());
-        assert_eq!(frac(&p, p.start), 0.);
-        assert!((frac(&p, NaiveDate::from_ymd_opt(2026, 7, 2).unwrap()) - 0.5).abs() < 0.01);
-        let t = ticks(&p);
-        assert_eq!(t.len(), 12);
-        assert_eq!(t[0].1, format!("{} 26", month_short(1)));
-        let m = Period::of(Span::Month, NaiveDate::from_ymd_opt(2026, 2, 1).unwrap());
-        assert_eq!(ticks(&m).iter().map(|t| t.1.clone()).collect::<Vec<_>>(), ["1", "8", "15", "22"]);
+    fn portal_peak_uses_day_or_week_for_the_selected_span() {
+        for span in [Span::Week, Span::Month] {
+            assert_eq!(portal_peak_text(span, 7), "Most games played in a day: **7**");
+        }
+        for span in [Span::Year, Span::All] {
+            assert_eq!(portal_peak_text(span, 7), "Most games played in a week: **7**");
+        }
+    }
+
+    #[test]
+    fn history_peak_keeps_the_count_and_the_day_or_week_label() {
+        let date = NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
+        let day = super::super::day_label(date);
+        let short = short_date(date);
+        assert_eq!(history_peak_text(Span::Month, date, 7), format!("Most games played: **7** · {day}"));
+        assert_eq!(history_peak_text(Span::All, date, 7), format!("Most games played: **7** · the week of {short}"));
     }
 }

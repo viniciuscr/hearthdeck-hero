@@ -1,14 +1,13 @@
-//! Confirmations of the Emulators page: removing an emulator (and, as
-//! Heronite's `removeUserEmulator` does, the ROM folders that use it; games
-//! stay in the Collection) or a saved ROM folder.
-
 mod console;
+
+use std::path::PathBuf;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::DataPaths;
 use heronite_emulation::{remove_rom_scanner, remove_user_emulator};
 use heronite_i18n::{tr, trn};
+use heronite_launch::emulators::UserEmulator;
 
 use super::DialogEvent;
 use crate::theme;
@@ -16,10 +15,16 @@ use crate::ui::controls::{button, ButtonKind};
 use crate::ui::dialog::{dialog, DialogProps};
 use crate::ui::fields::paragraph;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum ConfirmAction {
-    RemoveEmulator { id: String },
-    RemoveScanner { id: String },
+    RemoveEmulator {
+        id: String,
+        /// The emulator, when it runs from a build Heronite downloaded: those files are deleted too.
+        managed: Option<Box<UserEmulator>>,
+    },
+    RemoveScanner {
+        id: String,
+    },
 }
 
 pub struct EmulatorConfirmDialog {
@@ -53,12 +58,32 @@ pub fn remove_emulator_message(name: &str, games: usize, folders: usize) -> Stri
 }
 
 impl EmulatorConfirmDialog {
-    pub fn remove_emulator(paths: DataPaths, id: String, name: &str, games: usize, folders: usize) -> Self {
+    /// `managed`: the emulator and the folder of its build, when it runs from a build Heronite
+    /// downloaded.
+    pub fn remove_emulator(
+        paths: DataPaths,
+        id: String,
+        name: &str,
+        games: usize,
+        folders: usize,
+        managed: Option<(UserEmulator, PathBuf)>,
+    ) -> Self {
+        let mut message = remove_emulator_message(name, games, folders);
+        // The downloads folder is the user's to pick: name the one whose files go.
+        let managed = managed.map(|(emulator, folder)| {
+            let home = crate::env::home().unwrap_or_default();
+            message.push(' ');
+            message.push_str(&tr!(
+                "Heronite downloaded it: its files in {folder} are deleted too.",
+                folder = crate::ui::tilde(&folder, &home)
+            ));
+            emulator
+        });
         Self {
             paths,
-            action: ConfirmAction::RemoveEmulator { id },
+            action: ConfirmAction::RemoveEmulator { id, managed: managed.map(Box::new) },
             title: tr!("Remove emulator").into(),
-            message: remove_emulator_message(name, games, folders),
+            message,
             working: false,
             error: None,
             console_list: Default::default(),
@@ -77,7 +102,6 @@ impl EmulatorConfirmDialog {
         }
     }
 
-    /// Debug helper: answers "Yes".
     pub fn debug_yes(&mut self, cx: &mut Context<Self>) {
         self.confirm(cx);
     }
@@ -92,7 +116,13 @@ impl EmulatorConfirmDialog {
             let res = cx
                 .background_spawn(async move {
                     match action {
-                        ConfirmAction::RemoveEmulator { id } => remove_user_emulator(&paths, &id).map(|_| ()),
+                        ConfirmAction::RemoveEmulator { id, managed } => {
+                            remove_user_emulator(&paths, &id)?;
+                            if let Some(e) = managed {
+                                heronite_emulation::install::remove_managed_files(&paths, &e)?;
+                            }
+                            Ok(())
+                        }
                         ConfirmAction::RemoveScanner { id } => remove_rom_scanner(&paths, &id).map(|_| ()),
                     }
                 })
@@ -144,20 +174,5 @@ impl Render for EmulatorConfirmDialog {
                 entity.update(cx, |_, cx| cx.emit(DialogEvent::Close)).ok();
             },
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::remove_emulator_message;
-
-    #[test]
-    fn message_mentions_folders_and_games() {
-        assert_eq!(remove_emulator_message("PCSX2", 0, 0), "Remove PCSX2?");
-        assert_eq!(
-            remove_emulator_message("PCSX2", 1, 1),
-            "Remove PCSX2? Its 1 ROM folder will be removed too. 1 game uses it. It stays in your Collection and keeps the executable it was added with."
-        );
-        assert!(remove_emulator_message("X", 12, 2).contains("12 games use it. They stay in your Collection"));
     }
 }

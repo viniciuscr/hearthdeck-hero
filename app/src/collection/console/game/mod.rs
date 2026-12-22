@@ -1,11 +1,3 @@
-//! Console game page (A on a cover), in the style the theme picks
-//! (`game_page`): Classic (here: the game large over its art, the actions as
-//! rows on the left — Play / Install / Stop, Status ◀ ▶, Favourite, Game
-//! settings, Hidden... — and what the desktop focus panel shows on the right,
-//! the description scrolling with the right stick), Hero (`hero.rs`), Tabs
-//! (`tabs.rs`) or a quick Sheet over the tab (`sheet.rs`). All of them use
-//! the same actions ([`CollectionView::game_rows`]).
-
 mod hero;
 mod sheet;
 mod showcase;
@@ -37,8 +29,6 @@ pub(super) struct GameNav {
     hero: hero::Nav,
     tabs: tabs::Nav,
     sheet: sheet::Nav,
-    /// The Showcase page: the focus of its sections (as on a Spotlight tab)
-    /// and the sheet of the game's actions (Options).
     pub(in crate::collection::console) showcase: super::layouts::SpotNav,
     showcase_more: Option<ListNav>,
 }
@@ -65,6 +55,7 @@ fn is_ext_row(id: &str) -> bool {
 fn detail_text(v: &DetailValue) -> String {
     match v {
         DetailValue::Text(t) => t.to_string(),
+        DetailValue::Extension(row) => row.text.to_string(),
         DetailValue::Chips { values, .. } => values.iter().map(|s| s.as_ref()).collect::<Vec<_>>().join(", "),
         DetailValue::Folder { path, size } => match size {
             Some(s) => format!("{path} ({s})"),
@@ -73,8 +64,6 @@ fn detail_text(v: &DetailValue) -> String {
     }
 }
 
-/// The facts of Classic's card, without what it shows above them: the
-/// status and the store are in the header, the times in the numbers.
 fn classic_facts(f: &super::super::vm::FocusVm) -> Vec<(SharedString, String)> {
     use super::super::vm::DetailField;
     // By field, not by label: the Watch space renames these two rows
@@ -104,10 +93,13 @@ impl CollectionView {
             return rows;
         }
         // A game owned on several stores: the copy Play starts (the desktop's
-        // star). Right under Play, so it keeps its place whichever copy the
-        // page shows after a change.
+        // star).
         if let Some((_, names, index)) = self.default_copy_choices(g) {
             rows.push(Row::choice("copy-default", tr!("Default copy"), names, index).icon(Icon::Star));
+        }
+        // The game's own way, while Play starts one of its actions.
+        if g.installed && !playing && self.main_action(&g.key).is_some() {
+            rows.push(Row::action("x:play-own", self.own_way_label(g)).icon(Icon::PlayArrow));
         }
         // The actions the user added; one that plays waits for the game to end.
         for a in self.actions_of(&g.key) {
@@ -177,7 +169,9 @@ impl CollectionView {
         let steam_game = matches!(g.launch_kind.as_deref(), Some("steam-uri"));
         if g.installed && !steam_game && g.game.install.is_dlc != Some(true) {
             let (shortcuts, in_steam) = self.probe_shortcuts(g, cx);
-            manage.push(Row::toggle("sys:shortcuts", tr!("Desktop and menu shortcuts"), shortcuts).icon(Icon::OpenInNew));
+            if crate::system::shortcuts::manages_shortcuts(g) {
+                manage.push(Row::toggle("sys:shortcuts", tr!("Desktop and menu shortcuts"), shortcuts).icon(Icon::OpenInNew));
+            }
             manage.push(
                 Row::toggle("sys:steam", tr!("In Steam"), in_steam)
                     .icon(Icon::SportsEsports)
@@ -214,6 +208,7 @@ impl CollectionView {
                         | heronite_data::launchers::LAUNCH_KIND
                         | heronite_data::clients::LAUNCH_KIND
                         | heronite_data::xbox::LAUNCH_KIND
+                        | heronite_data::software::LAUNCH_KIND
                 )
             )
         {
@@ -260,12 +255,13 @@ impl CollectionView {
             rows.extend(ext_rows.into_iter().map(|e| e.row));
             rows.extend(widgets);
         }
+        if crate::ui::hidden_parts::any() {
+            let primary_hidden = self.primary_hidden(&g.key);
+            rows.retain(|r| !row_hidden(&r.id, primary_hidden, |id| self.actions_of(&g.key).iter().any(|a| a.id == id && a.plays())));
+        }
         rows
     }
 
-    /// The copies of `g`'s game while they are grouped, for "Default copy":
-    /// their keys and names in a fixed order (so ◀ ▶ walk them while the
-    /// default changes) and the default's place among them.
     fn default_copy_choices(&self, g: &CollectionGame) -> Option<(Vec<String>, Vec<SharedString>, usize)> {
         let lib = self.lib.as_ref().filter(|_| self.ui.group_copies)?;
         let group = lib.copies.get(&g.key)?;
@@ -289,9 +285,6 @@ impl CollectionView {
         Some((copies.iter().map(|c| c.key.clone()).collect(), names, index))
     }
 
-    /// "Achievements" (with how many are unlocked), when the game has some
-    /// or its ROM needs the RetroAchievements account: it opens the
-    /// Achievements screen.
     fn achievements_row(&self, g: &CollectionGame, cx: &mut Context<Self>) -> Option<Row> {
         use heronite_achievements::{Problem, Source};
         if !crate::services::achievements::enabled() {
@@ -329,9 +322,16 @@ impl CollectionView {
         self.primary_state(g).0
     }
 
+    /// The X shortcut's word for the game under `key`; `None` when its Play
+    /// or Install is hidden (`action.play`, `action.install`).
+    pub(in crate::collection::console) fn primary_hint(&self, key: &str) -> Option<&'static str> {
+        if self.primary_hidden(key) {
+            return None;
+        }
+        Some(self.lib.as_ref().and_then(|l| l.get(key)).map(|g| self.primary_label(g)).unwrap_or(tr!("Play")))
+    }
+
     /// The game page in the theme's style.
-    /// A card of several copies shows the copy it acts on (the one Play
-    /// starts): its Play, Uninstall, Settings... (`acting_copy`).
     pub(super) fn render_console_game(&mut self, key: &SharedString, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let key = &self.acting_key(key);
         // Fork-Seam: F-012 — a film has a page of its own (`console/watch_page.rs`),
@@ -415,8 +415,6 @@ impl CollectionView {
         }
     }
 
-    /// Whether the page has long text the wheel scrolls (its lists take clicks);
-    /// the Sheet is a list alone.
     pub(super) fn game_page_scrolls_text(&self) -> bool {
         // Fork-Seam: F-012 — the film page always has the synopsis to scroll.
         if self.space == super::super::Space::Watch {
@@ -467,7 +465,7 @@ impl CollectionView {
                     .border_1()
                     .border_color(kit::ink(0.12))
                     .shadow(kit::shadow(0.6, 12., 34.))
-                    .children(cover.map(|c| img(c).size_full().object_fit(ObjectFit::Cover))),
+                    .children(cover.map(|c| img(c).size_full().rounded(u(look::tile_radius() + 1.)).object_fit(ObjectFit::Cover))),
             )
             .child(motion::enter(
                 SharedString::from(format!("game-head-{key}")),
@@ -538,14 +536,11 @@ impl CollectionView {
             .into_any_element()
     }
 
-    /// The numbers at the top of Classic's card: the time played (once
-    /// played), when it was last played, How Long To Beat's main story and
-    /// the score when known.
     fn classic_numbers(&self, g: &CollectionGame, f: Option<&super::super::vm::FocusVm>) -> Div {
         let played = super::hero::played_time(g);
         let last = g.last_played.as_deref().and_then(super::super::data::played_ago).unwrap_or_else(|| tr!("Never").to_string());
         let beat = f.and_then(|f| f.hltb.as_ref()?.main).filter(|h| *h > 0.).map(|h| format!("{h:.0}h"));
-        let score = g.details.critic_score.filter(|s| *s > 0.);
+        let score = g.critic_score().filter(|s| *s > 0.);
         let cell = |label: &str, value: String, colour: Option<Rgba>| {
             div()
                 .flex_1()
@@ -621,6 +616,7 @@ impl CollectionView {
                         self.primary_action_on(&g, cx);
                     }
                 }
+                "x:play-own" => self.play_now(key, cx),
                 "x:manual-install" => self.open_manual_install(key, window, cx),
                 "x:ludusavi" => self.open_ludusavi_backup(key, cx),
                 "x:pictures" => self.open_covers_for(key, window, cx),
@@ -677,13 +673,32 @@ impl CollectionView {
     }
 
     fn game_hints_classic(&self, key: &SharedString) -> Vec<Hint> {
-        let primary = self.lib.as_ref().and_then(|l| l.get(key)).map(|g| self.primary_label(g)).unwrap_or(tr!("Play"));
-        vec![
-            hint(Btn::A, tr!("Select")),
-            hint(Btn::LeftRight, tr!("Change")),
-            hint(Btn::X, primary),
-            hint(Btn::B, tr!("Back")),
-            hint(Btn::Start, tr!("Menu")),
+        let primary = self.primary_hint(key).map(|p| hint(Btn::X, p));
+        [
+            Some(hint(Btn::A, tr!("Select"))),
+            Some(hint(Btn::LeftRight, tr!("Change"))),
+            primary,
+            Some(hint(Btn::B, tr!("Back"))),
+            Some(hint(Btn::Start, tr!("Menu"))),
         ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+}
+
+/// Whether the console row `id` of a game is an action that is hidden
+/// (`action.play`, `action.install`, `action.uninstall`), as the desktop's
+/// [`super::super::game_actions`] hides it. `primary_hidden`: its main row's;
+/// `plays`: whether a user action of that id starts the game.
+fn row_hidden(id: &str, primary_hidden: bool, plays: impl Fn(&str) -> bool) -> bool {
+    use crate::ui::hidden_parts::hidden;
+    use heronite_package::ui_parts::UiPart;
+    match id {
+        "primary" => primary_hidden,
+        "x:play-own" | "x:steam-play" | "launch-option" => hidden(UiPart::Play),
+        "x:steam-install" | "x:manual-install" | "epic:import" => hidden(UiPart::Install),
+        "x:steam-uninstall" | "x:local-uninstall" | "epic:uninstall" => hidden(UiPart::Uninstall),
+        id => id.strip_prefix("ua:").is_some_and(plays) && hidden(UiPart::Play),
     }
 }

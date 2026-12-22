@@ -1,12 +1,8 @@
-//! Left column of the focus panel: the cover, Play (or the Epic progress),
-//! the status selector with favourite / settings, the user's star
-//! rating and a facts card (score, library, save backup, Linux). When the
-//! panel is narrow the same pieces sit in a row under the title.
-
 use std::time::SystemTime;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use heronite_package::ui_parts::UiPart;
 
 use super::epic::FocusEpic;
 use super::focus::{panel, Layout};
@@ -15,6 +11,7 @@ use super::vm::FocusVm;
 use super::{whole_cover, CollectionView};
 use crate::icons::Icon;
 use crate::theme;
+use crate::ui::hidden_parts::{self, hidden};
 use crate::ui::{icon, round_button, tooltip};
 use heronite_i18n::tr;
 
@@ -62,15 +59,15 @@ impl CollectionView {
             controls = controls.children(self.install_health_card(&vm.key, cx));
         }
         if caps.status {
-            controls = controls.child(self.focus_status_row(vm, vh, cx));
+            controls = controls.children(self.focus_status_row(vm, vh, cx));
         }
         if caps.offers {
             controls = controls.children(self.left_off_card(&vm.key, cx));
         }
-        if caps.rating {
+        if caps.rating && !hidden(UiPart::Rating) {
             controls = controls.child(self.rating_row(&vm.key, cx));
         }
-        if caps.facts {
+        if caps.facts && !hidden(UiPart::QuickFacts) {
             controls = controls.child(self.facts_card(vm, cx));
         }
         if caps.copies {
@@ -93,6 +90,9 @@ impl CollectionView {
             Some(e) => (Some(e.element), e.replaces_play),
             None => (None, false),
         };
+        // Play or Install hidden (`action.play`, `action.install`): no button
+        // and no arrow with the other ways; Stop stays.
+        let hide_play = hide_play || !vm.playing && hidden_parts::primary_hidden(vm.installed);
         let (label, ic) = if vm.playing {
             (tr!("Stop"), Icon::Stop)
         } else if vm.installed || !self.space.capabilities().install {
@@ -189,8 +189,6 @@ impl CollectionView {
         div().flex().flex_col().gap(px(8.)).children(play).children(epic_el).into_any_element()
     }
 
-    /// Notice card shown below Play when the acting copy's install folder is
-    /// missing, incomplete, or sitting on a disconnected drive.
     pub(super) fn install_health_card(&self, key: &SharedString, cx: &mut Context<Self>) -> Option<AnyElement> {
         use heronite_data::install_health::{InstallPresence, MissingReason};
 
@@ -220,6 +218,7 @@ impl CollectionView {
                         | heronite_data::launchers::LAUNCH_KIND
                         | heronite_data::clients::LAUNCH_KIND
                         | heronite_data::xbox::LAUNCH_KIND
+                        | heronite_data::software::LAUNCH_KIND
                 )
             );
 
@@ -371,13 +370,13 @@ impl CollectionView {
         )
     }
 
-    /// Status selector, favourite and game settings.
-    pub(super) fn focus_status_row(&mut self, vm: &FocusVm, vh: f32, cx: &mut Context<Self>) -> Div {
-        div().flex().items_center().gap(px(6.)).child(self.status_picker(vm, vh, cx)).child(self.action_buttons(vm, cx))
+    /// Status selector, favourite and game settings; `None` when both are hidden.
+    pub(super) fn focus_status_row(&mut self, vm: &FocusVm, vh: f32, cx: &mut Context<Self>) -> Option<Div> {
+        let picker = (!hidden(UiPart::StatusPicker)).then(|| self.status_picker(vm, vh, cx));
+        let buttons = (!hidden(UiPart::ActionButtons)).then(|| self.action_buttons(vm, cx));
+        (picker.is_some() || buttons.is_some()).then(|| div().flex().items_center().gap(px(6.)).children(picker).children(buttons))
     }
 
-    /// The status pill and, while open, its menu; it takes the room left
-    /// in its row (give it a width where nothing grows).
     pub(super) fn status_picker(&mut self, vm: &FocusVm, vh: f32, cx: &mut Context<Self>) -> Div {
         let open = self.facts.status_open;
         let (name, color) = match &vm.status {
@@ -478,10 +477,8 @@ impl CollectionView {
             .into_any_element()
     }
 
-    /// The journal's "Where I left off", only once the player wrote it;
-    /// clicking it shows the Journal.
     pub(super) fn left_off_card(&self, key: &SharedString, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.journal.is_for(key) {
+        if !self.journal.is_for(key) || hidden(UiPart::LeftOff) {
             return None;
         }
         let left_off = self.journal.data.as_ref()?.left_off.clone()?;
@@ -573,7 +570,7 @@ impl CollectionView {
             .child(stars)
     }
 
-    /// Score, library, last save backup and Linux compatibility.
+    /// Native quick facts, then the extensions' published rows.
     pub(super) fn facts_card(&self, vm: &FocusVm, cx: &mut Context<Self>) -> Div {
         let mut rows: Vec<AnyElement> = Vec::new();
         if let Some(score) = vm.score {
@@ -637,6 +634,10 @@ impl CollectionView {
                 None => row.into_any_element(),
             });
         }
+        let on_field = self.on_game_field(cx);
+        for field in crate::ui::hui::game_fields(&vm.key, heronite_ext::manifest::GameFieldTarget::QuickFacts) {
+            rows.push(field.render(true, &on_field, |label, value| fact_row_with_label(label.max_w(relative(0.6)), value)));
+        }
         let mut card = panel(true).when(!super::focus::bare_panels(), |d| d.pt(px(6.)).pb(px(6.)));
         let n = rows.len();
         for (i, r) in rows.into_iter().enumerate() {
@@ -655,6 +656,10 @@ impl CollectionView {
 }
 
 pub(super) fn fact_row(label: &'static str, value: Div) -> Div {
+    fact_row_with_label(div().flex_none().child(label), value)
+}
+
+fn fact_row_with_label(label: Div, value: Div) -> Div {
     div()
         .flex()
         .items_center()
@@ -662,12 +667,10 @@ pub(super) fn fact_row(label: &'static str, value: Div) -> Div {
         .gap(px(12.))
         .py(px(7.))
         .text_size(px(13.))
-        .child(div().flex_none().text_color(theme::ink_a(0.66)).child(label))
+        .child(label.text_color(theme::ink_a(0.66)))
         .child(value.min_w_0().truncate().text_color(theme::ink_a(0.94)))
 }
 
-/// A facts row that does something on click: pointer and a faint highlight
-/// that reaches a little past the text.
 fn clickable(row: Div, id: &'static str) -> Stateful<Div> {
     row.id(id).mx(px(-8.)).px(px(8.)).rounded(px(7.)).cursor_pointer().hover(|s| s.bg(theme::ink_a(0.06)))
 }

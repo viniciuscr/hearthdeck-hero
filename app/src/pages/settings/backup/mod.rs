@@ -1,8 +1,3 @@
-//! Settings → Backups: the backup of the data folder and the app settings
-//! (`heronite_backup`): where, how often, how many are kept and what goes in;
-//! "Back up now" (run by `services::upkeep`, which runs the schedule too);
-//! then the backups of the folder and restoring one (`restore.rs`).
-
 mod console;
 mod restore;
 
@@ -32,16 +27,13 @@ const INTERVALS: [(&str, &str); 4] = [
     ("monthly", n_!("Once a month")),
     ("never", n_!("Only when I click Back up now")),
 ];
-/// Backups kept; 0 = all.
 const KEEP: [u32; 6] = [3, 5, 10, 20, 50, 0];
 
 pub struct State {
     folder: Entity<InputState>,
     interval_open: bool,
     keep_open: bool,
-    /// Size of each part and of what is left out (measured when shown).
     usage: Option<Usage>,
-    /// Whether the upkeep service was backing up at its last change.
     was_running: bool,
     restore: restore::State,
 }
@@ -102,21 +94,16 @@ pub fn format_time(iso: &str) -> String {
     match DateTime::parse_from_rfc3339(iso) {
         Ok(dt) => {
             let local = dt.with_timezone(&Utc).with_timezone(&Local);
+            let time = local.format(heronite_i18n::time_pattern());
             match heronite_i18n::current() {
-                heronite_i18n::Lang::En => local.format("%b %-d, %Y, %-I:%M %p").to_string(),
+                heronite_i18n::Lang::En => format!("{}, {time}", local.format("%b %-d, %Y")),
                 heronite_i18n::Lang::PtBr | heronite_i18n::Lang::Es | heronite_i18n::Lang::Fr => {
-                    format!(
-                        "{} {} {}, {}",
-                        local.day(),
-                        heronite_i18n::month_short(local.month()).to_lowercase(),
-                        local.year(),
-                        local.format("%H:%M")
-                    )
+                    format!("{} {} {}, {time}", local.day(), heronite_i18n::month_short(local.month()).to_lowercase(), local.year())
                 }
-                heronite_i18n::Lang::De | heronite_i18n::Lang::Ru | heronite_i18n::Lang::Tr => local.format("%d.%m.%Y, %H:%M").to_string(),
-                heronite_i18n::Lang::ZhCn => {
-                    format!("{}年{}月{}日, {}", local.year(), local.month(), local.day(), local.format("%H:%M"))
+                heronite_i18n::Lang::De | heronite_i18n::Lang::Ru | heronite_i18n::Lang::Tr | heronite_i18n::Lang::Pl => {
+                    format!("{}, {time}", local.format("%d.%m.%Y"))
                 }
+                heronite_i18n::Lang::ZhCn => format!("{}年{}月{}日, {time}", local.year(), local.month(), local.day()),
             }
         }
         Err(_) => iso.to_string(),

@@ -1,10 +1,8 @@
-//! ☰ navigation: the hover menu listing the pages, and the chrome of the
-//! non-Collection pages (slim header + the page view).
-
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::header::Menu;
+use super::nav_tabs::TabAction;
 use super::CollectionView;
 use super::Space;
 use crate::icons::Icon;
@@ -42,6 +40,7 @@ pub struct Pages {
     ubisoft: Option<AnyView>,
     rockstar: Option<AnyView>,
     emulators: Option<AnyView>,
+    software: Option<AnyView>,
     stats: Option<AnyView>,
     /// The Watch space's Statistics: the recap, drawn in the same place.
     watch_stats: Option<AnyView>,
@@ -56,11 +55,11 @@ pub struct Pages {
     shown: Option<Page>,
     /// Controller hooks of the pages (console mode).
     hooks: std::collections::HashMap<Page, crate::console::PadHook>,
-    /// When the Downloads page was last opened or left (ms since the epoch):
-    /// the header's downloads pill announces only what finished after it.
     pub(super) downloads_seen: u64,
-    /// The ☰ menu's Collection row is under the pointer: it shows its refresh button.
-    pub(super) collection_hovered: bool,
+    /// The ☰ menu's page row under the pointer: it shows its pin (and the
+    /// Collection's, its refresh button).
+    /// (Its key, `CollectionView::nav_key` or a `TabAction`'s route.)
+    pub(super) nav_hovered: Option<String>,
 }
 
 impl Pages {
@@ -79,16 +78,13 @@ impl Pages {
     }
 }
 
-/// Tells a client page whether it is on screen (the client is only asked
-/// whether it runs meanwhile).
 fn set_client_shown<K: pages::clients::ClientKind>(view: &Option<AnyView>, shown: bool, cx: &mut App) {
     if let Some(v) = view.clone().and_then(|v| v.downcast::<pages::clients::ClientPage<K>>().ok()) {
         v.update(cx, |p, cx| p.set_shown(shown, cx));
     }
 }
 
-/// Live one-line facts the ☰ menu tiles show. Read off the UI thread
-/// (`sync_nav_meta`) when the app starts and whenever the menu opens.
+/// Live one-line facts the ☰ menu tiles show.
 #[derive(Default)]
 struct NavMeta {
     wine: Option<String>,
@@ -116,8 +112,6 @@ fn month_meta(lib: &heronite_data::Library) -> String {
     }
 }
 
-/// Default Wine/Proton name (`config.json` > `defaultSettings.wineVersion`)
-/// and the number of configured emulators.
 fn read_nav_meta(data_paths: &heronite_data::DataPaths) -> (Option<String>, Option<usize>) {
     let wine = std::fs::read_to_string(data_paths.store_config())
         .ok()
@@ -145,8 +139,6 @@ pub(super) fn downloads_meta(svc: Option<&crate::services::downloads::Downloads>
     })
 }
 
-/// The ☰ menu's Downloads row: "42%", "Paused · 42%", "Waiting for the
-/// connection" and how many elements the queue has; `None` while it is empty.
 fn downloads_menu_meta(svc: Option<&crate::services::downloads::Downloads>) -> Option<(String, usize)> {
     use heronite_epic::manager::DmState;
     let svc = svc?;
@@ -164,8 +156,6 @@ fn downloads_menu_meta(svc: Option<&crate::services::downloads::Downloads>) -> O
     Some((text, snap.queue.len()))
 }
 
-/// "Update 0.1.4" / "Updating 42%" / "Restart to update" while an app
-/// update wants attention (the Settings row shows it instead of its key).
 fn update_meta(cx: &App) -> Option<String> {
     use crate::services::update::Phase;
     let updater = crate::services::update::get(cx)?;
@@ -182,17 +172,24 @@ fn update_meta(cx: &App) -> Option<String> {
     }
 }
 
-/// One row of the ☰ menu: icon in a small rounded square, title, and on
-/// the right a one-line meta (accent when `live`) or a key hint.
-/// The parts of the Add-ons row and its flyout the pointer can be on.
-const NAV_ADDONS_ROW: u8 = 1;
-const NAV_ADDONS_FLYOUT: u8 = 2;
+/// The rows of the ☰ menu that open a flyout beside them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum NavFlyout {
+    #[default]
+    Addons,
+    Software,
+}
+
+const NAV_FLYOUT_ROW: u8 = 1;
+const NAV_FLYOUT_PANEL: u8 = 2;
 /// Neither, for the moment before the flyout closes.
-const NAV_ADDONS_LEAVING: u8 = 4;
+const NAV_FLYOUT_LEAVING: u8 = 4;
 /// The ☰ menu's own hover part for the flyout (beside its button and panel).
-const NAV_ADDONS_MENU_PART: u8 = 4;
+const NAV_FLYOUT_MENU_PART: u8 = 4;
+/// The tools of the Software flyout past this height scroll.
+const NAV_SOFTWARE_LIST_H: f32 = 320.;
 /// How long the flyout waits after the pointer left it and its row.
-const NAV_ADDONS_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+const NAV_FLYOUT_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
 
 fn nav_row(id: SharedString, ic: Icon, title: &str, trailing: Trailing, active: bool) -> Stateful<Div> {
     let trailing = match trailing {
@@ -325,9 +322,6 @@ impl CollectionView {
         .detach();
     }
 
-    /// What the enabled extensions add to the ☰ menu: their pages, sidebar
-    /// items and Add-game items, with `when` honoured and what Settings
-    /// switched off left out (in the user's order).
     fn ext_nav_items(&self) -> ExtNavItems {
         use crate::ui::hui::{cached_manifests, contribution_slot, eval_ext_when, ext_icon, slots, Contribution, ExtWhenGame};
         let manifests = cached_manifests();
@@ -348,7 +342,11 @@ impl CollectionView {
                 let (slot, id) = contribution_slot(Contribution::NavPage, &m.id, &pg.id);
                 page_slot = slot;
                 let ic = pg.icon.as_deref().map_or(Icon::Extension, ext_icon);
-                pages_items.push((id, pages::ext_page::ExtPage::of(&m.id, &pg.id, &pg.label, ic)));
+                let page = pages::ext_page::ExtPage::of(&m.id, &pg.id, &pg.label, ic);
+                // The row of the page it replaces is its own.
+                if !crate::ui::replaced_pages::replaces_one(page) {
+                    pages_items.push((id, page));
+                }
             }
             let visible = |a: &heronite_ext::manifest::ActionItem| {
                 a.when.as_deref().is_none_or(|e| eval_ext_when(e, &m.id, ext_data.as_deref(), gctx))
@@ -462,51 +460,49 @@ impl CollectionView {
                         Some(text) => Trailing::Meta(text.clone(), true),
                         None => Trailing::Key("Ctrl ,"),
                     },
-                    Page::Ext(_) => Trailing::None,
+                    Page::Software | Page::Ext(_) => Trailing::None,
                 };
                 let mut p = glass::glass_panel(theme::R_POPOVER).w(px(300.)).p(px(6.)).flex().flex_col().gap(px(2.));
                 // Where the games are, then where they come from and what
-                // runs them. The stores are one "Stores" row (their pages
-                // list each other).
+                // runs them.
                 let stores = this.pages.stores_page();
+                // An extension's page in the place of one of Heronite's marks that one's row.
+                let on_screen = crate::ui::replaced_pages::page_of(this.page);
                 for (i, group) in [
                     &[Page::Collection, Page::Downloads, Page::Statistics][..],
-                    &[stores, Page::Emulators, Page::WineManager][..],
+                    &[stores, Page::Emulators, Page::WineManager, Page::Software][..],
                     &ext_page_list[..],
                 ]
                 .into_iter()
                 .enumerate()
-                .filter(|(_, g)| !g.is_empty())
+                .filter(|(_, g)| g.iter().any(|p| p.available() && !crate::ui::hidden_parts::page_hidden(*p)))
                 {
                     if i > 0 {
                         p = p.child(menu_separator());
                     }
-                    for &page in group.iter().filter(|p| p.available()) {
+                    // A page hidden by `nav.<route>` leaves the menu.
+                    for &page in group.iter().filter(|p| p.available() && !crate::ui::hidden_parts::page_hidden(**p)) {
                         let is_stores = pages::stores::is_store_page(page);
                         let (id, ic, title) = if is_stores {
                             (SharedString::from("nav-stores"), Icon::Storefront, pages::stores::title())
                         } else {
                             (SharedString::from(format!("nav-{page:?}")), page.icon(), page.title())
                         };
-                        let active = (this.page == page && (page != Page::Collection || this.space == Space::Games))
-                            || (is_stores && pages::stores::is_store_page(this.page));
-                        p = p.child(
-                            nav_row(id, ic, title, trailing(page), active)
-                                .when(page == Page::Collection, |row| {
-                                    row.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                        if this.pages.collection_hovered != *hovered {
-                                            this.pages.collection_hovered = *hovered;
-                                            cx.notify();
-                                        }
-                                    }))
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if page == Page::Collection {
-                                        this.set_space(Space::Games, cx);
-                                    }
-                                    this.navigate(page, window, cx);
-                                })),
-                        );
+                        let mut active = on_screen == page || (is_stores && pages::stores::is_store_page(on_screen));
+                        if page == Page::Collection {
+                            active &= this.space == Space::Games;
+                        }
+                        if page == Page::Software {
+                            p = p.child(this.nav_software_row(active, cx));
+                            continue;
+                        }
+                        let row = nav_row(id, ic, title, trailing(page), active).on_click(cx.listener(move |this, _, window, cx| {
+                            if page == Page::Collection {
+                                this.set_space(Space::Games, cx);
+                            }
+                            this.navigate(page, window, cx);
+                        }));
+                        p = p.child(this.pinnable(row, Self::nav_key(page), cx));
                         if page == Page::Collection {
                             p = p.child(
                                 nav_row(
@@ -526,34 +522,46 @@ impl CollectionView {
                 }
                 p.child(menu_separator())
                     .child(
-                        nav_row(
-                            "nav-add-game".into(),
-                            Icon::Add,
-                            tr!("Add game"),
-                            Trailing::Meta(tr!("Program or script").into(), false),
-                            false,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_add_game(window, cx);
-                        })),
+                        this.pinnable(
+                            nav_row(
+                                "nav-add-game".into(),
+                                Icon::Add,
+                                tr!("Add game"),
+                                Trailing::Meta(tr!("Program or script").into(), false),
+                                false,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_add_game(window, cx);
+                            })),
+                            TabAction::AddGame.route().to_owned(),
+                            cx,
+                        ),
                     )
                     .child(
-                        nav_row(
-                            "nav-scan-folder".into(),
-                            Icon::FolderOpen,
-                            tr!("Add from folder"),
-                            Trailing::Meta(tr!("Find many games at once").into(), false),
-                            false,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_scan_folder(window, cx);
-                        })),
+                        this.pinnable(
+                            nav_row(
+                                "nav-scan-folder".into(),
+                                Icon::FolderOpen,
+                                tr!("Add from folder"),
+                                Trailing::Meta(tr!("Find many games at once").into(), false),
+                                false,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_scan_folder(window, cx);
+                            })),
+                            TabAction::AddFolder.route().to_owned(),
+                            cx,
+                        ),
                     )
                     .children(add_rows)
                     .child(menu_separator())
                     .child(
-                        nav_row("nav-console".into(), Icon::Tv, tr!("Console mode"), Trailing::None, false)
-                            .on_click(cx.listener(|this, _, window, cx| this.set_console(true, window, cx))),
+                        this.pinnable(
+                            nav_row("nav-console".into(), Icon::Tv, tr!("Console mode"), Trailing::None, false)
+                                .on_click(cx.listener(|this, _, window, cx| this.set_console(true, window, cx))),
+                            TabAction::Console.route().to_owned(),
+                            cx,
+                        ),
                     )
                     // Add-ons (managing what extends the app, in its flyout),
                     // then what the extensions add to the menu.
@@ -562,20 +570,28 @@ impl CollectionView {
                     .children(sidebar_rows)
                     .child(menu_separator())
                     .child(
-                        nav_row(
-                            "nav-Settings".into(),
-                            Icon::Settings,
-                            tr!("Settings"),
-                            trailing(Page::Settings),
-                            this.page == Page::Settings,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| this.navigate(Page::Settings, window, cx))),
+                        this.pinnable(
+                            nav_row(
+                                "nav-Settings".into(),
+                                Icon::Settings,
+                                tr!("Settings"),
+                                trailing(Page::Settings),
+                                this.page == Page::Settings,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| this.navigate(Page::Settings, window, cx))),
+                            Self::nav_key(Page::Settings),
+                            cx,
+                        ),
                     )
-                    .child(nav_row("nav-palette".into(), Icon::FaSearch, tr!("Command palette"), Trailing::Key("Ctrl K"), false).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.open_menu = None;
-                            this.open_palette(window, cx);
-                        }),
+                    .child(this.pinnable(
+                        nav_row("nav-palette".into(), Icon::FaSearch, tr!("Command palette"), Trailing::Key("Ctrl K"), false).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.open_menu = None;
+                                this.open_palette(window, cx);
+                            }),
+                        ),
+                        TabAction::Palette.route().to_owned(),
+                        cx,
                     ))
                     .into_any_element()
             },
@@ -583,12 +599,53 @@ impl CollectionView {
         )
     }
 
-    /// "Add-ons", with its flyout: where the extensions, desktop themes,
-    /// console themes and metadata sources are managed. It opens when the
-    /// pointer is on the row and stays while it is on the row or the flyout
-    /// (which keeps the ☰ menu open too).
+    /// `row` of the ☰ menu (`key`: see [`Pages::nav_hovered`]) with its pin
+    /// at the end, only while the row is under the pointer; filled while
+    /// the page or action is pinned to the header's tabs.
+    fn pinnable(&self, row: Stateful<Div>, key: String, cx: &mut Context<Self>) -> Stateful<Div> {
+        let hovered = self.pages.nav_hovered.as_deref() == Some(key.as_str());
+        let pin = (hovered && key != Page::Collection.route()).then(|| {
+            let pinned = self.ui.pinned_tabs.contains(&key);
+            let tip = if pinned { tr!("Unpin from the top bar") } else { tr!("Pin to the top bar") };
+            let (ic, color) = if pinned { (Icon::PushPin, theme::accent()) } else { (Icon::PushPinOutlined, theme::text_muted()) };
+            let route = key.clone();
+            div()
+                .id("nav-pin")
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(24.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::ink_a(0.08)))
+                .tooltip(crate::ui::tooltip(tip))
+                .child(icon(ic, px(15.), color))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    // The row under it opens the page.
+                    cx.stop_propagation();
+                    this.toggle_pinned_tab(&route, cx);
+                }))
+        });
+        row.children(pin).on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.nav_row_hover(&key, *hovered, cx)))
+    }
+
+    /// The pointer entered or left the ☰ menu's row of `key`.
+    fn nav_row_hover(&mut self, key: &str, hovered: bool, cx: &mut Context<Self>) {
+        let now = match (hovered, &self.pages.nav_hovered) {
+            (true, _) => Some(key.to_owned()),
+            // Leaving a row after the next one was entered keeps that one.
+            (false, Some(k)) if k != key => Some(k.clone()),
+            (false, _) => None,
+        };
+        if self.pages.nav_hovered != now {
+            self.pages.nav_hovered = now;
+            cx.notify();
+        }
+    }
+
     fn nav_addons_row(&self, themes_trailing: Trailing, extensions_trailing: Trailing, cx: &mut Context<Self>) -> Div {
-        let open = self.nav_addons != 0;
+        let open = self.nav_flyout_open(NavFlyout::Addons);
         let active = match &extensions_trailing {
             Trailing::Meta(text, live) => Trailing::MetaWith(
                 text.clone(),
@@ -597,11 +654,8 @@ impl CollectionView {
             _ => Trailing::MetaWith(String::new(), icon(Icon::ChevronRight, px(16.), theme::text_muted()).into_any_element()),
         };
         let row = nav_row("nav-addons".into(), Icon::Extension, tr!("Add-ons"), active, open)
-            .on_hover(cx.listener(|this, h: &bool, _, cx| this.nav_addons_hover(NAV_ADDONS_ROW, *h, cx)))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.nav_addons |= NAV_ADDONS_ROW;
-                cx.notify();
-            }));
+            .on_hover(cx.listener(|this, h: &bool, _, cx| this.nav_flyout_hover(NavFlyout::Addons, NAV_FLYOUT_ROW, *h, cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.nav_flyout_hover(NavFlyout::Addons, NAV_FLYOUT_ROW, true, cx)));
         let mut wrap = div().relative().child(row);
         if !open {
             return wrap;
@@ -614,9 +668,9 @@ impl CollectionView {
             .flex_col()
             .gap(px(2.))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.nav_addons_hover(NAV_ADDONS_FLYOUT, *h, cx);
+                this.nav_flyout_hover(NavFlyout::Addons, NAV_FLYOUT_PANEL, *h, cx);
                 // The ☰ menu stays open while the pointer is here.
-                this.menu_hover(Menu::Nav, NAV_ADDONS_MENU_PART, *h, cx);
+                this.menu_hover(Menu::Nav, NAV_FLYOUT_MENU_PART, *h, cx);
             }))
             .child(nav_row("nav-extensions".into(), Icon::Extension, tr!("Extensions"), extensions_trailing, false).on_click(cx.listener(
                 |this, _, window, cx| {
@@ -646,26 +700,118 @@ impl CollectionView {
         wrap
     }
 
-    /// The pointer entered or left part `part` of the Add-ons row and flyout:
-    /// the flyout opens at once and closes a moment after it left both.
-    fn nav_addons_hover(&mut self, part: u8, hovered: bool, cx: &mut Context<Self>) {
+    /// Software: its page, and the tools in a flyout, each a click away.
+    fn nav_software_row(&self, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let svc = crate::services::software(cx);
+        let tools = svc.read(cx).tools().to_vec();
+        let open = self.nav_flyout_open(NavFlyout::Software);
+        let count = if tools.is_empty() { String::new() } else { tools.len().to_string() };
+        let trailing = Trailing::MetaWith(count, icon(Icon::ChevronRight, px(16.), theme::text_muted()).into_any_element());
+        let row = nav_row("nav-Software".into(), Page::Software.icon(), Page::Software.title(), trailing, active || open)
+            .on_click(cx.listener(|this, _, window, cx| this.navigate(Page::Software, window, cx)));
+        // The pin follows the pointer on the row itself: the flyout needs a layer of its own.
+        let wrap = div()
+            .id("nav-software")
+            .relative()
+            .on_hover(cx.listener(|this, h: &bool, _, cx| this.nav_flyout_hover(NavFlyout::Software, NAV_FLYOUT_ROW, *h, cx)))
+            .child(self.pinnable(row, Self::nav_key(Page::Software), cx));
+        if !open {
+            return wrap;
+        }
+        let none = tools.is_empty();
+        let mut list = div().id("nav-software-list").flex().flex_col().gap(px(2.)).max_h(px(NAV_SOFTWARE_LIST_H)).overflow_y_scroll();
+        for (i, tool) in tools.into_iter().enumerate() {
+            let picture = pages::software::icon_of(svc.read(cx), &tool.id, px(22.));
+            let id = tool.id.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("nav-software-{i}")))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(38.))
+                    .px(px(9.))
+                    .rounded(px(theme::R_ITEM))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::menu_item_hover()))
+                    .child(picture)
+                    .child(
+                        div().flex_1().min_w_0().truncate().text_size(px(14.)).text_color(theme::text_primary()).child(tool.name.clone()),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_nav_menu(cx);
+                        crate::services::software(cx).update(cx, |s, cx| s.open(&id, cx));
+                    })),
+            );
+        }
+        let manage = if none { tr!("Add software\u{2026}") } else { tr!("Add or manage\u{2026}") };
+        let fly = glass::glass_panel(theme::R_POPOVER)
+            .id("nav-software-flyout")
+            .w(px(280.))
+            .p(px(6.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.nav_flyout_hover(NavFlyout::Software, NAV_FLYOUT_PANEL, *h, cx);
+                // The ☰ menu stays open while the pointer is here.
+                this.menu_hover(Menu::Nav, NAV_FLYOUT_MENU_PART, *h, cx);
+            }))
+            .map(|d| match none {
+                true => d.child(
+                    div()
+                        .px(px(9.))
+                        .py(px(8.))
+                        .text_size(px(12.5))
+                        .line_height(px(17.))
+                        .text_color(theme::text_muted())
+                        .child(tr!("Keep the programs you use beside your games here: OBS, a mod manager, a controller mapper.")),
+                ),
+                false => d.child(list),
+            })
+            .child(menu_separator())
+            .child(nav_row("nav-software-manage".into(), Icon::Add, manage, Trailing::None, false).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.close_nav_menu(cx);
+                    this.navigate(Page::Software, window, cx);
+                },
+            )));
+        wrap.child(super::context_menu::place_flyout(div().absolute().top(px(-6.)).occlude().child(fly), false))
+    }
+
+    fn nav_flyout_open(&self, which: NavFlyout) -> bool {
+        self.nav_flyout == which && self.nav_flyout_parts != 0
+    }
+
+    /// Opens the flyout `which` of the ☰ menu (its row was pointed at), or its
+    /// part starts or stops being pointed at.
+    pub(super) fn nav_flyout_hover(&mut self, which: NavFlyout, part: u8, hovered: bool, cx: &mut Context<Self>) {
         if hovered {
-            self.nav_addons = (self.nav_addons & !NAV_ADDONS_LEAVING) | part;
-            self.nav_addons_close = None;
+            if self.nav_flyout != which {
+                self.nav_flyout = which;
+                self.nav_flyout_parts = 0;
+            }
+            self.nav_flyout_parts = (self.nav_flyout_parts & !NAV_FLYOUT_LEAVING) | part;
+            self.nav_flyout_close = None;
             cx.notify();
             return;
         }
-        self.nav_addons &= !part;
-        if self.nav_addons != 0 {
+        // The other flyout took its place already.
+        if self.nav_flyout != which {
+            return;
+        }
+        self.nav_flyout_parts &= !part;
+        if self.nav_flyout_parts != 0 {
             return;
         }
         // Back on for a moment, so moving from the row to the flyout keeps it.
-        self.nav_addons = NAV_ADDONS_LEAVING;
-        self.nav_addons_close = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(NAV_ADDONS_CLOSE_DELAY).await;
+        self.nav_flyout_parts = NAV_FLYOUT_LEAVING;
+        self.nav_flyout_close = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NAV_FLYOUT_CLOSE_DELAY).await;
             this.update(cx, |this, cx| {
-                if this.nav_addons == NAV_ADDONS_LEAVING {
-                    this.nav_addons = 0;
+                if this.nav_flyout_parts == NAV_FLYOUT_LEAVING {
+                    this.nav_flyout_parts = 0;
                     cx.notify();
                 }
             })
@@ -676,15 +822,13 @@ impl CollectionView {
     /// Closes the ☰ menu and its flyout (a row of it was picked).
     fn close_nav_menu(&mut self, cx: &mut Context<Self>) {
         self.open_menu = None;
-        self.nav_addons = 0;
-        self.nav_addons_close = None;
+        self.nav_flyout_parts = 0;
+        self.nav_flyout_close = None;
         cx.notify();
     }
 
-    /// The Collection row's refresh: shown while the pointer is on the row,
-    /// and spinning while the library reloads.
     fn nav_refresh_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        if !self.pages.collection_hovered && !self.refreshing {
+        if self.pages.nav_hovered.as_deref() != Some(Page::Collection.route().as_str()) && !self.refreshing {
             return None;
         }
         let refresh_icon = icon(Icon::Refresh, px(16.), theme::tool_icon());
@@ -711,7 +855,21 @@ impl CollectionView {
         )
     }
 
+    /// Opens the page the user asked for: every way to a page goes here (the
+    /// ☰ menu's rows, the header's tabs, `Ctrl 1`..`6`, the palette's pages,
+    /// `app.navigate` and the `navigate` effect). On the desktop, a page of
+    /// Heronite an extension's page takes the place of opens that page
+    /// ([`crate::ui::replaced_pages`]); console mode has its own screens.
     pub(super) fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        let page = if crate::console::active() { page } else { crate::ui::replaced_pages::page_for(page) };
+        self.navigate_own(page, window, cx);
+    }
+
+    /// Opens `page` itself, Heronite's own even while an extension's page
+    /// takes its place: for the flows that need what only Heronite's page
+    /// shows or does (an install's progress, signing in to a store, setting
+    /// up what a game needs, the onboarding's tour).
+    pub(super) fn navigate_own(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.open_menu = None;
         self.context_menu = None;
         if !page.available() {
@@ -721,21 +879,24 @@ impl CollectionView {
             self.pages.downloads_seen = heronite_epic::queue::now_ms();
         }
         self.page = page;
+        // Console mode has pages of its own: only the desktop's are told.
+        if !crate::console::active() {
+            crate::services::extensions::page_changed(cx, page.route());
+        }
         if page == Page::Statistics {
             self.mark_onboarding(crate::dialogs::onboarding::Step::Stats);
         }
-        if pages::stores::is_store_page(page) {
-            self.pages.last_store = Some(page);
+        // A store page an extension's page replaces is the one "Stores" opens too.
+        let heronite = crate::ui::replaced_pages::page_of(page);
+        if pages::stores::is_store_page(heronite) {
+            self.pages.last_store = Some(heronite);
         }
         self.ensure_page(page, window, cx);
         self.sync_shown(window, cx);
         cx.notify();
     }
 
-    /// Tells the pages which one is on screen. The one that left frees what only
-    /// a visible page needs (textures, loaded logs) and stops its polling; the
-    /// one that comes back starts again. Compared with `Pages::shown` and not
-    /// with the page before: a few paths set `self.page` to the Collection directly.
+    /// Tells the pages which one is on screen.
     fn sync_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pages.shown == Some(self.page) {
             return;
@@ -781,7 +942,15 @@ impl CollectionView {
             Page::Ea => set_client_shown::<pages::clients::EaKind>(&p.ea, false, cx),
             Page::Ubisoft => set_client_shown::<pages::clients::UbisoftKind>(&p.ubisoft, false, cx),
             Page::Rockstar => set_client_shown::<pages::clients::RockstarKind>(&p.rockstar, false, cx),
-            Page::Collection | Page::Epic | Page::Gog | Page::Amazon | Page::Itch | Page::Steam | Page::Xbox | Page::Ext(_) => {}
+            Page::Collection
+            | Page::Epic
+            | Page::Gog
+            | Page::Amazon
+            | Page::Itch
+            | Page::Steam
+            | Page::Xbox
+            | Page::Software
+            | Page::Ext(_) => {}
         }
     }
 
@@ -862,6 +1031,7 @@ impl CollectionView {
             Page::Gog => self.pages.gog.is_none(),
             Page::Amazon => self.pages.amazon.is_none(),
             Page::Itch => self.pages.itch.is_none(),
+            Page::Software => self.pages.software.is_none(),
             Page::Steam => self.pages.steam.is_none(),
             Page::Xbox => self.pages.xbox.is_none(),
             Page::BattleNet => self.pages.battlenet.is_none(),
@@ -921,6 +1091,12 @@ impl CollectionView {
                 self.pages.subs.push(cx.subscribe_in(&v, window, Self::on_page_event));
                 self.pages.hooks.insert(Page::Amazon, crate::console::PadHook::new(&v));
                 self.pages.amazon = Some(v.into());
+            }
+            Page::Software => {
+                let v = cx.new(|cx| pages::software::SoftwarePage::new(ctx, window, cx));
+                self.pages.subs.push(cx.subscribe_in(&v, window, Self::on_page_event));
+                self.pages.hooks.insert(Page::Software, crate::console::PadHook::new(&v));
+                self.pages.software = Some(v.into());
             }
             Page::Itch => {
                 let v = cx.new(|cx| pages::store::ItchPage::new(ctx, window, cx));
@@ -998,8 +1174,6 @@ impl CollectionView {
         }
     }
 
-    /// Palette commands of every page, also of the ones not shown yet
-    /// (`pages/commands.rs`).
     pub(super) fn page_commands(&self, cx: &App) -> Vec<(Page, PageCommand)> {
         fn list<P: PaletteCommands>(page: Page, view: &Option<AnyView>, ctx: &CommandCtx, cx: &App, out: &mut Vec<(Page, PageCommand)>) {
             let entity = view.clone().and_then(|v| v.downcast::<P>().ok());
@@ -1014,6 +1188,7 @@ impl CollectionView {
         list::<pages::store::GogPage>(Page::Gog, &p.gog, &ctx, cx, &mut out);
         list::<pages::store::AmazonPage>(Page::Amazon, &p.amazon, &ctx, cx, &mut out);
         list::<pages::store::ItchPage>(Page::Itch, &p.itch, &ctx, cx, &mut out);
+        list::<pages::software::SoftwarePage>(Page::Software, &p.software, &ctx, cx, &mut out);
         list::<pages::steam::SteamPage>(Page::Steam, &p.steam, &ctx, cx, &mut out);
         if Page::Xbox.available() {
             list::<pages::xbox::XboxPage>(Page::Xbox, &p.xbox, &ctx, cx, &mut out);
@@ -1028,16 +1203,15 @@ impl CollectionView {
         out
     }
 
-    /// Runs a page's palette command, showing the page first when the
-    /// command asks for it (and creating it in any case).
     pub(super) fn run_page_command(&mut self, page: Page, id: &str, navigate: bool, window: &mut Window, cx: &mut Context<Self>) {
         fn run<P: PaletteCommands>(view: &Option<AnyView>, id: &str, window: &mut Window, cx: &mut App) {
             if let Some(e) = view.clone().and_then(|v| v.downcast::<P>().ok()) {
                 e.update(cx, |p, cx| p.run_palette_command(id, window, cx));
             }
         }
+        // A command of Heronite's own page runs, and is seen, there.
         if navigate {
-            self.navigate(page, window, cx);
+            self.navigate_own(page, window, cx);
         } else {
             self.ensure_page(page, window, cx);
         }
@@ -1050,6 +1224,7 @@ impl CollectionView {
             Page::Gog => run::<pages::store::GogPage>(&p.gog, id, window, cx),
             Page::Amazon => run::<pages::store::AmazonPage>(&p.amazon, id, window, cx),
             Page::Itch => run::<pages::store::ItchPage>(&p.itch, id, window, cx),
+            Page::Software => run::<pages::software::SoftwarePage>(&p.software, id, window, cx),
             Page::Steam => run::<pages::steam::SteamPage>(&p.steam, id, window, cx),
             Page::Xbox => run::<pages::xbox::XboxPage>(&p.xbox, id, window, cx),
             Page::BattleNet => run::<pages::clients::BattleNetPage>(&p.battlenet, id, window, cx),
@@ -1064,8 +1239,6 @@ impl CollectionView {
         cx.notify();
     }
 
-    /// The page shown has a dialog of its own open (the global shortcuts
-    /// and the palette wait for it).
     pub(super) fn page_modal(&self, cx: &App) -> bool {
         fn modal<P: PaletteCommands>(view: &Option<AnyView>, cx: &App) -> bool {
             view.clone().and_then(|v| v.downcast::<P>().ok()).is_some_and(|e| e.read(cx).page_modal())
@@ -1079,6 +1252,7 @@ impl CollectionView {
             Page::Gog => modal::<pages::store::GogPage>(&p.gog, cx),
             Page::Amazon => modal::<pages::store::AmazonPage>(&p.amazon, cx),
             Page::Itch => modal::<pages::store::ItchPage>(&p.itch, cx),
+            Page::Software => modal::<pages::software::SoftwarePage>(&p.software, cx),
             Page::Steam => modal::<pages::steam::SteamPage>(&p.steam, cx),
             Page::Xbox => modal::<pages::xbox::XboxPage>(&p.xbox, cx),
             Page::BattleNet => modal::<pages::clients::BattleNetPage>(&p.battlenet, cx),
@@ -1092,7 +1266,7 @@ impl CollectionView {
         }
     }
 
-    /// Ctrl F on the Settings page: its section search. False on another page.
+    /// Ctrl F on the Settings page: its section search.
     pub(super) fn settings_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.page != Page::Settings {
             return false;
@@ -1113,8 +1287,6 @@ impl CollectionView {
                 .is_some_and(|v| v.read(cx).nav_has_keyboard(window))
     }
 
-    /// Esc in a field of the Settings page: empties its search when that has
-    /// the keyboard and text. True when it did.
     pub(super) fn settings_search_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.page != Page::Settings {
             return false;
@@ -1123,8 +1295,6 @@ impl CollectionView {
         v.update(cx, |p, cx| p.search_escape(window, cx))
     }
 
-    /// Esc on a page: closes its dialog or question, if one is open, else
-    /// goes back to the Collection.
     pub(super) fn page_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         fn close<P: PaletteCommands + Render>(view: &Option<AnyView>, window: &mut Window, cx: &mut App) -> bool {
             view.clone().and_then(|v| v.downcast::<P>().ok()).is_some_and(|e| e.update(cx, |p, cx| p.close_modal(window, cx)))
@@ -1138,6 +1308,7 @@ impl CollectionView {
             Page::Gog => close::<pages::store::GogPage>(&p.gog, window, cx),
             Page::Amazon => close::<pages::store::AmazonPage>(&p.amazon, window, cx),
             Page::Itch => close::<pages::store::ItchPage>(&p.itch, window, cx),
+            Page::Software => close::<pages::software::SoftwarePage>(&p.software, window, cx),
             Page::Steam => close::<pages::steam::SteamPage>(&p.steam, window, cx),
             Page::Xbox => close::<pages::xbox::XboxPage>(&p.xbox, window, cx),
             Page::BattleNet => close::<pages::clients::BattleNetPage>(&p.battlenet, window, cx),
@@ -1155,8 +1326,6 @@ impl CollectionView {
         }
     }
 
-    /// A (re)loaded library: refresh the ☰ tiles that read it and the
-    /// Statistics page.
     pub(super) fn nav_library_loaded(&mut self, cx: &mut Context<Self>) {
         self.pages.meta.loaded_at = None;
         self.sync_nav_meta(cx);
@@ -1165,18 +1334,12 @@ impl CollectionView {
         self.mods_library_loaded(cx);
     }
 
-    /// Gives the Statistics page the reloaded library while it is on screen
-    /// (rebuilding its history is costly); otherwise it gets the Collection's
-    /// current library when it is shown next (`ensure_page`).
     fn offer_stats_library(&self, cx: &mut Context<Self>) {
         if self.page == Page::Statistics {
             self.offer_stats_data(cx);
         }
     }
 
-    /// Gives the Settings page the reloaded library while it is on screen
-    /// (Storage looks again after an uninstall); otherwise it gets the
-    /// library when it is shown next.
     fn offer_settings_library(&self, cx: &mut Context<Self>) {
         if self.page != Page::Settings {
             return;
@@ -1186,8 +1349,6 @@ impl CollectionView {
         view.update(cx, |p, cx| p.set_library(offer, cx));
     }
 
-    /// Runs the game's uninstall (Steam's, its store's or a local game's), as
-    /// its context menu does.
     fn uninstall_game(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         use super::game_actions::GameAction as A;
         let Some(game) = self.lib.as_ref().and_then(|l| l.get(key)).cloned() else { return };
@@ -1202,8 +1363,6 @@ impl CollectionView {
         }
     }
 
-    /// Settings → Library shows the switch and the hidden games as they are
-    /// now (after the PIN was typed, set or turned off).
     pub(super) fn mirror_hidden_lock(&self, cx: &mut Context<Self>) {
         let Some(view) = self.pages.settings.clone() else { return };
         let Ok(view) = view.downcast::<pages::settings::SettingsPage>() else { return };
@@ -1211,8 +1370,6 @@ impl CollectionView {
         view.update(cx, |p, cx| p.hidden_lock_changed(on, cx));
     }
 
-    /// "Removed games" over the page; Settings → Library counts them again
-    /// after each restore and once it closes.
     pub(super) fn open_restore_removed(&mut self, cx: &mut Context<Self>) {
         use crate::dialogs::restore_removed::RestoreRemovedDialog;
         let paths = self.data_paths.clone();
@@ -1228,17 +1385,16 @@ impl CollectionView {
         self.open_dialog(view, cx);
     }
 
-    /// Gives the Statistics page the current library (it skips the work
-    /// when the library did not change).
     pub(super) fn offer_stats_data(&self, cx: &mut Context<Self>) {
         let (Some(lib), Some(view)) = (self.lib.clone(), self.pages.stats.clone()) else { return };
         let Ok(view) = view.downcast::<pages::stats::StatsPage>() else { return };
-        view.update(cx, |p, cx| p.set_library(lib, &self.cover_chains, &self.stage_chains, cx));
+        view.update(cx, |p, cx| p.set_library(lib, self.art.clone(), cx));
     }
 
     /// Shows the Statistics page with the Year in review of this year.
     pub(super) fn open_year_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigate(Page::Statistics, window, cx);
+        // The review is a part of Heronite's own page.
+        self.navigate_own(Page::Statistics, window, cx);
         let Some(view) = self.pages.stats.clone() else { return };
         let Ok(view) = view.downcast::<pages::stats::StatsPage>() else { return };
         let year = chrono::Datelike::year(&chrono::Local::now().date_naive());
@@ -1246,7 +1402,7 @@ impl CollectionView {
     }
 
     /// Back on the Collection with `key` selected (when it is in the library).
-    fn show_game(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_game(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.navigate(Page::Collection, window, cx);
         if self.lib.as_ref().is_some_and(|l| l.get(key).is_some()) {
             self.select(key.to_string().into(), true);
@@ -1296,6 +1452,7 @@ impl CollectionView {
             Page::Gog => self.pages.gog.clone(),
             Page::Amazon => self.pages.amazon.clone(),
             Page::Itch => self.pages.itch.clone(),
+            Page::Software => self.pages.software.clone(),
             Page::Steam => self.pages.steam.clone(),
             Page::Xbox => self.pages.xbox.clone(),
             Page::BattleNet => self.pages.battlenet.clone(),
@@ -1337,6 +1494,7 @@ impl CollectionView {
             Page::Gog => self.pages.gog.clone(),
             Page::Amazon => self.pages.amazon.clone(),
             Page::Itch => self.pages.itch.clone(),
+            Page::Software => self.pages.software.clone(),
             Page::Steam => self.pages.steam.clone(),
             Page::Xbox => self.pages.xbox.clone(),
             Page::BattleNet => self.pages.battlenet.clone(),
@@ -1348,30 +1506,42 @@ impl CollectionView {
             Page::Settings => self.pages.settings.clone(),
             Page::Ext(p) => self.pages.ext.get(&p).cloned(),
         }?;
+        // The header's tabs (`nav_tabs`) are here too, so the way back is
+        // on every page they lead to; the title stays while the page on
+        // screen has no tab among them.
+        let bar = self.page_bar_tabs(window, cx);
+        let squeezed = bar.strip.is_some();
         let header = div()
+            .relative()
             .flex()
             .flex_none()
             .items_center()
             .h(theme::HEADER_H)
             .px(px(12.))
             .gap(px(10.))
-            .child(self.nav_dropdown(cx))
-            .child(
-                div()
-                    .font_family(theme::font_heading())
-                    .text_size(px(17.6))
-                    .font_weight(theme::W_BOLD)
-                    .text_color(theme::page_title())
-                    .child(if pages::stores::is_store_page(self.page) {
-                        pages::stores::title()
-                    } else if self.page == Page::Collection {
-                        self.space_title()
-                    } else {
-                        self.page.title()
-                    }),
-            )
+            .children(bar.watch)
+            // 6px between the ☰ button and the tabs, as in the Collection's
+            // header, so they stay in place from page to page.
+            .child(div().flex().flex_none().items_center().gap(px(6.)).child(self.nav_dropdown(cx)).children(bar.strip.map(|t| t.el)))
+            .when(bar.title, |d| {
+                d.child(
+                    div()
+                        .when(squeezed, |d| d.min_w_0().truncate())
+                        .font_family(theme::font_heading())
+                        .text_size(px(17.6))
+                        .font_weight(theme::W_BOLD)
+                        .text_color(theme::page_title())
+                        .child(if pages::stores::is_store_page(self.page) {
+                            pages::stores::title()
+                        } else if self.page == Page::Collection {
+                            self.space_title()
+                        } else {
+                            self.page.title()
+                        }),
+                )
+            })
             .child(window_controls::drag_area(div().id("page-drag").flex_1().h_full(), window))
-            .children(window_controls::controls(window, cx));
+            .children(bar.controls);
         Some(
             div()
                 .absolute()
@@ -1385,15 +1555,5 @@ impl CollectionView {
                 .child(div().flex_1().min_h_0().child(view))
                 .into_any_element(),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::downloads_meta;
-
-    #[test]
-    fn nothing_is_queued_without_the_download_service() {
-        assert_eq!(downloads_meta(None), None);
     }
 }

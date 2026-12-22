@@ -704,7 +704,7 @@ impl CollectionView {
         self.watch_details(&game.key)
             .map(|details| details.genres.clone())
             .filter(|genres| !genres.is_empty())
-            .unwrap_or_else(|| game.details.genres.clone())
+            .unwrap_or_else(|| game.genres().into_iter().map(str::to_owned).collect())
     }
 
     /// The length a card shows for `game` (`2h 53m`): the merged details'

@@ -111,8 +111,7 @@ fn install_controls(app: &AppPaths, c: ControllerPrefs) {
     }
 }
 
-/// Keeps `tab` as the one console mode reopens on. Unlike [`update`] it leaves
-/// the theme in use alone (installing it again would restart the screen's animations).
+/// Keeps `tab` as the one console mode reopens on.
 pub fn remember_tab(app: &AppPaths, tab: usize) {
     let space = current_space();
     let next = {
@@ -127,8 +126,7 @@ pub fn remember_tab(app: &AppPaths, tab: usize) {
     save(app, next, space);
 }
 
-/// Keeps the filters console mode starts with next time (like
-/// [`remember_tab`], the theme in use is left alone).
+/// Keeps the filters console mode starts with next time (like [`remember_tab`], the theme in use is left alone).
 pub fn remember_filters(app: &AppPaths, filters: KeptFilters) {
     let space = current_space();
     let next = {

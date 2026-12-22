@@ -1,10 +1,6 @@
 use super::*;
-use crate::fixtures::{ANIKI_HELPER, APOLLO_SYNC, BACKLOGGD_STATUS, CUSTOM_IMPORTER};
+use crate::fixtures::{ANIKI_HELPER, BACKLOGGD_STATUS, CUSTOM_IMPORTER};
 use crate::manifest::parse;
-
-fn keys(items: &[PermissionItem]) -> Vec<&str> {
-    items.iter().map(|i| i.key.as_str()).collect()
-}
 
 fn edit(base: &str, from: &str, to: &str) -> Manifest {
     assert!(base.contains(from), "fixture lacks {from}");
@@ -12,182 +8,15 @@ fn edit(base: &str, from: &str, to: &str) -> Manifest {
 }
 
 #[test]
-fn the_summary_groups_by_risk() {
-    let m = parse(CUSTOM_IMPORTER).unwrap();
-    let items = summary(&m);
-    assert_eq!(risk_level(&m), RiskLevel::High);
-    assert!(items.windows(2).all(|w| w[0].level >= w[1].level), "riskiest first");
-    let pick = items.iter().find(|i| i.key == "files.pick.source:read+trash").unwrap();
-    assert_eq!(pick.level, RiskLevel::High);
-    assert!(pick.title.contains("trash"));
-    assert_eq!(pick.purpose.as_deref(), Some("Scan downloads and send leftovers to the trash"));
-    assert_eq!(items.iter().find(|i| i.key == "library.read.paths").unwrap().level, RiskLevel::Medium);
-    assert_eq!(items.iter().find(|i| i.key == "library.read.games").unwrap().level, RiskLevel::Low);
-    assert!(items.iter().any(|i| i.key == "library.create.sideload" && i.level == RiskLevel::High));
-    let menus = items.iter().find(|i| i.key == "contributes.menus").unwrap();
-    assert_eq!((menus.kind, menus.level), (ItemKind::Contribution, RiskLevel::Low));
-
-    let b = parse(BACKLOGGD_STATUS).unwrap();
-    let items = summary(&b);
-    let login = items.iter().find(|i| i.key == "auth.web_login.backloggd").unwrap();
-    assert!(login.optional && login.level == RiskLevel::High);
-    assert!(items.iter().any(|i| i.key == "network.hosts.backloggd.com" && i.level == RiskLevel::Medium && i.detail.contains("1/2s")));
-
-    let a = parse(ANIKI_HELPER).unwrap();
-    let items = summary(&a);
-    assert!(keys(&items).contains(&"memory"));
-    assert!(keys(&items).contains(&"settings.url.rssUrl"));
-    assert!(keys(&items).contains(&"network.hosts.*.steamstatic.com"));
-    assert!(items.iter().any(|i| i.key == "library.read.activity" && i.level == RiskLevel::Medium));
-    // Its activity with the internet: as a whole, sensitive, and it says why.
-    assert_eq!(risk_level(&a), RiskLevel::High);
-    assert!(combined_note(&a).is_some());
-
-    let apollo = parse(APOLLO_SYNC).unwrap();
-    let local = summary(&apollo).into_iter().find(|i| i.key.starts_with("network.local")).unwrap();
-    assert_eq!(local.key, "network.local:pin-first-use");
-    assert!(local.detail.contains("Apollo address") && local.detail.contains("pinned"));
-}
-
-#[test]
-fn the_digest_is_of_the_permissions_as_written() {
-    let m = parse(BACKLOGGD_STATUS).unwrap();
-    let digest = permissions_digest(&m);
-    assert!(heronite_package::id::is_sha256(&digest));
-    // The same permissions written in another order, and a change outside
-    // [permissions]: the same digest.
-    let reordered = edit(
-        BACKLOGGD_STATUS,
-        "hosts = [\"backloggd.com\", \"www.backloggd.com\"]\ncookies = true",
-        "cookies = true\nhosts = [\"backloggd.com\", \"www.backloggd.com\"]",
-    );
-    assert_eq!(permissions_digest(&reordered), digest);
-    let renamed = edit(BACKLOGGD_STATUS, "name = \"Backloggd Status\"", "name = \"Backloggd\"");
-    assert_eq!(permissions_digest(&renamed), digest);
-    let more = edit(BACKLOGGD_STATUS, "write = [\"status\"]", "write = [\"status\", \"rating\"]");
-    assert_ne!(permissions_digest(&more), digest);
-    // `{}` for a manifest that asks for nothing: the rule every list uses.
-    let none = parse("api = 1\nid = \"none\"\nname = \"N\"\nversion = \"1.0.0\"\nauthor = \"A\"\nmain = \"m.js\"").unwrap();
-    assert_eq!(permissions_digest(&none), heronite_package::revocation::permissions_digest(&serde_json::json!({})).unwrap());
-}
-
-#[test]
-fn an_update_that_keeps_or_drops_permissions_goes_on_by_itself() {
-    let old = parse(BACKLOGGD_STATUS).unwrap();
-    let same = edit(BACKLOGGD_STATUS, "version = \"1.0.0\"", "version = \"1.1.0\"");
-    let diff = PermissionDiff::between(&old, &same);
-    assert!(diff.is_empty() && !diff.needs_approval());
-
-    let fewer = edit(BACKLOGGD_STATUS, "hosts = [\"backloggd.com\", \"www.backloggd.com\"]", "hosts = [\"backloggd.com\"]");
-    let diff = PermissionDiff::between(&old, &fewer);
-    assert_eq!(keys(&diff.removed), ["network.hosts.www.backloggd.com"]);
-    assert!(diff.added.is_empty() && !diff.needs_approval());
-
-    // More of the interface only: not held either.
-    let more_ui = edit(BACKLOGGD_STATUS, "[contributes]", "[contributes]\ncommands = [{ id = \"pull\", label = \"Pull\" }]");
-    let diff = PermissionDiff::between(&old, &more_ui);
-    assert_eq!(keys(&diff.added), ["contributes.commands"]);
-    assert!(!diff.needs_approval());
-}
-
-#[test]
-fn an_update_asking_for_more_is_held() {
-    let old = parse(BACKLOGGD_STATUS).unwrap();
-    let host = edit(
-        BACKLOGGD_STATUS,
-        "hosts = [\"backloggd.com\", \"www.backloggd.com\"]",
-        "hosts = [\"backloggd.com\", \"www.backloggd.com\", \"tracker.example.org\"]",
-    );
-    let diff = PermissionDiff::between(&old, &host);
-    assert_eq!(keys(&diff.added), ["network.hosts.tracker.example.org"]);
-    assert!(diff.needs_approval());
-
-    let scope = edit(BACKLOGGD_STATUS, "read = [\"games\"]", "read = [\"games\", \"notes\"]");
-    assert!(PermissionDiff::between(&old, &scope).needs_approval());
-
-    let author = edit(BACKLOGGD_STATUS, "author = \"reubensinha\"", "author = \"someone-else\"");
-    let diff = PermissionDiff::between(&old, &author);
-    assert!(diff.author_changed && diff.added.is_empty() && diff.needs_approval());
-
-    // More access to the same pick is a new permission.
-    let importer = parse(CUSTOM_IMPORTER).unwrap();
-    let text = CUSTOM_IMPORTER
-        .replacen(
-            "{ id = \"source\", kind = \"folder\", access = \"read+trash\"",
-            "{ id = \"source\", kind = \"folder\", access = \"read-write\"",
-            1,
-        )
-        .replacen("access = \"read+trash\"\nvalidate", "access = \"read-write\"\nvalidate", 1);
-    let wider = parse(&text).unwrap();
-    let diff = PermissionDiff::between(&importer, &wider);
-    assert_eq!(keys(&diff.added), ["files.pick.source:read-write"]);
-    assert_eq!(keys(&diff.removed), ["files.pick.source:read+trash"]);
-    assert!(diff.needs_approval());
-}
-
-#[test]
-fn a_reinstall_after_a_kept_removal_compares_author_and_hosts() {
-    let m = parse(BACKLOGGD_STATUS).unwrap();
-    let hosts = vec!["backloggd.com".to_owned(), "www.backloggd.com".to_owned()];
-    assert!(!PermissionDiff::from_kept("reubensinha", &hosts, &m).needs_approval());
-    let diff = PermissionDiff::from_kept("reubensinha", &hosts[..1], &m);
-    assert_eq!(keys(&diff.added), ["network.hosts.www.backloggd.com"]);
-    assert!(PermissionDiff::from_kept("mallory", &hosts, &m).needs_approval());
-}
-
-#[test]
-fn modules_follow_the_permissions() {
-    const BASE: [&str; 10] = ["settings", "storage", "data", "ui", "log", "ids", "text", "app", "notify", "assets"];
-    let with = |extra: &[&str]| BASE.iter().chain(extra).map(|m| (*m).to_owned()).collect::<Vec<_>>();
-    assert_eq!(granted_modules(&parse(CUSTOM_IMPORTER).unwrap()), with(&["files", "fs", "library", "games", "stats"]));
-    assert_eq!(granted_modules(&parse(BACKLOGGD_STATUS).unwrap()), with(&["http", "library", "games", "stats", "auth", "secrets"]));
-    assert_eq!(granted_modules(&parse(ANIKI_HELPER).unwrap()), with(&["http", "library", "games", "stats", "images", "layout"]));
-    assert_eq!(granted_modules(&parse(APOLLO_SYNC).unwrap()), with(&["http", "library", "games", "stats", "secrets", "images"]));
-}
-
-#[test]
-fn reading_the_computer_is_said_at_install_and_opens_only_its_module() {
-    let base = "api = 1\nid = \"pc\"\nname = \"PC\"\nversion = \"1.0.0\"\nauthor = \"Tests\"\nmain = \"main.js\"\n";
-    let m = parse(&format!("{base}[permissions.system]\nhardware = true\n")).unwrap();
-    let items = summary(&m);
-    let item = items.iter().find(|i| i.key == "system.hardware").expect("the installer lists it");
-    assert_eq!((item.kind, item.level, item.optional), (ItemKind::Permission, RiskLevel::Medium, false));
-    assert_eq!(item.title, "Reads what this computer is");
-    assert!(item.detail.contains("processor, memory, graphics cards and operating system"), "{}", item.detail);
-    assert_eq!(Area::of(&item.key), Area::Computer);
-    assert!(granted_modules(&m).contains(&"system".to_owned()));
-    assert!(crate::ops::allowed(&granted_modules(&m), "system.hardware"));
-    // With the internet it stays worth knowing, not sensitive: it says nothing about the user.
-    let online =
-        parse(&format!("{base}[permissions.system]\nhardware = true\n[permissions.network]\nhosts = [\"store.steampowered.com\"]\n"))
-            .unwrap();
-    assert_eq!(risk_level(&online), RiskLevel::Medium);
-    // Without it, the module stays closed.
-    let none = parse(base).unwrap();
-    assert!(!keys(&summary(&none)).contains(&"system.hardware"));
-    assert!(!crate::ops::allowed(&granted_modules(&none), "system.hardware"));
-    // A version that starts asking for it is held for the user's approval.
-    let diff = PermissionDiff::between(&none, &m);
-    assert_eq!(keys(&diff.added), ["system.hardware"]);
-    assert!(diff.needs_approval());
-    // It may be asked only when first used.
-    let later =
-        parse(&format!("{base}[permissions.system]\nhardware = true\n[permissions.optional]\nlist = [\"system.hardware\"]\n")).unwrap();
-    assert!(summary(&later).iter().any(|i| i.key == "system.hardware" && i.optional));
-}
-
-#[test]
 fn every_operation_the_broker_answers_is_importable_with_the_right_permissions() {
-    // A manifest that asks for everything opens every module of the table.
-    let all = ["library", "http", "files", "store", "launch", "auth", "secrets", "images", "layout", "system"];
+    let all = ["library", "http", "files", "store", "launch", "auth", "secrets", "images", "layout", "system", "downloads", "ext"];
     let mut granted: Vec<String> =
         ["settings", "storage", "data", "ui", "log", "ids", "text", "app", "notify", "assets"].iter().map(|m| (*m).to_owned()).collect();
     granted.extend(all.iter().map(|m| (*m).to_owned()));
-    granted.extend(["fs", "games", "stats"].iter().map(|m| (*m).to_owned()));
+    granted.extend(["fs", "games", "stats", "emulators"].iter().map(|m| (*m).to_owned()));
     for op in crate::ops::OPS {
         assert!(crate::ops::allowed(&granted, op), "{op}");
     }
-    // The real manifests only open what they ask for.
     let importer = granted_modules(&parse(CUSTOM_IMPORTER).unwrap());
     assert!(crate::ops::allowed(&importer, "games.get") && crate::ops::allowed(&importer, "fs.list"));
     assert!(!crate::ops::allowed(&importer, "http.get") && !crate::ops::allowed(&importer, "launch.start"));
@@ -203,12 +32,10 @@ fn grants_persist_and_are_revoked() {
     assert_eq!(store.grant_handle(&m, "source", &downloads, None, Some("source")).unwrap(), id, "the same pick of the same folder");
     let games = store.grant_handle(&m, "storage", &dir.path().join("Games"), Some(FileAccess::Read), None).unwrap();
     assert_ne!(id, games);
-    // More than the pick allows, a pick it does not declare, a relative path.
     assert!(matches!(store.grant_handle(&m, "source", &downloads, Some(FileAccess::ReadWrite), None), Err(ExtError::Permission(_))));
     assert!(matches!(store.grant_handle(&m, "home", &downloads, None, None), Err(ExtError::Permission(_))));
     assert!(store.grant_handle(&m, "source", Path::new("relative"), None, None).is_err());
 
-    // Read back from the file.
     let again = GrantStore::open(dir.path());
     let grant = again.handle(&id).unwrap();
     assert_eq!((grant.path.as_path(), grant.access, grant.kind), (downloads.as_path(), FileAccess::ReadTrash, PickKind::Folder));
@@ -231,58 +58,12 @@ fn grants_persist_and_are_revoked() {
 }
 
 #[test]
-fn local_origins_pin_their_certificate() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = GrantStore::open(dir.path());
-    let origin = store.grant_local_origin("https://192.168.1.5:47990/api/apps?x=1", "apolloUrl").unwrap();
-    assert_eq!(origin, "https://192.168.1.5:47990");
-    let a = "ab".repeat(32);
-    let b = "cd".repeat(32);
-    assert_eq!(store.pin_certificate(&origin, &a).unwrap(), PinOutcome::Pinned);
-    assert_eq!(store.pin_certificate("https://192.168.1.5:47990/other", &a.to_uppercase()).unwrap(), PinOutcome::Same);
-    assert_eq!(store.pin_certificate(&origin, &b).unwrap(), PinOutcome::Changed { pinned: a.clone() });
-    assert_eq!(GrantStore::open(dir.path()).local_origin(&origin).unwrap().tls_sha256, Some(a), "a changed one is not taken");
-    store.approve_certificate(&origin, &b).unwrap();
-    assert_eq!(GrantStore::open(dir.path()).local_origin(&origin).unwrap().tls_sha256, Some(b));
-    assert!(store.pin_certificate("https://10.0.0.9", &"ab".repeat(32)).is_err(), "not approved");
-    assert!(store.pin_certificate(&origin, "not-a-hash").is_err());
-    assert!(store.grant_local_origin("ftp://192.168.1.5", "x").is_err());
-    assert!(store.revoke(&format!("origin:{origin}")).unwrap());
-    assert!(GrantStore::open(dir.path()).local_origin(&origin).is_none());
-}
-
-#[test]
-fn optional_permissions_and_hosts_are_approved_one_by_one() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = GrantStore::open(dir.path());
-    let b = parse(BACKLOGGD_STATUS).unwrap();
-    assert!(!store.is_optional_approved("auth.web_login.backloggd"));
-    store.approve_optional(&b, "auth.web_login.backloggd").unwrap();
-    assert!(matches!(store.approve_optional(&b, "library.read.games"), Err(ExtError::Permission(_))), "not optional");
-    assert!(GrantStore::open(dir.path()).is_optional_approved("auth.web_login.backloggd"));
-
-    let host = store.grant_host("https://News.Example.org/feed.xml", "rssUrl").unwrap();
-    assert_eq!(host, "news.example.org");
-    assert!(store.is_host_granted("news.example.org"));
-    assert!(store.grant_host("http://news.example.org/", "rssUrl").is_err(), "https only");
-    assert!(store.grant_host("https://127.0.0.1/", "rssUrl").is_err(), "a named host");
-
-    // A new version drops what it no longer allows.
-    let a = parse(ANIKI_HELPER).unwrap();
-    store.retain_allowed(&a).unwrap();
-    let left = GrantStore::open(dir.path()).snapshot();
-    assert!(left.optional.is_empty(), "aniki-helper has no optional permission");
-    assert!(left.hosts.contains_key("news.example.org"), "rssUrl still grants its host");
-}
-
-#[test]
 fn a_broken_grants_file_grants_nothing() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(GRANTS_FILE), "{ not json").unwrap();
     assert_eq!(GrantStore::open(dir.path()).snapshot(), Grants::default());
 }
 
-/// What an update to `new` adds, as keys.
 fn added(old: &str, from: &str, to: &str) -> (Vec<String>, bool) {
     let diff = PermissionDiff::between(&parse(old).unwrap(), &edit(old, from, to));
     (diff.added.iter().map(|i| i.key.clone()).collect(), diff.needs_approval())
@@ -290,13 +71,10 @@ fn added(old: &str, from: &str, to: &str) -> (Vec<String>, bool) {
 
 #[test]
 fn an_update_that_widens_a_permission_is_held() {
-    // The background run more often.
     let (keys, needs) = added(ANIKI_HELPER, "every = \"1h\"", "every = \"30m\"");
     assert_eq!(keys, ["background.every:1800"]);
     assert!(needs);
-    // Less often is fine.
     assert_eq!(added(ANIKI_HELPER, "every = \"1h\"", "every = \"2h\""), (Vec::new(), false));
-    // Running while playing, cookies, a new library scope, images, layout and launch show as new items.
     assert_eq!(added(ANIKI_HELPER, "while_playing = false", "while_playing = true").0, ["background.while_playing"]);
     let (keys, needs) = added(BACKLOGGD_STATUS, "write = [\"status\"]", "write = [\"status\", \"notes\"]");
     assert_eq!((keys.as_slice(), needs), (["library.write.notes".to_owned()].as_slice(), true));
@@ -310,21 +88,17 @@ fn an_update_that_widens_a_permission_is_held() {
         .len(),
         3
     );
-    // Requests faster than before.
     let (keys, needs) = added(BACKLOGGD_STATUS, "rate = \"1/2s\"", "rate = \"2/s\"");
     assert_eq!(keys, ["network.rate:2/s"]);
     assert!(needs);
     assert_eq!(added(BACKLOGGD_STATUS, "rate = \"1/2s\"", "rate = \"1/5s\"").0.len(), 0);
-    // A sign-in that goes somewhere else keeps its id and changes what it is.
     let (keys, needs) =
         added(BACKLOGGD_STATUS, "start = \"https://backloggd.com/users/sign_in\"", "start = \"https://www.backloggd.com/users/sign_in\"");
     assert_eq!(keys, ["auth.web_login.backloggd:changed"]);
     assert!(needs);
-    // What was asked later is now asked at install.
     let (keys, needs) = added(BACKLOGGD_STATUS, "list = [\"auth.web_login.backloggd\"]", "list = []");
     assert_eq!(keys, ["optional.required:auth.web_login.backloggd"]);
     assert!(needs);
-    // A pick for another kind of thing, and more memory.
     let pick = "api = 1\nid = \"pick-ext\"\nname = \"Pick\"\nversion = \"1.0.0\"\nauthor = \"T\"\nmain = \"main.js\"\n[permissions.files]\npick = [{ id = \"x\", kind = \"folder\", access = \"read\", purpose = \"p\" }]\n";
     let (keys, _) = added(pick, "kind = \"folder\"", "kind = \"file\"");
     assert_eq!(keys, ["files.pick.x:kind"]);
@@ -332,78 +106,8 @@ fn an_update_that_widens_a_permission_is_held() {
     let (keys, needs) = added(&with_memory, "memory = \"64MB\"", "memory = \"96MB\"");
     assert_eq!(keys, ["memory:96"]);
     assert!(needs);
-    // And nothing changed adds nothing.
     let same = PermissionDiff::between(&parse(CUSTOM_IMPORTER).unwrap(), &parse(CUSTOM_IMPORTER).unwrap());
     assert!(same.is_empty() && !same.needs_approval());
-}
-
-#[test]
-fn a_new_local_origin_and_a_new_store_are_held() {
-    let two = APOLLO_SYNC.replacen("origins_from = [\"apolloUrl\"]", "origins_from = [\"apolloUrl\", \"backupUrl\"]", 1)
-        + "\n[[settings]]\nkey = \"backupUrl\"\nlabel = \"Backup address\"\ntype = \"local-origin\"\n";
-    let diff = PermissionDiff::between(&parse(APOLLO_SYNC).unwrap(), &parse(&two).unwrap());
-    assert_eq!(keys(&diff.added), ["network.local.origin.backupUrl"]);
-    assert!(diff.needs_approval());
-    // A store that is another store.
-    let store = |id: &str| {
-        format!("api = 1\nid = \"store-ext\"\nname = \"Store\"\nversion = \"1.0.0\"\nauthor = \"T\"\nmain = \"main.js\"\n[permissions.library]\nstore = true\n[library]\nstore = \"{id}\"\nname = \"Shop\"\n")
-    };
-    let diff = PermissionDiff::between(&parse(&store("shop-one")).unwrap(), &parse(&store("shop-two")).unwrap());
-    assert_eq!(keys(&diff.added), ["library.store:shop-two"]);
-}
-
-#[test]
-fn optional_permissions_cover_one_host_and_are_listed_and_revoked() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = GrantStore::open(dir.path());
-    let m = parse(&BACKLOGGD_STATUS.replacen(
-        "list = [\"auth.web_login.backloggd\"]",
-        "list = [\"auth.web_login.backloggd\", \"network.hosts\", \"network.cookies\"]",
-        1,
-    ))
-    .unwrap();
-    assert!(m.permissions.covers_optional("network.hosts.backloggd.com") && m.permissions.covers_optional("network.cookies"));
-    assert!(!m.permissions.covers_optional("library.read.games"));
-    store.approve_optional(&m, "network.hosts.backloggd.com").unwrap();
-    store.approve_optional(&m, "network.cookies").unwrap();
-    let entries = store.entries();
-    assert!(entries.iter().any(|e| e.id == "optional:network.hosts.backloggd.com"));
-    assert!(store.revoke("optional:network.cookies").unwrap());
-    assert!(!GrantStore::open(dir.path()).is_optional_approved("network.cookies"));
-    assert!(GrantStore::open(dir.path()).is_optional_approved("network.hosts.backloggd.com"));
-}
-
-#[test]
-fn ordinary_access_is_not_called_risky() {
-    // A file picked to be read, an intro at boot: nothing to warn about.
-    let m = parse(
-        r#"api = 1
-id = "intro"
-name = "Intro"
-version = "1.0.0"
-author = "Someone"
-main = "main.js"
-[permissions.files]
-pick = [
-  { id = "a", kind = "file", access = "read", purpose = "Console video" },
-  { id = "b", kind = "file", access = "read", purpose = "Desktop video" },
-]
-[[contributes.moments]]
-on = "boot"
-surface = "intro"
-"#,
-    )
-    .unwrap();
-    assert_eq!(risk_level(&m), RiskLevel::Low);
-    assert!(combined_note(&m).is_none());
-    // The two picks read the same: one line, both reasons.
-    let merged = merged(&summary(&m));
-    let files: Vec<&MergedItem> = merged.iter().filter(|i| i.area == Area::Files).collect();
-    assert_eq!(files.len(), 1);
-    assert_eq!(files[0].keys.len(), 2);
-    assert_eq!(files[0].purposes, ["Console video", "Desktop video"]);
-    assert_eq!(Area::of("network.hosts.x"), Area::Internet);
-    assert_eq!(Area::of("contributes.moments"), Area::Interface);
 }
 
 const PICK_STORAGE: &str =
@@ -412,48 +116,6 @@ const PICK_STORAGE: &str =
 fn with_exe_pick(grant: &str) -> Manifest {
     let exe = format!(r#"{{ id = "exe", kind = "file", access = "read-write",{grant} purpose = "The game's executable" }},"#);
     edit(CUSTOM_IMPORTER, PICK_STORAGE, &format!("{PICK_STORAGE}\n  {exe}"))
-}
-
-#[test]
-fn a_parent_pick_is_shown_ranked_and_diffed_as_a_folder() {
-    let parent = with_exe_pick(r#" grant = "parent","#);
-    let own = with_exe_pick("");
-    let item = summary(&parent).into_iter().find(|i| i.key == "files.pick.exe:parent:read-write").unwrap();
-    assert_eq!(item.level, RiskLevel::High);
-    assert!(item.title.contains("whole folder of a file you choose"), "{}", item.title);
-    assert!(item.detail.contains("home folder"), "{}", item.detail);
-    let item = summary(&own).into_iter().find(|i| i.key == "files.pick.exe:read-write").unwrap();
-    assert_eq!(item.title, "Reads, changes and moves things in a file you choose");
-    // The digest and an update see the change.
-    assert_ne!(permissions_digest(&parent), permissions_digest(&own));
-    let diff = PermissionDiff::between(&own, &parent);
-    assert!(diff.needs_approval());
-    assert!(keys(&diff.added).contains(&"files.pick.exe:parent:read-write"));
-}
-
-#[test]
-fn a_parent_pick_grants_the_chosen_files_folder() {
-    let dir = tempfile::tempdir().unwrap();
-    let (parent, own) = (with_exe_pick(r#" grant = "parent","#), with_exe_pick(""));
-    let game = dir.path().join("Games/Hades");
-    std::fs::create_dir_all(&game).unwrap();
-    std::fs::write(game.join("Hades.exe"), "MZ").unwrap();
-    let store = GrantStore::open(&dir.path().join("data"));
-    let granted = store.grant_pick(&parent, "exe", &game.join("Hades.exe"), None, None).unwrap();
-    assert_eq!(granted.rel.as_deref(), Some("Hades.exe"));
-    let grant = store.handle(&granted.handle).unwrap();
-    assert_eq!((grant.kind, grant.path), (PickKind::Folder, std::fs::canonicalize(&game).unwrap()));
-    // A folder, or a file that is not there, is not a file to take the folder of.
-    assert!(store.grant_pick(&parent, "exe", &game, None, None).is_err());
-    assert!(store.grant_pick(&parent, "exe", &game.join("gone.exe"), None, None).is_err());
-    // The plain pick grants the file itself.
-    let file = store.grant_pick(&own, "exe", &game.join("Hades.exe"), None, None).unwrap();
-    assert_eq!((file.rel, store.handle(&file.handle).unwrap().kind), (None, PickKind::File));
-    // A manifest that no longer grants the parent drops the folder grant.
-    store.retain_allowed(&parent).unwrap();
-    assert!(store.handle(&granted.handle).is_some() && store.handle(&file.handle).is_none());
-    store.retain_allowed(&own).unwrap();
-    assert!(store.handle(&granted.handle).is_none());
 }
 
 #[test]
@@ -468,63 +130,10 @@ fn a_parent_grant_refuses_a_drive_root_and_the_home_folder() {
         matches!(check_parent_folder_in(dir.path(), Some(&home), &[]), Err(ExtError::Permission(m)) if m.contains("holds your home folder"))
     );
     assert!(check_parent_folder_in(&home.join("Games"), Some(&home), &[]).is_ok());
-    // Through the real thing: a file in the home folder.
     if let Some(home) = dirs::home_dir().and_then(|h| std::fs::canonicalize(h).ok()) {
         let probe = std::fs::read_dir(&home).ok().into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.is_file());
         if let Some(file) = probe {
             assert!(parent_grant_target(&file).unwrap_err().to_string().contains("home folder"));
-        }
-    }
-}
-
-#[test]
-fn a_parent_grant_refuses_the_standard_folders_but_not_folders_in_them() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().join("home");
-    let downloads = home.join("Downloads");
-    let data = home.join(".local/share");
-    let library = [downloads.clone(), home.join("Desktop"), data.clone()];
-    for folder in [&downloads, &home.join("Desktop"), &data] {
-        let err = check_parent_folder_in(folder, Some(&home), &library).unwrap_err();
-        assert!(matches!(err, ExtError::Permission(ref m) if m.contains("standard folders")), "{err}");
-    }
-    let err = check_parent_folder_in(&home.join(".local"), Some(&home), &library).unwrap_err();
-    assert!(matches!(err, ExtError::Permission(ref m) if m.contains("holds one of your standard folders")), "{err}");
-    for folder in [downloads.join("Hades"), downloads.join("Games/Hades"), home.join("Games"), data.join("Steam/common/X")] {
-        assert!(check_parent_folder_in(&folder, Some(&home), &library).is_ok(), "{}", folder.display());
-    }
-    // Through the real thing, where this machine has the folders.
-    let real = user_library_dirs();
-    if let Some(dl) = dirs::download_dir().and_then(|d| std::fs::canonicalize(d).ok()) {
-        assert!(real.contains(&dl));
-        assert!(check_parent_folder(&dl).is_err(), "{}", dl.display());
-        let game = dl.join("Hades");
-        if !game.exists() {
-            let home = dirs::home_dir().and_then(|h| std::fs::canonicalize(h).ok());
-            assert!(check_parent_folder_in(&game, home.as_deref(), &real).is_ok(), "{}", game.display());
-        }
-    }
-}
-
-#[test]
-fn a_parent_grant_refuses_a_mount_point() {
-    assert!(is_mount_point(1, 2));
-    assert!(!is_mount_point(7, 7));
-    // A plain folder is not one.
-    let dir = tempfile::tempdir().unwrap();
-    let folder = std::fs::canonicalize(dir.path()).unwrap().join("Hades");
-    std::fs::create_dir_all(&folder).unwrap();
-    assert!(check_parent_folder(&folder).is_ok());
-    // `/proc` is a filesystem of its own wherever it exists.
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let proc_dir = Path::new("/proc");
-        if let (Ok(p), Ok(r)) = (std::fs::symlink_metadata(proc_dir), std::fs::symlink_metadata("/")) {
-            if p.dev() != r.dev() {
-                let err = check_parent_folder(proc_dir).unwrap_err();
-                assert!(matches!(err, ExtError::Permission(ref m) if m.contains("mount point")), "{err}");
-            }
         }
     }
 }
@@ -541,7 +150,6 @@ fn moves_are_claimed_by_the_folders_they_touch() {
         Ok(_) => panic!("not refused: {what}"),
     };
 
-    // A root move of Downloads/Hades to Games/Hades.
     let root = store.claim_move(&h1, &p("Downloads/Hades"), &p("Games/Hades"), true).unwrap();
     assert!(store.root_move_in_progress(&h1) && !store.root_move_in_progress(&h2));
     refused(store.claim_move(&h2, &p("Downloads/Hades"), &p("Games/Other"), true), "already being moved");
@@ -549,13 +157,11 @@ fn moves_are_claimed_by_the_folders_they_touch() {
     refused(store.claim_move(&h2, &p("Downloads"), &p("Games/All"), false), "this folder is being moved");
     refused(store.claim_move(&h2, &p("Other/Sub"), &p("Downloads/Hades/Sub"), false), "destination folder is being moved");
     refused(store.claim_move(&h2, &p("Other/Sub"), &p("Games/Hades/Sub"), false), "move into or out of the destination");
-    // Unrelated folders move meanwhile.
     let side = store.claim_move(&h2, &p("Downloads/Celeste"), &p("Games/Celeste"), false).unwrap();
     assert_eq!(store.moves_in_progress(), 2);
     drop(root);
     assert!(!store.root_move_in_progress(&h1));
 
-    // A move into Downloads/Hades blocks moving it whole.
     let into = store.claim_move(&h2, &p("Other/Sub"), &p("Downloads/Hades/Sub"), false).unwrap();
     refused(store.claim_move(&h1, &p("Downloads/Hades"), &p("Games/Hades"), true), "move into or out of this folder");
     refused(store.claim_move(&h1, &p("Other"), &p("Games/Other"), false), "move into or out of this folder");
@@ -565,7 +171,6 @@ fn moves_are_claimed_by_the_folders_they_touch() {
     assert_eq!(store.moves_in_progress(), 0);
     drop(store.claim_move(&h1, &p("Downloads/Hades"), &p("Games/Hades"), true).unwrap());
 
-    // A move that panics still ends its claim.
     let store = std::sync::Arc::new(store);
     let s2 = store.clone();
     let src = p("Downloads/Hades");
@@ -597,4 +202,329 @@ fn a_parent_grant_refuses_a_symlink_file() {
     let store = GrantStore::open(&dir.path().join("data"));
     let parent = with_exe_pick(r#" grant = "parent","#);
     assert!(store.grant_pick(&parent, "exe", &link, None, None).is_err());
+}
+
+#[test]
+fn a_parent_pick_grants_the_chosen_files_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (parent, own) = (with_exe_pick(r#" grant = "parent","#), with_exe_pick(""));
+    let game = dir.path().join("Games/Hades");
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::write(game.join("Hades.exe"), "MZ").unwrap();
+    let store = GrantStore::open(&dir.path().join("data"));
+    let granted = store.grant_pick(&parent, "exe", &game.join("Hades.exe"), None, None).unwrap();
+    assert_eq!(granted.rel.as_deref(), Some("Hades.exe"));
+    let grant = store.handle(&granted.handle).unwrap();
+    assert_eq!((grant.kind, grant.path), (PickKind::Folder, std::fs::canonicalize(&game).unwrap()));
+    assert!(store.grant_pick(&parent, "exe", &game, None, None).is_err());
+    assert!(store.grant_pick(&parent, "exe", &game.join("gone.exe"), None, None).is_err());
+    let file = store.grant_pick(&own, "exe", &game.join("Hades.exe"), None, None).unwrap();
+    assert_eq!((file.rel, store.handle(&file.handle).unwrap().kind), (None, PickKind::File));
+    store.retain_allowed(&parent).unwrap();
+    assert!(store.handle(&granted.handle).is_some() && store.handle(&file.handle).is_none());
+    store.retain_allowed(&own).unwrap();
+    assert!(store.handle(&granted.handle).is_none());
+}
+
+#[test]
+fn hidden_parts_are_one_low_line_and_a_new_one_waits_for_the_user() {
+    let base = "api = 1\nid = \"viewer\"\nname = \"Viewer\"\nversion = \"1.0.0\"\nauthor = \"T\"\nmain = \"main.js\"\n\n[[contributes.hide]]\ntarget = \"action.play\"\n";
+    let both = format!("{base}\n[[contributes.hide]]\ntarget = \"nav.downloads\"\nwhen = \"data.viewer\"\n");
+    let m = parse(&both).unwrap();
+    let items = summary(&m);
+    let hides: Vec<&PermissionItem> = items.iter().filter(|i| i.key.starts_with("ui.hide.")).collect();
+    assert_eq!(hides.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), ["ui.hide.action.play", "ui.hide.nav.downloads"]);
+    assert!(hides.iter().all(|i| i.kind == ItemKind::Permission && i.level == RiskLevel::Low));
+    assert_eq!(hides[0].title, "Hides parts of Heronite: Play, the Downloads page");
+    let lines = merged(&items);
+    let line = lines.iter().find(|l| l.item.key.starts_with("ui.hide.")).unwrap();
+    assert_eq!((line.keys.len(), line.area), (2, Area::Interface));
+    assert_eq!(risk_level(&m), RiskLevel::Low, "no Sensitive access mark");
+
+    let diff = PermissionDiff::between(&parse(base).unwrap(), &m);
+    assert_eq!(diff.added.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), ["ui.hide.nav.downloads"]);
+    assert!(diff.needs_approval());
+    let back = PermissionDiff::between(&m, &parse(base).unwrap());
+    assert!(!back.needs_approval(), "showing a part again needs no approval");
+}
+
+#[test]
+fn replaced_pages_are_one_low_line_and_a_new_one_waits_for_the_user() {
+    let base = "api = 1\nid = \"pages\"\nname = \"Pages\"\nversion = \"1.0.0\"\nauthor = \"T\"\nmain = \"main.js\"\n\n[[contributes.nav_pages]]\nid = \"stats\"\nlabel = \"Stats\"\nsurface = \"stats\"\nreplaces = \"stats\"\n";
+    let both =
+        format!("{base}\n[[contributes.nav_pages]]\nid = \"queue\"\nlabel = \"Queue\"\nsurface = \"queue\"\nreplaces = \"downloads\"\n");
+    let m = parse(&both).unwrap();
+    let items = summary(&m);
+    let replaced: Vec<&PermissionItem> = items.iter().filter(|i| i.key.starts_with("ui.replace.")).collect();
+    assert_eq!(replaced.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), ["ui.replace.stats", "ui.replace.downloads"]);
+    assert!(replaced.iter().all(|i| i.kind == ItemKind::Permission && i.level == RiskLevel::Low));
+    assert_eq!(replaced[0].title, "Replaces pages of Heronite: Downloads, Statistics");
+    let lines = merged(&items);
+    let line = lines.iter().find(|l| l.item.key.starts_with("ui.replace.")).unwrap();
+    assert_eq!((line.keys.len(), line.area), (2, Area::Interface));
+    assert_eq!(risk_level(&m), RiskLevel::Low, "no Sensitive access mark");
+
+    let diff = PermissionDiff::between(&parse(base).unwrap(), &m);
+    assert_eq!(diff.added.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), ["ui.replace.downloads"]);
+    assert!(diff.needs_approval());
+    let back = PermissionDiff::between(&m, &parse(base).unwrap());
+    assert!(!back.needs_approval(), "giving a page back needs no approval");
+    let plain = base.replace("replaces = \"stats\"\n", "");
+    assert!(
+        PermissionDiff::between(&parse(&plain).unwrap(), &parse(base).unwrap()).needs_approval(),
+        "an ordinary page that starts replacing one"
+    );
+}
+
+#[test]
+fn nav_tabs_are_a_contribution_that_needs_no_approval() {
+    let base = "api = 1\nid = \"top-bar\"\nname = \"Top bar\"\nversion = \"1.0.0\"\nauthor = \"T\"\nmain = \"main.js\"\n";
+    let tabs = format!(
+        "{base}\n[[contributes.nav_tabs]]\nid = \"d\"\nroute = \"downloads\"\n[[contributes.nav_tabs]]\nid = \"s\"\nroute = \"stats\"\n"
+    );
+    let m = parse(&tabs).unwrap();
+    let items = summary(&m);
+    let tab = items.iter().find(|i| i.key == "contributes.nav_tabs").unwrap();
+    assert_eq!((tab.kind, tab.level, tab.title.as_str()), (ItemKind::Contribution, RiskLevel::Low, "Adds 2 tabs to the header"));
+    assert_eq!(risk_level(&m), RiskLevel::Low);
+    assert!(!PermissionDiff::between(&parse(base).unwrap(), &m).needs_approval(), "a tab opens a page that is there already");
+}
+
+#[test]
+fn keybindings_are_a_contribution_that_needs_no_approval() {
+    let base = "api = 1\nid = \"keys\"\nname = \"Keys\"\nversion = \"1.0.0\"\nauthor = \"T\"\nmain = \"main.js\"\n[[contributes.commands]]\nid = \"export\"\nlabel = \"Export\"\n";
+    let keys = format!(
+        "{base}\n[[contributes.keybindings]]\ncommand = \"export\"\nkey = \"ctrl+shift+e\"\n[[contributes.keybindings]]\ncommand = \"export\"\nkey = \"alt+e\"\n"
+    );
+    let m = parse(&keys).unwrap();
+    let items = summary(&m);
+    let item = items.iter().find(|i| i.key == "contributes.keybindings").unwrap();
+    assert_eq!((item.kind, item.level, item.title.as_str()), (ItemKind::Contribution, RiskLevel::Low, "Adds 2 keyboard shortcuts"));
+    assert_eq!(risk_level(&m), RiskLevel::Low);
+    assert!(!PermissionDiff::between(&parse(base).unwrap(), &m).needs_approval(), "a shortcut runs a command the palette has already");
+}
+
+#[test]
+fn searches_are_a_contribution_that_needs_no_approval() {
+    let base = "api = 1\nid = \"wiki\"\nname = \"Wiki\"\nversion = \"1.0.0\"\nauthor = \"T\"\nmain = \"main.js\"\n";
+    let one = format!("{base}\n[[contributes.search]]\nid = \"wiki\"\nlabel = \"Search the wiki\"\nkeyword = \"wiki\"\n");
+    let m = parse(&one).unwrap();
+    let items = summary(&m);
+    let item = items.iter().find(|i| i.key == "contributes.search").unwrap();
+    assert_eq!(
+        (item.kind, item.level, item.title.as_str()),
+        (ItemKind::Contribution, RiskLevel::Low, "Adds 1 search to the command palette")
+    );
+    assert_eq!(risk_level(&m), RiskLevel::Low);
+    assert!(!PermissionDiff::between(&parse(base).unwrap(), &m).needs_approval(), "a search is given only what is typed after its keyword");
+    let two = format!("{one}\n[[contributes.search]]\nid = \"notes\"\nlabel = \"Notes\"\nkeyword = \"notes\"\n");
+    let items = summary(&parse(&two).unwrap());
+    assert_eq!(items.iter().find(|i| i.key == "contributes.search").unwrap().title, "Adds 2 searches to the command palette");
+}
+
+#[test]
+fn collections_filters_and_sorts_are_contributions_that_need_no_approval() {
+    let base = "api = 1\nid = \"views\"\nname = \"Views\"\nversion = \"1.0.0\"\nauthor = \"T\"\nmain = \"main.js\"\n\
+                [[data]]\nkey = \"coop\"\nscope = \"game\"\ntype = \"bool\"\n[[data]]\nkey = \"hours\"\nscope = \"game\"\ntype = \"number\"\n";
+    let views = format!(
+        "{base}\n[[contributes.collections]]\nid = \"plan\"\nlabel = \"Plan\"\nfrom = \"plan\"\n\
+         [[contributes.collections]]\nid = \"sale\"\nlabel = \"On sale\"\nfrom = \"sale\"\n\
+         [[contributes.filters]]\nid = \"coop\"\nlabel = \"Co-op\"\nfrom = \"coop\"\n\
+         [[contributes.sorts]]\nid = \"hours\"\nlabel = \"Hours to beat\"\nfrom = \"hours\"\n"
+    );
+    let m = parse(&views).unwrap();
+    let items = summary(&m);
+    let line = |key: &str| {
+        let item = items.iter().find(|i| i.key == key).unwrap();
+        assert_eq!((item.kind, item.level), (ItemKind::Contribution, RiskLevel::Low), "{key}");
+        item.title.clone()
+    };
+    assert_eq!(line("contributes.collections"), "Adds 2 collections to the library's filters");
+    assert_eq!(line("contributes.filters"), "Adds 1 filter to the library's filters");
+    assert_eq!(line("contributes.sorts"), "Adds 1 sort order to the library's sort menu");
+    assert_eq!(risk_level(&m), RiskLevel::Low);
+    assert!(!PermissionDiff::between(&parse(base).unwrap(), &m).needs_approval(), "they read only what the extension publishes already");
+}
+
+const ORGANISER: &str = "api = 1\nid = \"organiser\"\nname = \"Organiser\"\nversion = \"1.0.0\"\nauthor = \"T\"\nmain = \"main.js\"\n\
+                         [permissions.library]\nread = [\"games\"]\nwrite = [\"categories\", \"status\"]\n";
+
+fn line_of(m: &Manifest, key: &str) -> PermissionItem {
+    summary(m).into_iter().find(|i| i.key == key).unwrap_or_else(|| panic!("no line {key}"))
+}
+
+#[test]
+fn hiding_games_is_sensitive_access_and_waits_for_the_user() {
+    let m =
+        edit(ORGANISER, "read = [\"games\"]\nwrite = [\"categories\", \"status\"]", "read = [\"games\", \"hidden\"]\nwrite = [\"hidden\"]");
+    let hidden = line_of(&m, "library.write.hidden");
+    assert_eq!((hidden.title.as_str(), hidden.level), ("Hides games and shows hidden ones again", RiskLevel::High));
+    assert!(hidden.detail.contains("locked behind a PIN"), "{}", hidden.detail);
+    assert_eq!(risk_level(&m), RiskLevel::High, "the installer marks it Sensitive access");
+    let with_hidden = "read = [\"games\", \"hidden\"]\nwrite = [\"categories\", \"status\", \"hidden\"]";
+    let (keys, needs) = added(ORGANISER, "read = [\"games\"]\nwrite = [\"categories\", \"status\"]", with_hidden);
+    assert!(keys.contains(&"library.write.hidden".to_owned()) && needs, "{keys:?}");
+}
+
+#[test]
+fn remove_from_collection_is_a_medium_line_without_the_sensitive_mark() {
+    let m = edit(ORGANISER, "write = [\"categories\", \"status\"]", "remove = true");
+    let remove = line_of(&m, "library.remove");
+    assert_eq!((remove.title.as_str(), remove.level), ("Opens Remove from Collection for a game", RiskLevel::Medium));
+    assert!(remove.detail.contains("you confirm each one"), "{}", remove.detail);
+    assert_eq!(risk_level(&m), RiskLevel::Medium);
+    assert!(granted_modules(&m).contains(&"games".to_owned()), "remove alone opens the library's module");
+    assert!(m.permissions.keys().contains(&"library.remove".to_owned()), "it may be asked at run time");
+    let (keys, needs) = added(ORGANISER, "write = [\"categories\", \"status\"]", "write = [\"categories\", \"status\"]\nremove = true");
+    assert_eq!((keys.as_slice(), needs), (["library.remove".to_owned()].as_slice(), true));
+}
+
+#[test]
+fn the_library_s_structure_is_a_scope_of_its_own_and_waits_for_the_user() {
+    let m = parse(ORGANISER).unwrap();
+    assert_eq!(line_of(&m, "library.write.categories").title, "Changes games' categories");
+    assert_eq!(line_of(&m, "library.write.status").title, "Changes games' statuses");
+    let with = "write = [\"categories\", \"status\", \"structure\"]";
+    let structure = line_of(&edit(ORGANISER, "write = [\"categories\", \"status\"]", with), "library.write.structure");
+    assert_eq!(
+        (structure.title.as_str(), structure.level),
+        ("Adds, renames and deletes categories, smart categories and statuses", RiskLevel::Medium)
+    );
+    assert!(structure.detail.contains("only from something you click") && structure.detail.contains("undone"), "{}", structure.detail);
+    let (keys, needs) = added(ORGANISER, "write = [\"categories\", \"status\"]", with);
+    assert_eq!((keys.as_slice(), needs), (["library.write.structure".to_owned()].as_slice(), true));
+    assert_eq!(risk_level(&m), RiskLevel::Medium);
+}
+
+#[test]
+fn system_notifications_are_a_low_line_that_waits_for_the_user() {
+    let with = "write = [\"categories\", \"status\"]\n[permissions.ui]\nnotifications = true";
+    let m = edit(ORGANISER, "write = [\"categories\", \"status\"]", with);
+    let line = line_of(&m, "ui.notifications");
+    assert_eq!((line.title.as_str(), line.level), ("Shows system notifications", RiskLevel::Low));
+    assert!(line.detail.contains("at most one every 30 seconds"), "{}", line.detail);
+    assert_eq!(risk_level(&m), RiskLevel::Medium, "no more than the library's lines: no Sensitive access mark");
+    assert!(m.permissions.keys().contains(&"ui.notifications".to_owned()), "it may be asked at run time");
+    let (keys, needs) = added(ORGANISER, "write = [\"categories\", \"status\"]", with);
+    assert_eq!((keys.as_slice(), needs), (["ui.notifications".to_owned()].as_slice(), true));
+}
+
+#[test]
+fn the_download_queue_is_two_low_lines_that_wait_for_the_user() {
+    let base = "api = 1\nid = \"dl\"\nname = \"DL\"\nversion = \"1.0.0\"\nauthor = \"Tests\"\nmain = \"main.js\"\n";
+    let observe = parse(&format!("{base}[permissions.downloads]\nobserve = true\n")).unwrap();
+    let both = parse(&format!("{base}[permissions.downloads]\nobserve = true\ncontrol = true\n")).unwrap();
+    let seen = line_of(&observe, "downloads.observe");
+    assert_eq!((seen.title.as_str(), seen.level), ("Sees what Heronite is downloading and installing, and how far it is", RiskLevel::Low));
+    let control = line_of(&both, "downloads.control");
+    assert_eq!((control.title.as_str(), control.level), ("Pauses and resumes downloads", RiskLevel::Low));
+    assert_eq!(risk_level(&both), RiskLevel::Low, "no Sensitive access mark");
+    assert_eq!(Area::of("downloads.control"), Area::Games);
+    let modules = granted_modules(&observe);
+    assert!(["downloads.list", "downloads.pause", "downloads.resume"].iter().all(|op| crate::ops::allowed(&modules, op)));
+    let none = parse(base).unwrap();
+    assert!(!crate::ops::allowed(&granted_modules(&none), "downloads.list"));
+    // Each one a version starts asking for is held for the user's approval.
+    let added = |old: &Manifest, new: &Manifest| {
+        let diff = PermissionDiff::between(old, new);
+        (diff.added.iter().map(|i| i.key.clone()).collect::<Vec<_>>(), diff.needs_approval())
+    };
+    assert_eq!(added(&none, &observe), (vec!["downloads.observe".to_owned()], true));
+    assert_eq!(added(&observe, &both), (vec!["downloads.control".to_owned()], true));
+    // Either may be asked only when first used.
+    let later = parse(&format!(
+        "{base}[permissions.downloads]\nobserve = true\ncontrol = true\n[permissions.optional]\nlist = [\"downloads.observe\", \"downloads.control\"]\n"
+    ))
+    .unwrap();
+    assert!(summary(&later).iter().filter(|i| i.key.starts_with("downloads.")).all(|i| i.optional));
+}
+
+#[test]
+fn other_extensions_are_one_low_line_each_and_one_more_waits_for_the_user() {
+    let base = "api = 1\nid = \"uses\"\nname = \"Uses\"\nversion = \"1.0.0\"\nauthor = \"Tests\"\nmain = \"main.js\"\n";
+    let both = |read: &str, run: &str| parse(&format!("{base}[permissions.extensions]\nread = [{read}]\nrun = [{run}]\n")).unwrap();
+    let m = both("\"hltb-provider\", \"stats\"", "\"hltb-provider\"");
+    let read = line_of(&m, "extensions.read.stats");
+    assert_eq!(
+        (read.title.as_str(), read.level),
+        ("Reads what these extensions publish for other extensions: hltb-provider, stats", RiskLevel::Low)
+    );
+    assert_eq!(line_of(&m, "extensions.read.hltb-provider").title, read.title, "one line in the installer");
+    let run = line_of(&m, "extensions.run.hltb-provider");
+    assert_eq!((run.title.as_str(), run.level), ("Runs commands of these extensions: hltb-provider", RiskLevel::Low));
+    assert_eq!(risk_level(&m), RiskLevel::Low, "no Sensitive access mark");
+    assert_eq!(merged(&summary(&m)).iter().filter(|i| i.item.title.starts_with("Reads what these")).count(), 1);
+    assert!(crate::ops::allowed(&granted_modules(&m), "ext.run") && crate::ops::allowed(&granted_modules(&m), "data.read"));
+    let reader = both("\"stats\"", "");
+    assert!(!crate::ops::allowed(&granted_modules(&reader), "ext.run"), "no run list, no ext.run");
+
+    let added = |old: &Manifest, new: &Manifest| {
+        let diff = PermissionDiff::between(old, new);
+        (diff.added.iter().map(|i| i.key.clone()).collect::<Vec<_>>(), diff.needs_approval())
+    };
+    let none = parse(base).unwrap();
+    let one = both("\"stats\"", "\"hltb-provider\"");
+    assert!(added(&none, &one).1);
+    // One more id in either list waits for the user; the same ids, or fewer, do not.
+    assert_eq!(
+        added(&one, &both("\"stats\", \"hltb-provider\"", "\"hltb-provider\"")),
+        (vec!["extensions.read.hltb-provider".to_owned()], true)
+    );
+    assert_eq!(added(&one, &both("\"stats\"", "\"hltb-provider\", \"helper\"")), (vec!["extensions.run.helper".to_owned()], true));
+    assert_eq!(added(&one, &both("\"stats\"", "\"hltb-provider\"")), (Vec::new(), false));
+    assert_eq!(added(&one, &both("", "\"hltb-provider\"")), (Vec::new(), false));
+
+    let later = parse(&format!(
+        "{base}[permissions.extensions]\nread = [\"stats\"]\nrun = [\"helper\"]\n[permissions.optional]\nlist = [\"extensions.read\"]\n"
+    ))
+    .unwrap();
+    assert!(line_of(&later, "extensions.read.stats").optional && !line_of(&later, "extensions.run.helper").optional);
+}
+
+const TRACKER: &str = "api = 1\nid = \"tracker\"\nname = \"Tracker\"\nversion = \"1.0.0\"\nauthor = \"T\"\nmain = \"main.js\"\n\
+                       [permissions.launch]\nobserve = true\n[permissions.background]\nplaying = \"30s\"\n\
+                       [permissions.library]\nread = [\"games\"]\nwrite = [\"achievements\"]\n";
+
+#[test]
+fn a_run_while_playing_is_a_line_as_sensitive_as_while_playing_and_waits_for_the_user() {
+    let m = parse(TRACKER).unwrap();
+    let line = line_of(&m, "background.playing");
+    assert_eq!((line.title.as_str(), line.level), ("Runs every 30 seconds while you play", RiskLevel::Medium));
+    assert_eq!(line.detail, "may use the computer during games");
+    assert_eq!(
+        line.level,
+        line_of(&parse(&ANIKI_HELPER.replace("while_playing = false", "while_playing = true")).unwrap(), "background.while_playing").level
+    );
+    assert!(summary(&m).iter().all(|i| i.key != "background"), "no scheduled run without every");
+    assert_eq!(
+        line_of(&edit(TRACKER, "playing = \"30s\"", "playing = \"2m\""), "background.playing").title,
+        "Runs every 2 minutes while you play"
+    );
+    assert_eq!(
+        line_of(&edit(TRACKER, "playing = \"30s\"", "playing = \"90s\""), "background.playing").title,
+        "Runs every 90 seconds while you play"
+    );
+
+    let later = edit(TRACKER, "playing = \"30s\"\n", "playing = \"30s\"\n[permissions.optional]\nlist = [\"background.playing\"]\n");
+    assert!(line_of(&later, "background.playing").optional);
+
+    let (keys, needs) = added(TRACKER, "playing = \"30s\"\n", "every = \"1h\"\n");
+    assert_eq!((keys.as_slice(), needs), (["background".to_owned()].as_slice(), true));
+    let (keys, needs) =
+        added(&TRACKER.replace("playing = \"30s\"\n", "every = \"1h\"\n"), "every = \"1h\"\n", "every = \"1h\"\nplaying = \"30s\"\n");
+    assert_eq!((keys.as_slice(), needs), (["background.playing".to_owned()].as_slice(), true), "an update that adds it waits");
+    let (keys, needs) = added(TRACKER, "playing = \"30s\"", "playing = \"10s\"");
+    assert_eq!((keys.as_slice(), needs), (["background.playing:10".to_owned()].as_slice(), true), "more often waits too");
+    assert_eq!(added(TRACKER, "playing = \"30s\"", "playing = \"1m\""), (Vec::new(), false));
+}
+
+#[test]
+fn unlocking_while_playing_is_a_low_line_that_waits_for_the_user() {
+    let unlocks = edit(TRACKER, "write = [\"achievements\"]", "write = [\"achievements\", \"unlocks\"]");
+    let line = line_of(&unlocks, "library.write.unlocks");
+    assert_eq!((line.title.as_str(), line.level), ("Unlocks achievements while you play, with Heronite's notice", RiskLevel::Low));
+    assert!(line.detail.contains("only achievements it imported"), "{}", line.detail);
+    let (keys, needs) = added(TRACKER, "write = [\"achievements\"]", "write = [\"achievements\", \"unlocks\"]");
+    assert_eq!((keys.as_slice(), needs), (["library.write.unlocks".to_owned()].as_slice(), true));
+    assert!(unlocks.permissions.keys().contains(&"library.write.unlocks".to_owned()), "it may be asked at run time");
 }

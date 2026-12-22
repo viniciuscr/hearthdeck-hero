@@ -1,17 +1,4 @@
-//! What an extension may do, as the user sees it and approves it:
-//!
-//! - [`summary`]: each permission (and contribution) of a manifest in plain
-//!   words with its [`RiskLevel`], for the installer and the Permissions
-//!   tab;
-//! - [`permissions_digest`]: the digest a list gives of an entry's
-//!   permissions, so an update asking for more is noticed before download;
-//! - [`PermissionDiff`]: what an update adds or drops, and whether it must
-//!   wait for the user ([`PermissionDiff::needs_approval`]);
-//! - [`granted_modules`]: the `heronite:<module>` imports a manifest's
-//!   permissions open;
-//! - [`GrantStore`]: what the user granted at run time (folders and files
-//!   picked, local origins and their pinned certificates, optional
-//!   permissions, hosts typed into a setting), each revocable.
+//! What an extension may do, as the user sees it and approves it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,11 +13,7 @@ use crate::manifest::{
 use crate::schema::FieldKind;
 use crate::ExtError;
 
-/// How much a permission deserves the user's attention. Most of what an
-/// extension does is ordinary and is only listed (`Low`); what reaches past
-/// Heronite or touches the user's own data is worth knowing (`Medium`); only
-/// what could do real harm in the wrong hands is sensitive (`High`). The
-/// interface shows a badge for `High` alone, so it keeps its meaning.
+/// How much a permission deserves the user's attention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RiskLevel {
@@ -38,12 +21,7 @@ pub enum RiskLevel {
     /// time (a file opened read-only, a place to save, its own settings,
     /// the interface it adds).
     Low,
-    /// Worth knowing: the internet, the user's personal library data,
-    /// changes to the library, running before a game or in the background.
     Medium,
-    /// Sensitive: accounts and sessions, changing or deleting the user's
-    /// files, adding programs that run, running while a game plays, or
-    /// personal library data together with the internet.
     High,
 }
 
@@ -69,7 +47,7 @@ impl Area {
             "files" => Self::Files,
             "network" | "settings" => Self::Internet,
             "library" => Self::Library,
-            "launch" => Self::Games,
+            "launch" | "downloads" => Self::Games,
             "auth" => Self::Accounts,
             "background" | "memory" => Self::Background,
             "system" => Self::Computer,
@@ -91,15 +69,11 @@ pub enum ItemKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionItem {
-    /// Stable: what diffs compare and the interface translates by
-    /// (`network.hosts.api.example.org`, `files.pick.source:read+trash`).
     pub key: String,
     pub kind: ItemKind,
     pub level: RiskLevel,
-    /// English, for the log and as the interface's fallback.
     pub title: String,
     pub detail: String,
-    /// The author's reason, when the manifest gives one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
     /// Asked only when the user uses the feature.
@@ -131,8 +105,6 @@ fn contribution(key: &str, title: String) -> PermissionItem {
     }
 }
 
-/// "Shows N widgets" and where: game pages, the top bar, console mode (each
-/// place a widget targets).
 fn widgets_text(widgets: &[crate::manifest::Widget]) -> String {
     use crate::manifest::WidgetTarget as T;
     let targets = || widgets.iter().flat_map(|w| w.targets.iter());
@@ -237,24 +209,90 @@ pub fn summary(m: &Manifest) -> Vec<PermissionItem> {
             LibraryReadScope::Notes => (Medium, "your notes on games"),
             LibraryReadScope::Paths => (Medium, "where your games are installed"),
             LibraryReadScope::Hidden => (Medium, "the games you hid"),
+            LibraryReadScope::Emulators => (Low, "which emulators you have and the systems they play"),
         };
-        out.push(item(format!("library.read.{}", enum_text(scope)), level, format!("Reads {what}"), "from Heronite's library"));
+        let detail = match scope {
+            LibraryReadScope::Emulators => "their names and systems, never where they are",
+            _ => "from Heronite's library",
+        };
+        out.push(item(format!("library.read.{}", enum_text(scope)), level, format!("Reads {what}"), detail));
     }
     for scope in &p.library.write {
+        let key = format!("library.write.{}", enum_text(scope));
         let what = match scope {
             LibraryWriteScope::Status => "games' statuses",
             LibraryWriteScope::Categories => "games' categories",
-            LibraryWriteScope::Metadata => "games' details (titles, descriptions, pictures)",
+            // The library's own lists, not a game's: renaming or deleting asks
+            // for something the user clicked, and each change can be undone.
+            LibraryWriteScope::Structure => {
+                out.push(item(
+                    key,
+                    Medium,
+                    "Adds, renames and deletes categories, smart categories and statuses",
+                    "renames and deletes only from something you click; each change can be undone",
+                ));
+                continue;
+            }
+            LibraryWriteScope::Metadata => "games' details (titles, descriptions, genres)",
             LibraryWriteScope::Favourite => "which games are favourites",
             LibraryWriteScope::Rating => "games' ratings",
             LibraryWriteScope::Notes => "your notes on games",
+            // Library data like the others: what the stores and Heronite's
+            // own sources say stays as it is and wins where they have any.
+            LibraryWriteScope::Achievements => {
+                out.push(item(
+                    key,
+                    Medium,
+                    "Adds achievements to games that have none of their own",
+                    "shown only where Heronite finds none, never sent to a store; each import can be undone or removed",
+                ));
+                continue;
+            }
+            // Low: only the achievements it imported itself, and the notice is
+            // Heronite's own, by the user's preferences and at a capped pace.
+            LibraryWriteScope::Unlocks => {
+                out.push(item(
+                    key,
+                    Low,
+                    "Unlocks achievements while you play, with Heronite's notice",
+                    "only achievements it imported; an unlock is never taken back",
+                ));
+                continue;
+            }
+            // It changes the user's statistics, as a batch changes their
+            // statuses: never Heronite's own sessions, and undone in one go.
+            LibraryWriteScope::Playtime => {
+                out.push(item(
+                    key,
+                    Medium,
+                    "Adds past play sessions and time played to games",
+                    "shown in your statistics; never changes the sessions Heronite recorded; each import can be undone",
+                ));
+                continue;
+            }
+            // Pictures as the user's own choice would be, but never over one:
+            // read only from a folder the user picked (a permission of its own).
+            LibraryWriteScope::Art => {
+                out.push(item(
+                    key,
+                    Medium,
+                    "Gives games covers, backgrounds and logos",
+                    "only from folders you picked; never in place of a picture you chose; each import can be undone",
+                ));
+                continue;
+            }
+            // Sensitive: showing a game the user hid is a matter of privacy.
+            LibraryWriteScope::Hidden => {
+                out.push(item(
+                    key,
+                    High,
+                    "Hides games and shows hidden ones again",
+                    "never while your hidden games are locked behind a PIN; each change can be undone",
+                ));
+                continue;
+            }
         };
-        out.push(item(
-            format!("library.write.{}", enum_text(scope)),
-            Medium,
-            format!("Changes {what}"),
-            "never what runs a game; each change can be undone",
-        ));
+        out.push(item(key, Medium, format!("Changes {what}"), "never what runs a game; each change can be undone"));
     }
     for scope in &p.library.create {
         out.push(item(
@@ -262,6 +300,16 @@ pub fn summary(m: &Manifest) -> Vec<PermissionItem> {
             High,
             "Adds games to your library",
             "only programs inside folders you picked, each confirmed by you",
+        ));
+    }
+    // Nothing leaves the library without the user's yes in Heronite's own
+    // dialog, so it is not sensitive.
+    if p.library.remove {
+        out.push(item(
+            "library.remove",
+            Medium,
+            "Opens Remove from Collection for a game",
+            "you confirm each one in Heronite; only from something you click",
         ));
     }
     if p.library.store {
@@ -284,10 +332,37 @@ pub fn summary(m: &Manifest) -> Vec<PermissionItem> {
             "May stop a game from starting",
             "it tells you why; a slow or failing extension never blocks a launch",
         ),
-        (p.launch.control, "launch.control", Medium, "Starts and stops games", "only from something you click"),
+        (
+            p.launch.control,
+            "launch.control",
+            Medium,
+            "Starts and stops games, and opens Install and Uninstall for them",
+            "only from something you click; you confirm each install and uninstall in Heronite",
+        ),
     ] {
         if on {
             out.push(item(key, level, title, detail));
+        }
+    }
+    for (on, key, title) in [
+        (p.downloads.observe, "downloads.observe", "Sees what Heronite is downloading and installing, and how far it is"),
+        (p.downloads.control, "downloads.control", "Pauses and resumes downloads"),
+    ] {
+        if on {
+            out.push(item(key, Low, title, ""));
+        }
+    }
+    // One item per extension, so an update that names one more waits for
+    // the user; they read the same, so the installer shows one line. Low:
+    // what it reads is what the other extension chose to share, and what it
+    // runs is a command the other one offers.
+    for (list, ids, what) in [
+        ("extensions.read", &p.extensions.read, "Reads what these extensions publish for other extensions"),
+        ("extensions.run", &p.extensions.run, "Runs commands of these extensions"),
+    ] {
+        let title = format!("{what}: {}", ids.join(", "));
+        for id in ids {
+            out.push(item(format!("{list}.{id}"), Low, title.clone(), ""));
         }
     }
     for w in &p.auth.web_login {
@@ -324,13 +399,62 @@ pub fn summary(m: &Manifest) -> Vec<PermissionItem> {
         ));
     }
     if let Some(b) = &p.background {
-        out.push(item("background", Low, format!("Runs in the background every {}", duration_text(b.every)), "paused while you play"));
+        if let Some(every) = b.every {
+            out.push(item("background", Low, format!("Runs in the background every {}", duration_text(every)), "paused while you play"));
+        }
         if b.while_playing {
             out.push(item("background.while_playing", Medium, "Also runs while you play", "may use the computer during games"));
+        }
+        if let Some(playing) = b.playing {
+            out.push(item(
+                "background.playing",
+                Medium,
+                format!("Runs every {} while you play", short_duration_text(playing)),
+                "may use the computer during games",
+            ));
         }
     }
     if p.ui.layout {
         out.push(item("ui.layout", Low, "Changes how the library is laid out", "grid and view options"));
+    }
+    if p.ui.notifications {
+        out.push(item(
+            "ui.notifications",
+            Low,
+            "Shows system notifications",
+            "under its own name, while Heronite's window is not in front; at most one every 30 seconds",
+        ));
+    }
+    // One item per part, so an update that hides one more waits for the
+    // user; they read the same, so the installer shows one line. Low: it
+    // only changes how Heronite looks, and each part can be shown again.
+    let hidden: Vec<_> = m.contributes.hide.iter().filter_map(|h| h.part()).collect();
+    if !hidden.is_empty() {
+        let title = format!("Hides parts of Heronite: {}", heronite_package::ui_parts::describe(&hidden));
+        for part in &hidden {
+            out.push(item(
+                format!("ui.hide.{}", part.id()),
+                Low,
+                title.clone(),
+                "you can show each again in Settings → Extensions → UI & Activity",
+            ));
+        }
+    }
+    // As the parts it hides: one item per page, so an update that replaces
+    // one more waits for the user, and one line in the installer. Low: it
+    // changes what a page shows, the extension gains no data from it, and
+    // each page can be given back.
+    let replaced: Vec<_> = m.contributes.nav_pages.iter().filter_map(|p| p.replaced()).collect();
+    if !replaced.is_empty() {
+        let title = format!("Replaces pages of Heronite: {}", heronite_package::ui_parts::describe_routes(&replaced));
+        for route in &replaced {
+            out.push(item(
+                format!("ui.replace.{}", route.id()),
+                Low,
+                title.clone(),
+                "you can have each of Heronite's own pages back in Settings → Extensions → UI & Activity",
+            ));
+        }
     }
     if m.memory > DEFAULT_MEMORY {
         out.push(item("memory", Low, format!("Uses up to {} MB of memory", m.memory / (1024 * 1024)), "more than the usual 32 MB"));
@@ -360,6 +484,45 @@ pub fn summary(m: &Manifest) -> Vec<PermissionItem> {
     if !c.nav_pages.is_empty() {
         out.push(contribution("contributes.nav_pages", format!("Adds {} to the navigation", plural(c.nav_pages.len(), "page", "pages"))));
     }
+    // No permission: a tab is one more way to reach a page that is there.
+    if !c.nav_tabs.is_empty() {
+        out.push(contribution("contributes.nav_tabs", format!("Adds {} to the header", plural(c.nav_tabs.len(), "tab", "tabs"))));
+    }
+    // No permission: a shortcut runs a command the palette offers already.
+    if !c.keybindings.is_empty() {
+        out.push(contribution(
+            "contributes.keybindings",
+            format!("Adds {}", plural(c.keybindings.len(), "keyboard shortcut", "keyboard shortcuts")),
+        ));
+    }
+    // No permission: a search is given only what the user types after its
+    // keyword, and its host calls need their own permissions.
+    if !c.search.is_empty() {
+        out.push(contribution(
+            "contributes.search",
+            format!("Adds {} to the command palette", plural(c.search.len(), "search", "searches")),
+        ));
+    }
+    // No permission: each reads only what the extension publishes already,
+    // and the extension is not told when the user picks one.
+    if !c.collections.is_empty() {
+        out.push(contribution(
+            "contributes.collections",
+            format!("Adds {} to the library's filters", plural(c.collections.len(), "collection", "collections")),
+        ));
+    }
+    if !c.filters.is_empty() {
+        out.push(contribution(
+            "contributes.filters",
+            format!("Adds {} to the library's filters", plural(c.filters.len(), "filter", "filters")),
+        ));
+    }
+    if !c.sorts.is_empty() {
+        out.push(contribution(
+            "contributes.sorts",
+            format!("Adds {} to the library's sort menu", plural(c.sorts.len(), "sort order", "sort orders")),
+        ));
+    }
     if !c.widgets.is_empty() {
         out.push(contribution("contributes.widgets", widgets_text(&c.widgets)));
     }
@@ -371,6 +534,9 @@ pub fn summary(m: &Manifest) -> Vec<PermissionItem> {
     }
     if !c.card_badges.is_empty() {
         out.push(contribution("contributes.card_badges", format!("Adds {} to game cards", plural(c.card_badges.len(), "badge", "badges"))));
+    }
+    if !c.game_fields.is_empty() {
+        out.push(contribution("contributes.game_fields", format!("Adds {} to game pages", plural(c.game_fields.len(), "row", "rows"))));
     }
     if c.uri {
         out.push(contribution("contributes.uri", "Opens heronite://ext links".to_owned()));
@@ -391,11 +557,10 @@ pub fn summary(m: &Manifest) -> Vec<PermissionItem> {
     out
 }
 
-/// Whether item `key` is covered by an `optional` entry (`files.pick.x`
-/// covers `files.pick.x:read`; `network.hosts` covers every host).
 fn is_optional(optional: &[String], key: &str) -> bool {
     let base = key.split(':').next().unwrap_or(key);
-    optional.iter().any(|o| o == base || (o == "network.hosts" && base.starts_with("network.hosts.")))
+    let list = crate::manifest::list_key_of(base);
+    optional.iter().any(|o| o == base || Some(o.as_str()) == list)
 }
 
 fn rate_text(m: &Manifest) -> String {
@@ -409,6 +574,15 @@ fn duration_text(d: std::time::Duration) -> String {
         s if s % 86_400 == 0 => plural((s / 86_400) as usize, "day", "days"),
         s if s % 3600 == 0 => plural((s / 3600) as usize, "hour", "hours"),
         s => plural((s / 60) as usize, "minute", "minutes"),
+    }
+}
+
+/// A duration of seconds when it is not whole minutes (`30 seconds`, `90
+/// seconds`), else as [`duration_text`] says it.
+fn short_duration_text(d: std::time::Duration) -> String {
+    match d.as_secs() {
+        s if s % 60 != 0 => plural(s as usize, "second", "seconds"),
+        _ => duration_text(d),
     }
 }
 
@@ -446,7 +620,6 @@ pub fn combined_note(m: &Manifest) -> Option<&'static str> {
 pub struct MergedItem {
     pub item: PermissionItem,
     pub keys: Vec<String>,
-    /// Every reason the author gave, in order, without repeats.
     pub purposes: Vec<String>,
     pub area: Area,
 }
@@ -479,18 +652,14 @@ pub fn merged(items: &[PermissionItem]) -> Vec<MergedItem> {
     out
 }
 
-/// The digest a list writes as an entry's `permissionsDigest`:
-/// `heronite_package::revocation::permissions_digest` of `[permissions]`
-/// as written (`{}` when absent).
+/// The digest a list writes as an entry's `permissionsDigest`.
 pub fn permissions_digest(m: &Manifest) -> String {
     heronite_package::revocation::sha256_canonical_json(&m.permissions_json)
 }
 
 /// The `heronite:<module>` names `m` may import: what every extension has
 /// (its own settings, storage, published data, dialogs, log, its package's
-/// assets, text helpers) and what its permissions open. Every operation
-/// family the broker answers ([`crate::ops::OPS`]) is importable by its
-/// own name. The host still checks every call.
+/// assets, text helpers) and what its permissions open.
 pub fn granted_modules(m: &Manifest) -> Vec<String> {
     let p = &m.permissions;
     let mut out: Vec<&str> = vec!["settings", "storage", "data", "ui", "log", "ids", "text", "app", "notify", "assets"];
@@ -505,13 +674,16 @@ pub fn granted_modules(m: &Manifest) -> Vec<String> {
         out.push("files");
         out.push("fs");
     }
-    if !p.library.read.is_empty() || !p.library.write.is_empty() || !p.library.create.is_empty() {
+    if !p.library.read.is_empty() || !p.library.write.is_empty() || !p.library.create.is_empty() || p.library.remove {
         out.push("library");
         out.push("games");
         out.push("stats");
     }
     if p.library.store {
         out.push("store");
+    }
+    if p.library.read.contains(&LibraryReadScope::Emulators) {
+        out.push("emulators");
     }
     if p.launch != Default::default() {
         out.push("launch");
@@ -531,20 +703,32 @@ pub fn granted_modules(m: &Manifest) -> Vec<String> {
     if p.system.hardware {
         out.push("system");
     }
+    if p.downloads.observe || p.downloads.control {
+        out.push("downloads");
+    }
+    if !p.extensions.run.is_empty() {
+        out.push("ext");
+    }
     out.into_iter().map(str::to_owned).collect()
 }
 
-/// What `new` allows more of than `old` under a permission both have (see
-/// [`PermissionDiff::between`]).
 fn escalations(old: &Manifest, new: &Manifest) -> Vec<PermissionItem> {
     use RiskLevel::*;
     let (o, n) = (&old.permissions, &new.permissions);
     let mut out = Vec::new();
     if let (Some(a), Some(b)) = (&o.background, &n.background) {
-        if b.every < a.every {
-            let title =
-                format!("Runs in the background more often: every {} (was every {})", duration_text(b.every), duration_text(a.every));
-            out.push(item(format!("background.every:{}", b.every.as_secs()), Medium, title, "paused while you play"));
+        if let (Some(was), Some(now)) = (a.every, b.every) {
+            if now < was {
+                let title = format!("Runs in the background more often: every {} (was every {})", duration_text(now), duration_text(was));
+                out.push(item(format!("background.every:{}", now.as_secs()), Medium, title, "paused while you play"));
+            }
+        }
+        if let (Some(was), Some(now)) = (a.playing, b.playing) {
+            if now < was {
+                let title =
+                    format!("Runs more often while you play: every {} (was every {})", short_duration_text(now), short_duration_text(was));
+                out.push(item(format!("background.playing:{}", now.as_secs()), Medium, title, "may use the computer during games"));
+            }
         }
     }
     if !n.network.hosts.is_empty() && n.network.rate.interval() < o.network.rate.interval() {
@@ -618,8 +802,6 @@ pub struct PermissionDiff {
     pub added: Vec<PermissionItem>,
     /// In the old version only.
     pub removed: Vec<PermissionItem>,
-    /// The author is someone else: settings and secrets are not carried
-    /// over unless the user says so.
     pub author_changed: bool,
 }
 
@@ -658,9 +840,7 @@ impl PermissionDiff {
     }
 
     /// Whether the update must wait for the user: a new permission (a
-    /// host, a local origin, a folder, a scope...) or another author. An
-    /// update that keeps or drops permissions, or only adds to the
-    /// interface, goes on by itself.
+    /// host, a local origin, a folder, a scope...) or another author.
     pub fn needs_approval(&self) -> bool {
         self.author_changed || self.added.iter().any(|i| i.kind == ItemKind::Permission)
     }
@@ -669,9 +849,6 @@ impl PermissionDiff {
         self.added.is_empty() && self.removed.is_empty() && !self.author_changed
     }
 }
-
-// ---------------------------------------------------------------------------
-// Grants.
 
 /// The file a [`GrantStore`] is kept in, inside the extension's data folder.
 pub const GRANTS_FILE: &str = "grants.json";
@@ -692,19 +869,14 @@ impl std::fmt::Display for HandleId {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileGrant {
-    /// The `[permissions.files] pick` id.
     pub pick: String,
     pub path: PathBuf,
     pub kind: PickKind,
     pub access: FileAccess,
     pub purpose: String,
-    /// The setting it was picked for, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setting: Option<String>,
     pub granted_at: u64,
-    /// The folder a one-shot `grant = "parent"` pick granted: `files.moveDir`
-    /// may move this folder itself (`srcRel: ""`), after which the handle is
-    /// revoked. Never set for a `folder` pick or a setting's folder.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub movable_root: bool,
 }
@@ -714,7 +886,6 @@ pub struct FileGrant {
 #[serde(rename_all = "camelCase")]
 pub struct OriginGrant {
     pub setting: String,
-    /// SHA-256 of the certificate, lowercase hex (`pin-first-use`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_sha256: Option<String>,
     pub granted_at: u64,
@@ -734,33 +905,17 @@ pub struct HostGrant {
 pub struct Grants {
     #[serde(default)]
     pub handles: BTreeMap<HandleId, FileGrant>,
-    /// By origin (`https://192.168.1.5:47990`).
     #[serde(default)]
     pub local_origins: BTreeMap<String, OriginGrant>,
-    /// Optional permissions the user approved (key → when).
     #[serde(default)]
     pub optional: BTreeMap<String, u64>,
     #[serde(default)]
     pub hosts: BTreeMap<String, HostGrant>,
 }
 
-/// What pinning a certificate found.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PinOutcome {
-    /// None was pinned: this one is now.
-    Pinned,
-    /// The pinned one.
-    Same,
-    /// Another one is pinned: nothing changed; the user must approve the
-    /// new one ([`GrantStore::approve_certificate`]).
-    Changed { pinned: String },
-}
-
 /// One revocable grant, for the Permissions tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrantEntry {
-    /// What [`GrantStore::revoke`] takes: `handle:<id>`, `origin:<origin>`,
-    /// `optional:<key>` or `host:<host>`.
     pub id: String,
     pub level: RiskLevel,
     pub title: String,
@@ -786,11 +941,9 @@ pub fn origin_of(text: &str) -> Result<String, ExtError> {
 pub struct GrantStore {
     file: PathBuf,
     grants: Mutex<Grants>,
-    /// The folder moves under way ([`Self::claim_move`]); not kept on disk.
     active_moves: Mutex<ActiveMoves>,
 }
 
-/// The folder moves under way, by the canonical folders they touch.
 #[derive(Default)]
 struct ActiveMoves {
     next_id: u64,
@@ -800,11 +953,8 @@ struct ActiveMoves {
 struct ActiveMove {
     id: u64,
     src_handle: HandleId,
-    /// The folder moved away (canonical).
     src: PathBuf,
-    /// Where it goes (canonical up to the part not made yet).
     dest: PathBuf,
-    /// The handle's folder itself is moved (a `grant = "parent"` handle).
     root: bool,
 }
 
@@ -821,14 +971,11 @@ impl Drop for MoveClaim<'_> {
     }
 }
 
-/// `a` and `b` are the same folder or one holds the other.
 fn paths_overlap(a: &Path, b: &Path) -> bool {
     let (a, b) = (path_key(a), path_key(b));
     a.starts_with(&b) || b.starts_with(&a)
 }
 
-/// `path` as compared for overlap: case-folded where the filesystem usually
-/// ignores case.
 fn path_key(path: &Path) -> PathBuf {
     if cfg!(any(windows, target_os = "macos")) {
         PathBuf::from(path.to_string_lossy().to_lowercase())
@@ -854,12 +1001,7 @@ impl GrantStore {
 
     /// Registers a move of the canonical folder `src` (of `src_handle`; the
     /// handle's folder itself when `root`) to `dest`, held until the
-    /// returned claim is dropped. Refused while another move touches either
-    /// of them: its source or destination is `src` or `dest`, holds one or
-    /// lies inside one. So a folder being moved as a whole gets nothing
-    /// moved into or out of it meanwhile (through any handle), it is not
-    /// moved while something is moved into or out of it, and two moves never
-    /// share a destination.
+    /// returned claim is dropped.
     pub fn claim_move(&self, src_handle: &HandleId, src: &Path, dest: &Path, root: bool) -> Result<MoveClaim<'_>, ExtError> {
         let mut active = self.active_moves.lock();
         for m in &active.moves {
@@ -894,9 +1036,7 @@ impl GrantStore {
         self.active_moves.lock().moves.len()
     }
 
-    /// Revokes `handle` once its folder itself was moved away. The folder is
-    /// gone, so it is dropped even when `grants.json` cannot be written (a
-    /// stale entry read back later points at nothing).
+    /// Revokes `handle` once its folder itself was moved away.
     pub fn revoke_moved_root(&self, handle: &HandleId) {
         let mut grants = self.grants.lock();
         if grants.handles.remove(handle).is_some() {
@@ -924,8 +1064,6 @@ impl GrantStore {
 
     /// Grants the folder or file `path` the user picked for pick `pick_id`
     /// of `m` (with the pick's access, or less), for `setting` if any.
-    /// For a `grant = "parent"` pick, `path` is the chosen file and its
-    /// folder is granted ([`Self::grant_pick`] also gives the file's name).
     pub fn grant_handle(
         &self,
         m: &Manifest,
@@ -1027,23 +1165,6 @@ impl GrantStore {
         self.grants.lock().local_origins.get(&origin).cloned()
     }
 
-    /// Pins `sha256` (the certificate the origin showed) on first use.
-    pub fn pin_certificate(&self, address: &str, sha256: &str) -> Result<PinOutcome, ExtError> {
-        let origin = origin_of(address)?;
-        let sha = check_fingerprint(sha256)?;
-        self.change(|g| match g.local_origins.get_mut(&origin) {
-            None => Err(ExtError::Permission(format!("{origin} is not an approved local origin"))),
-            Some(o) => match &o.tls_sha256 {
-                None => {
-                    o.tls_sha256 = Some(sha);
-                    Ok(PinOutcome::Pinned)
-                }
-                Some(p) if *p == sha => Ok(PinOutcome::Same),
-                Some(p) => Ok(PinOutcome::Changed { pinned: p.clone() }),
-            },
-        })?
-    }
-
     /// The user approved another certificate for an origin.
     pub fn approve_certificate(&self, address: &str, sha256: &str) -> Result<(), ExtError> {
         let origin = origin_of(address)?;
@@ -1087,10 +1208,6 @@ impl GrantStore {
             g.hosts.insert(rule.host.clone(), HostGrant { setting: setting.to_owned(), granted_at: at });
         })?;
         Ok(rule.host)
-    }
-
-    pub fn is_host_granted(&self, host: &str) -> bool {
-        self.grants.lock().hosts.contains_key(&host.to_ascii_lowercase())
     }
 
     /// Every grant, for the Permissions tab.
@@ -1182,16 +1299,11 @@ impl GrantStore {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrantedPick {
     pub handle: HandleId,
-    /// For a `grant = "parent"` pick: the chosen file's name inside the
-    /// granted folder (one path segment).
     pub rel: Option<String>,
 }
 
 /// The folder a `grant = "parent"` pick grants for the chosen `file`, and
-/// the file's name in it. Refuses a file whose folder is one
-/// [`check_parent_folder`] refuses (a drive or filesystem root, a mount
-/// point, the home folder, a standard folder such as Downloads, or one
-/// holding those): one file there must not open everything else.
+/// the file's name in it.
 pub fn parent_grant_target(file: &Path) -> Result<(PathBuf, String), ExtError> {
     let meta = std::fs::symlink_metadata(file).map_err(|e| ExtError::Io(format!("the chosen file cannot be used: {e}")))?;
     if meta.file_type().is_symlink() {
@@ -1210,21 +1322,12 @@ pub fn parent_grant_target(file: &Path) -> Result<(PathBuf, String), ExtError> {
     }
 }
 
-/// Refuses `folder` (canonical) as the folder of a `grant = "parent"` pick,
-/// granted at pick time or moved as a whole later: a drive or filesystem
-/// root (`/`, `C:\`), the home folder or one holding it, one of the user's
-/// standard folders ([`user_library_dirs`]: Downloads, Desktop, Documents,
-/// ...) or one holding one, and on Unix a mount point (another drive or
-/// filesystem mounted there, `/media/u/USB`, `/Volumes/X`). A folder inside
-/// them (`~/Downloads/Hades`) is fine.
 pub(crate) fn check_parent_folder(folder: &Path) -> Result<(), ExtError> {
     let home = dirs::home_dir().and_then(|h| std::fs::canonicalize(h).ok());
     check_parent_folder_in(folder, home.as_deref(), &user_library_dirs())?;
     check_not_mount_point(folder)
 }
 
-/// [`check_parent_folder`] but the mount point, with the `home` folder and
-/// the `library` folders given.
 pub(crate) fn check_parent_folder_in(folder: &Path, home: Option<&Path>, library: &[PathBuf]) -> Result<(), ExtError> {
     if folder.parent().is_none() {
         return Err(ExtError::Permission(format!(
@@ -1299,8 +1402,6 @@ pub(crate) fn user_library_dirs() -> Vec<PathBuf> {
     out
 }
 
-/// Refuses `folder` when another filesystem is mounted there (its device
-/// is not its parent's).
 #[cfg(unix)]
 fn check_not_mount_point(folder: &Path) -> Result<(), ExtError> {
     use std::os::unix::fs::MetadataExt;
@@ -1323,7 +1424,6 @@ fn check_not_mount_point(_folder: &Path) -> Result<(), ExtError> {
     Ok(())
 }
 
-/// A folder on device `dev` whose parent is on `parent_dev` is a mount point.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn is_mount_point(dev: u64, parent_dev: u64) -> bool {
     dev != parent_dev

@@ -297,10 +297,11 @@ impl CollectionView {
         let progress = heronite_watch::progress::local(&self.app_paths, &g.runner, crate::fork::watch::sources::id(&g));
         let status = title_status(progress.as_ref(), crate::fork::watch::sources::kind(&g), details.as_deref());
         let watched = watched_line(g.playtime_minutes, g.last_played.as_deref(), status, locale);
-        let lines = detail_lines(details.as_deref(), &g.details.genres, locale);
+        let genres: Vec<String> = g.genres().into_iter().map(str::to_owned).collect();
+        let lines = detail_lines(details.as_deref(), &genres, locale);
         let overview = details
             .as_deref()
-            .and_then(|details| details.description_or(Some(g.details.description.as_str())))
+            .and_then(|details| details.description_or(g.metadata.as_ref().and_then(|metadata| metadata.description.as_deref())))
             .map(str::to_owned)
             .filter(|text| !text.trim().is_empty());
 

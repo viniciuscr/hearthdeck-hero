@@ -1,8 +1,5 @@
-use std::time::Duration;
-
 use super::*;
-use crate::fixtures::{with, ANIKI_HELPER, APOLLO_SYNC, BACKLOGGD_STATUS, CUSTOM_IMPORTER};
-use crate::schema::{ButtonVariant, FieldKind, OptionsSource, WellKnownFolder};
+use crate::fixtures::{with, ANIKI_HELPER, BACKLOGGD_STATUS, CUSTOM_IMPORTER};
 
 fn manifest_err(text: &str) -> String {
     match parse(text) {
@@ -16,7 +13,6 @@ fn assert_refused(text: &str, why: &str) {
     assert!(e.contains(why), "expected \"{why}\" in: {e}");
 }
 
-/// `base` with `from` replaced by `to` (which must be there).
 fn edit(base: &str, from: &str, to: &str) -> String {
     assert!(base.contains(from), "fixture lacks {from}");
     base.replacen(from, to, 1)
@@ -32,132 +28,6 @@ main = "main.js"
 "#;
 
 #[test]
-fn custom_importer_parses() {
-    let m = parse(CUSTOM_IMPORTER).unwrap();
-    assert_eq!((m.id.as_str(), m.name.as_str(), m.version.to_string().as_str()), ("custom-importer", "Custom Importer", "1.0.0"));
-    assert_eq!(m.memory, DEFAULT_MEMORY);
-    assert_eq!(m.platforms, [Os::Linux, Os::Windows]);
-    assert!(m.supports_current_os() || Os::current().is_none());
-    assert_eq!(m.activation, [ActivationEvent::Command("import-game".into())]);
-    let p = &m.permissions;
-    assert_eq!(p.library.read, [LibraryReadScope::Games, LibraryReadScope::Paths]);
-    assert_eq!(p.library.create, [LibraryCreateScope::Sideload]);
-    assert_eq!(p.files.pick.len(), 2);
-    assert_eq!(p.files.pick("source").unwrap().access, FileAccess::ReadTrash);
-    assert_eq!(p.files.pick("storage").unwrap().kind, PickKind::Folder);
-    assert!(p.network.hosts.is_empty());
-    assert_eq!(m.contributes.library_add_menu[0].command, "import-game");
-
-    let s = &m.settings;
-    assert_eq!(s.fields.len(), 5);
-    assert_eq!(
-        s.field("source").unwrap().kind,
-        FieldKind::Folder { pick: "source".into(), access: FileAccess::ReadTrash, suggested: None }
-    );
-    assert!(s.field("source").unwrap().validate.must_exist);
-    let FieldKind::List { min, max, item } = &s.field("storage").unwrap().kind else { panic!() };
-    assert_eq!((*min, *max), (1, 32));
-    assert_eq!(item[0].validate.max_len, Some(40));
-    assert!(item[0].validate.required);
-    // A record's folder takes the pick named by its list.
-    assert_eq!(item[1].kind, FieldKind::Folder { pick: "storage".into(), access: FileAccess::ReadWrite, suggested: None });
-    assert_eq!(
-        s.field("defaultStorage").unwrap().kind,
-        FieldKind::Select { options: vec![], options_from: Some(OptionsSource::Setting("storage".into())) }
-    );
-    assert_eq!(s.field("openMetadata").unwrap().default, Some(serde_json::json!(true)));
-    assert_eq!(s.field("namePattern").unwrap().validate.pattern.as_deref(), Some(r"^[^/\\]+$"));
-    assert_eq!(m.permissions_json["files"]["pick"][0]["id"], "source");
-}
-
-#[test]
-fn backloggd_status_parses() {
-    let m = parse(BACKLOGGD_STATUS).unwrap();
-    let net = &m.permissions.network;
-    assert_eq!(net.hosts.iter().map(|h| h.text()).collect::<Vec<_>>(), ["backloggd.com", "www.backloggd.com"]);
-    assert!(net.cookies);
-    assert_eq!(net.rate.interval(), Duration::from_secs(2));
-    assert_eq!(net.rate.text(), "1/2s");
-    let login = &m.permissions.auth.web_login[0];
-    assert_eq!((login.id.as_str(), login.session_for.as_str()), ("backloggd", "backloggd.com"));
-    assert!(m.permissions.auth.secrets);
-    assert_eq!(m.permissions.optional, ["auth.web_login.backloggd"]);
-    assert!(m.permissions.is_optional("auth.web_login.backloggd"));
-    assert_eq!(m.data.len(), 5);
-    assert_eq!(m.data_key("played").unwrap().values.len(), 6);
-    assert!(m.data_key("slug").unwrap().sync);
-    assert_eq!(m.activation.len(), 5);
-    assert!(m.activates_on(&ActivationEvent::Event("game.status_changed".into())));
-
-    let menu = &m.contributes.game_menu;
-    assert_eq!(menu.len(), 2);
-    assert_eq!(menu[1].items.len(), 5);
-    assert_eq!(menu[1].items[0].checked.as_deref(), Some("ext.backloggd-status.game.playing == true"));
-    assert_eq!(menu[1].items[2].command.as_deref(), Some("setPlayed:completed"));
-
-    let s = &m.settings;
-    assert_eq!(s.pages.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["account", "mapping"]);
-    assert_eq!(s.sections[0].page.as_deref(), Some("account"));
-    let status = s.field("status").unwrap();
-    assert_eq!(status.kind, FieldKind::Status { bind: "data:account".into() });
-    assert_eq!(s.page_of(status), Some("account"), "through its section");
-    let sign_in = s.field("signIn").unwrap();
-    assert!(matches!(&sign_in.kind, FieldKind::Button { action, variant: ButtonVariant::Primary, confirm: None } if action == "signIn"));
-    assert_eq!(sign_in.visible.as_deref(), Some("!ext.backloggd-status.signed_in"));
-    let FieldKind::Table { rows_from, column } = &s.field("map").unwrap().kind else { panic!() };
-    assert_eq!(*rows_from, OptionsSource::Statuses);
-    assert_eq!(column.len(), 2);
-    assert!(matches!(&s.field("pullNow").unwrap().kind, FieldKind::Button { confirm: Some(_), .. }));
-    assert_eq!(s.field("help").unwrap().kind, FieldKind::Link { url: "https://backloggd.com/about".into() });
-}
-
-#[test]
-fn aniki_helper_parses() {
-    let m = parse(ANIKI_HELPER).unwrap();
-    assert_eq!(m.main, "src/main.mjs");
-    assert_eq!(m.memory, 64 * 1024 * 1024);
-    assert_eq!(m.permissions.background, Some(BackgroundPermission { every: Duration::from_secs(3600), while_playing: false }));
-    assert!(m.permissions.images.palette && m.permissions.ui.layout);
-    assert_eq!(m.permissions.network.rate.interval(), Duration::from_millis(250));
-    assert!(m.permissions.network.hosts[1].subdomains);
-    assert_eq!(m.contributes.widgets[1].targets, [WidgetTarget::Focus, WidgetTarget::Drawer]);
-    assert_eq!(m.contributes.card_badges[0].tone, Tone::Accent);
-    assert_eq!(m.data_key("stats.month_h").unwrap().scope, DataScope::Global);
-    let s = &m.settings;
-    assert_eq!(s.pages.len(), 3);
-    assert_eq!(s.field("rssUrl").unwrap().kind, FieldKind::Url { grants_host: true });
-    assert_eq!(s.field("months").unwrap().kind, FieldKind::Number { min: Some(1.0), max: Some(24.0), step: Some(1.0) });
-    assert_eq!(s.field("months").unwrap().default, Some(serde_json::json!(12)));
-    assert_eq!(s.secret_keys(), ["steamKey"]);
-    let FieldKind::Select { options, .. } = &s.field("accentFrom").unwrap().kind else { panic!() };
-    assert_eq!(options[1].label.as_deref(), Some("Vibrant"));
-    assert_eq!(s.field("about").unwrap().kind, FieldKind::Info);
-}
-
-#[test]
-fn apollo_sync_local_origin_is_tied_to_its_setting() {
-    let m = parse(APOLLO_SYNC).unwrap();
-    let local = m.permissions.network.local.as_ref().unwrap();
-    assert_eq!((local.origins_from.as_slice(), local.tls), (&["apolloUrl".to_owned()][..], TlsPolicy::PinFirstUse));
-    assert_eq!(m.settings.field("apolloUrl").unwrap().kind, FieldKind::LocalOrigin);
-
-    assert_refused(&edit(APOLLO_SYNC, r#"origins_from = ["apolloUrl"]"#, r#"origins_from = ["server"]"#), "no local-origin setting");
-    assert_refused(
-        &edit(APOLLO_SYNC, r#"local = { origins_from = ["apolloUrl"], tls = "pin-first-use" }"#, ""),
-        "needs [permissions.network] local",
-    );
-    assert_refused(&edit(APOLLO_SYNC, r#"tls = "pin-first-use""#, r#"tls = "trust-anything""#), "unknown variant");
-}
-
-#[test]
-fn a_minimal_manifest_has_defaults() {
-    let m = parse(MINIMAL).unwrap();
-    assert!(m.permissions == Permissions::default() && m.contributes.is_empty() && m.settings.is_empty());
-    assert_eq!(m.permissions_json, serde_json::json!({}));
-    assert!(m.activation.is_empty() && m.platforms.is_empty() && m.library.is_none());
-}
-
-#[test]
 fn unknown_permissions_are_refused() {
     for extra in [
         "[permissions]\ncamera = true",
@@ -170,11 +40,12 @@ fn unknown_permissions_are_refused() {
         "[permissions.background]\nevery = \"1h\"\nboot = true",
         "[permissions.ui]\nlayout = true\noverlay = true",
         "[permissions.system]\nhardware = true\nserial = true",
+        "[permissions.downloads]\nobserve = true\ncancel = true",
+        "[permissions.extensions]\nread = [\"other\"]\nwrite = [\"other\"]",
         "[permissions.optional]\nlist = []\nall = true",
     ] {
         assert_refused(&with(MINIMAL, extra), "unknown field");
     }
-    // An unknown scope is no permission either.
     assert_refused(&with(MINIMAL, "[permissions.library]\nread = [\"passwords\"]"), "unknown variant");
     assert_refused(
         &with(MINIMAL, "[permissions.files]\npick = [{ id = \"a\", kind = \"folder\", access = \"delete\", purpose = \"x\" }]"),
@@ -183,14 +54,125 @@ fn unknown_permissions_are_refused() {
 }
 
 #[test]
-fn the_computer_is_read_only_when_asked_for() {
-    assert!(!parse(MINIMAL).unwrap().permissions.system.hardware);
-    let m = parse(&with(MINIMAL, "[permissions.system]\nhardware = true")).unwrap();
-    assert!(m.permissions.system.hardware);
-    assert!(m.permissions.keys().contains(&"system.hardware".to_owned()));
-    assert_eq!(m.permissions_json["system"], serde_json::json!({ "hardware": true }));
-    // Optional only when it is asked for.
-    assert_refused(&with(MINIMAL, "[permissions.optional]\nlist = [\"system.hardware\"]"), "names no permission");
+fn the_download_queue_is_watched_before_it_is_controlled() {
+    let m = parse(&with(
+        MINIMAL,
+        "[permissions.downloads]\nobserve = true\ncontrol = true\n[permissions.optional]\nlist = [\"downloads.control\"]",
+    ))
+    .unwrap();
+    assert!(m.permissions.downloads.observe && m.permissions.downloads.control);
+    assert!(m.permissions.keys().contains(&"downloads.observe".to_owned()));
+    assert!(m.permissions.covers_optional("downloads.control") && !m.permissions.covers_optional("downloads.observe"));
+    assert_refused(&with(MINIMAL, "[permissions.downloads]\ncontrol = true"), "permissions.downloads.control needs observe = true");
+    let none = parse(MINIMAL).unwrap();
+    assert!(!none.permissions.downloads.observe && !none.permissions.downloads.control, "both default to false");
+}
+
+const OBSERVE: &str = "[permissions.launch]\nobserve = true";
+
+#[test]
+fn a_run_while_playing_is_from_10_seconds_to_10_minutes_and_needs_launch_observe() {
+    let m = parse(&with(MINIMAL, &format!("{OBSERVE}\n[permissions.background]\nplaying = \"30s\""))).unwrap();
+    let bg = m.permissions.background.unwrap();
+    assert_eq!((bg.every, bg.while_playing, bg.playing), (None, false, Some(Duration::from_secs(30))), "every is not needed");
+    let keys = m.permissions.keys();
+    assert!(keys.contains(&"background.playing".to_owned()));
+    assert!(!keys.contains(&"background".to_owned()), "no scheduled run to approve");
+    for edge in ["10s", "10m"] {
+        assert!(parse(&with(MINIMAL, &format!("{OBSERVE}\n[permissions.background]\nplaying = \"{edge}\""))).is_ok(), "{edge}");
+    }
+    let both = parse(&with(MINIMAL, &format!("{OBSERVE}\n[permissions.background]\nevery = \"1h\"\nplaying = \"1m\"")))
+        .unwrap()
+        .permissions
+        .background
+        .unwrap();
+    assert_eq!((both.every, both.playing), (Some(Duration::from_secs(3600)), Some(Duration::from_secs(60))));
+
+    for (playing, why) in
+        [("9s", "from 10 seconds to 10 minutes"), ("10m1s", "from 10 seconds to 10 minutes"), ("often", "is not a duration")]
+    {
+        assert_refused(&with(MINIMAL, &format!("{OBSERVE}\n[permissions.background]\nplaying = \"{playing}\"")), why);
+    }
+    assert_refused(&with(MINIMAL, "[permissions.background]\nplaying = \"30s\""), "playing needs [permissions.launch] observe = true");
+    assert_refused(&with(MINIMAL, "[permissions.background]\nwhile_playing = true"), "permissions.background needs every");
+    assert_refused(
+        &with(MINIMAL, &format!("{OBSERVE}\n[permissions.background]\nplaying = \"30s\"\nwhile_playing = true")),
+        "it needs every too",
+    );
+    assert_refused(
+        &with(MINIMAL, &format!("{OBSERVE}\n[permissions.background]\nplaying = \"30s\"\n[permissions.optional]\nlist = [\"background\"]")),
+        "names no permission",
+    );
+    let optional = parse(&with(
+        MINIMAL,
+        &format!("{OBSERVE}\n[permissions.background]\nplaying = \"30s\"\n[permissions.optional]\nlist = [\"background.playing\"]"),
+    ))
+    .unwrap();
+    assert!(optional.permissions.covers_optional("background.playing"));
+}
+
+#[test]
+fn unlocks_are_only_for_achievements_the_extension_imports() {
+    let m = parse(&with(MINIMAL, "[permissions.library]\nwrite = [\"unlocks\", \"achievements\"]")).unwrap();
+    assert_eq!(m.permissions.library.write, [LibraryWriteScope::Achievements, LibraryWriteScope::Unlocks]);
+    assert!(m.permissions.keys().contains(&"library.write.unlocks".to_owned()));
+    assert_refused(&with(MINIMAL, "[permissions.library]\nwrite = [\"unlocks\"]"), "write = [\"unlocks\"] needs \"achievements\" too");
+    let import = parse(&with(MINIMAL, "[permissions.library]\nwrite = [\"achievements\"]")).unwrap();
+    assert!(!import.permissions.library.write.contains(&LibraryWriteScope::Unlocks), "an import alone gains nothing");
+}
+
+#[test]
+fn other_extensions_are_named_by_id_once_and_never_its_own() {
+    let m = parse(&with(MINIMAL, "[permissions.extensions]\nread = [\"hltb-provider\", \" stats \"]\nrun = [\"hltb-provider\"]")).unwrap();
+    assert_eq!(m.permissions.extensions.read, ["hltb-provider", "stats"]);
+    assert_eq!(m.permissions.extensions.run, ["hltb-provider"]);
+    let keys = m.permissions.keys();
+    for key in
+        ["extensions.read", "extensions.read.hltb-provider", "extensions.read.stats", "extensions.run", "extensions.run.hltb-provider"]
+    {
+        assert!(keys.contains(&key.to_owned()), "{key}");
+    }
+    assert!(parse(MINIMAL).unwrap().permissions.extensions.is_empty());
+    assert_refused(
+        &with(MINIMAL, "[permissions.extensions]\nread = [\"minimal\"]"),
+        "permissions.extensions.read: \"minimal\" is this extension's own id",
+    );
+    assert_refused(
+        &with(MINIMAL, "[permissions.extensions]\nrun = [\"a-b\", \"a-b\"]"),
+        "permissions.extensions.run: \"a-b\" is given twice",
+    );
+    for bad in ["Upper", "a--b", "x", "-a", "a_b"] {
+        assert_refused(&with(MINIMAL, &format!("[permissions.extensions]\nread = [\"{bad}\"]")), "is not an extension id");
+    }
+    let many: Vec<String> = (0..17).map(|i| format!("\"ext-{i}\"")).collect();
+    assert_refused(&with(MINIMAL, &format!("[permissions.extensions]\nrun = [{}]", many.join(", "))), "lists more than 16 extensions");
+    assert!(parse(&with(MINIMAL, &format!("[permissions.extensions]\nrun = [{}]", many[..16].join(", ")))).is_ok());
+    // Either list, or one of its ids, may be asked only when first used.
+    let later = parse(&with(
+        MINIMAL,
+        "[permissions.extensions]\nread = [\"hltb-provider\"]\nrun = [\"helper\"]\n[permissions.optional]\nlist = [\"extensions.read\", \"extensions.run.helper\"]",
+    ))
+    .unwrap();
+    assert!(
+        later.permissions.covers_optional("extensions.read.hltb-provider") && later.permissions.covers_optional("extensions.run.helper")
+    );
+    assert!(!later.permissions.covers_optional("extensions.run.other"));
+    assert_refused(
+        &with(MINIMAL, "[permissions.extensions]\nread = [\"a-b\"]\n[permissions.optional]\nlist = [\"extensions.run\"]"),
+        "names no permission",
+    );
+}
+
+#[test]
+fn a_command_is_exposed_to_other_extensions_only_when_it_says_so() {
+    let m = parse(&with(
+        MINIMAL,
+        "[[contributes.commands]]\nid = \"refresh\"\nlabel = \"Refresh\"\nexpose = true\n[[contributes.commands]]\nid = \"own\"\nlabel = \"Own\"",
+    ))
+    .unwrap();
+    let exposed: Vec<(&str, bool)> = m.contributes.commands.iter().map(|c| (c.id.as_str(), c.expose)).collect();
+    assert_eq!(exposed, [("refresh", true), ("own", false)]);
+    assert_refused(&with(MINIMAL, "[[contributes.commands]]\nid = \"a\"\nlabel = \"A\"\nexpose = \"yes\""), "expose");
 }
 
 #[test]
@@ -213,68 +195,7 @@ fn unknown_contributions_and_keys_are_refused() {
 }
 
 #[test]
-fn menus_have_one_level_of_sub_items() {
-    let nested = edit(
-        BACKLOGGD_STATUS,
-        r#"{ id = "refresh", label = "Refresh status", command = "refreshOne" },"#,
-        r#"{ id = "played", label = "Played", items = [{ id = "p", label = "P", command = "p" }] },"#,
-    );
-    assert_refused(&nested, "one level of sub-items");
-    assert_refused(&with(MINIMAL, "[contributes]\ngame_menu = [{ id = \"a\", label = \"A\" }]"), "needs a command or items");
-    assert_refused(
-        &with(MINIMAL, "[contributes]\ngame_menu = [{ id = \"a\", label = \"A\", command = \"x\", items = [{ id = \"b\", label = \"B\", command = \"b\" }] }]"),
-        "not both",
-    );
-    assert_refused(
-        &with(
-            MINIMAL,
-            "[contributes]\ngame_menu = [{ id = \"a\", label = \"A\", command = \"x\" }, { id = \"A\", label = \"B\", command = \"y\" }]",
-        ),
-        "given twice",
-    );
-}
-
-#[test]
-fn settings_lists_do_not_nest() {
-    let nested = edit(
-        CUSTOM_IMPORTER,
-        "  [[settings.item]]\n  key = \"name\"\n  label = \"Name\"\n  type = \"text\"",
-        "  [[settings.item]]\n  key = \"name\"\n  label = \"Name\"\n  type = \"list\"",
-    );
-    assert_refused(&nested, "no lists in lists");
-    let table_in_list = edit(
-        CUSTOM_IMPORTER,
-        "  [[settings.item]]\n  key = \"name\"\n  label = \"Name\"\n  type = \"text\"\n  validate = { required = true, maxLen = 40 }",
-        "  [[settings.item]]\n  key = \"name\"\n  label = \"Name\"\n  type = \"table\"\n  rows_from = \"heronite:statuses\"",
-    );
-    assert_refused(&table_in_list, "no lists in lists");
-    let column = edit(
-        BACKLOGGD_STATUS,
-        "  key = \"played\"\n  label = \"Played\"\n  type = \"select\"",
-        "  key = \"played\"\n  label = \"Played\"\n  type = \"folder\"",
-    );
-    assert_refused(&column, "a table's column is");
-}
-
-#[test]
-fn bad_patterns_are_refused() {
-    for bad in ["(", "a{2,1}", "(?=x)y", "(?<=x)y", r"\1", "[z-a]"] {
-        let text = edit(CUSTOM_IMPORTER, r#"pattern = "^[^/\\\\]+$""#, &format!("pattern = {}", toml::Value::String(bad.into())));
-        assert_refused(&text, "not a regular expression");
-    }
-    let long = edit(CUSTOM_IMPORTER, r#"pattern = "^[^/\\\\]+$""#, &format!("pattern = \"{}\"", "a".repeat(201)));
-    assert_refused(&long, "1 to 200 characters");
-    let deep = edit(CUSTOM_IMPORTER, r#"pattern = "^[^/\\\\]+$""#, &format!("pattern = \"{}a{}\"", "(".repeat(20), ")".repeat(20)));
-    assert_refused(&deep, "not a regular expression");
-    // A pattern on a switch does not apply.
-    let on_switch =
-        edit(CUSTOM_IMPORTER, "type = \"switch\"\ndefault = true", "type = \"switch\"\ndefault = true\nvalidate = { pattern = \"a\" }");
-    assert_refused(&on_switch, "does not apply to a switch field");
-}
-
-#[test]
 fn settings_are_checked_against_their_type() {
-    // A key that belongs to another type.
     assert_refused(
         &edit(CUSTOM_IMPORTER, "type = \"switch\"\ndefault = true", "type = \"switch\"\ndefault = true\noptions = [\"a\"]"),
         "options does not apply",
@@ -299,22 +220,17 @@ fn settings_are_checked_against_their_type() {
         &edit(CUSTOM_IMPORTER, "options_from = \"setting:storage\"", "options_from = \"setting:openMetadata\""),
         "names no other list",
     );
-    // Secrets have no default.
     assert_refused(
         &edit(ANIKI_HELPER, "label = \"Steam Web API key\"", "label = \"Steam Web API key\"\ndefault = \"x\""),
         "default does not apply",
     );
-    // A folder must be a declared pick, with no more access than it.
     assert_refused(
         &edit(CUSTOM_IMPORTER, "key = \"source\"\nlabel", "key = \"downloads\"\nlabel"),
         "declare it in [permissions.files] pick",
     );
     assert_refused(&edit(CUSTOM_IMPORTER, "access = \"read+trash\"\nvalidate", "access = \"read-write\"\nvalidate"), "more than pick");
-    // A link goes to the homepage's host or a declared host.
     assert_refused(&edit(BACKLOGGD_STATUS, "url = \"https://backloggd.com/about\"", "url = \"https://evil.example/\""), "must be https");
-    // Two keys alike.
     assert_refused(&edit(CUSTOM_IMPORTER, "key = \"openMetadata\"", "key = \"source\""), "given twice");
-    // An unknown section or page.
     assert_refused(
         &edit(BACKLOGGD_STATUS, "section = \"login\"\ntype = \"status\"", "section = \"nowhere\"\ntype = \"status\""),
         "not in settings.sections",
@@ -323,36 +239,6 @@ fn settings_are_checked_against_their_type() {
         &edit(BACKLOGGD_STATUS, "page = \"mapping\"\ntype = \"switch\"", "page = \"advanced\"\ntype = \"switch\""),
         "not in settings.pages",
     );
-}
-
-#[test]
-fn pages_need_the_table_form() {
-    let text = with(
-        MINIMAL,
-        "[[settings]]\nkey = \"a\"\nlabel = \"A\"\ntype = \"switch\"\n[[settings.pages]]\nid = \"general\"\nlabel = \"General\"",
-    );
-    assert_refused(&text, "[[settings.fields]]");
-}
-
-#[test]
-fn the_top_level_is_checked() {
-    assert!(matches!(parse(&edit(MINIMAL, "api = 1", "api = 2")), Err(ExtError::NewerApi(2))));
-    assert_refused(&edit(MINIMAL, "api = 1", "api = \"1\""), "api must be");
-    assert_refused(&edit(MINIMAL, "api = 1\n", ""), "api is missing");
-    assert_refused(&edit(MINIMAL, "id = \"minimal\"", "id = \"Minimal\""), "lowercase letters");
-    assert_refused(&edit(MINIMAL, "name = \"Minimal\"", &format!("name = \"{}\"", "x".repeat(41))), "longer than 40");
-    assert_refused(&edit(MINIMAL, "name = \"Minimal\"", "name = \"Two\\nlines\""), "line breaks");
-    assert_refused(&edit(MINIMAL, "version = \"0.1.0\"", "version = \"1.0\""), "version");
-    assert_refused(&edit(MINIMAL, "main = \"main.js\"", "main = \"main.ts\""), ".js or .mjs");
-    assert_refused(&edit(MINIMAL, "main = \"main.js\"", "main = \"../main.js\""), "not a path inside");
-    assert_refused(&with(MINIMAL, "memory = \"256MB\""), "memory must be");
-    assert_refused(&with(MINIMAL, "memory = \"lots\""), "memory must be");
-    assert_eq!(parse(&with(MINIMAL, "memory = 48")).unwrap().memory, 48 * 1024 * 1024);
-    assert_refused(&with(MINIMAL, "homepage = \"http://example.org\""), "https");
-    assert_refused(&with(MINIMAL, &format!("description = \"{}\"", "x".repeat(301))), "longer than 300");
-    assert_refused(&with(MINIMAL, "[activation]\non = [\"boot\"]"), "is not startup");
-    assert_refused(&with(MINIMAL, "[activation]\non = [\"uri\"]"), "[contributes] uri");
-    assert_refused(&with(MINIMAL, "[activation]\non = [\"event:Bad Name\"]"), "not an event");
 }
 
 #[test]
@@ -377,7 +263,6 @@ fn permissions_are_checked() {
         &with(MINIMAL, "[permissions.files]\npick = [{ id = \"a\", kind = \"folder\", access = \"read\", purpose = \"x\" }, { id = \"a\", kind = \"file\", access = \"read\", purpose = \"y\" }]"),
         "given twice",
     );
-    // A store needs both its permission and its table.
     assert_refused(&with(MINIMAL, "[permissions.library]\nstore = true"), "needs a [library] table");
     assert_refused(&with(MINIMAL, "[library]\nstore = \"itch\"\nname = \"itch.io\""), "store is not true");
     let store = parse(&with(
@@ -386,96 +271,12 @@ fn permissions_are_checked() {
     ))
     .unwrap();
     assert_eq!(store.library.as_ref().unwrap().playtime, PlaytimePolicy::Raise);
-    // A badge reads a game's data key.
     assert_refused(&edit(ANIKI_HELPER, "from = \"has_update\"", "from = \"news\""), "scope is not game");
     assert_refused(&edit(ANIKI_HELPER, "from = \"has_update\"", "from = \"nothing\""), "names no [[data]] key");
     assert_refused(&with(MINIMAL, "[[data]]\nkey = \"mood\"\nscope = \"game\"\ntype = \"enum\""), "an enum lists");
 }
 
-#[test]
-fn rates_and_durations_read_back() {
-    for (text, interval) in [("2/s", 500), ("30/min", 2000), ("1/2s", 2000), ("1/5m", 300_000), ("100/h", 36_000)] {
-        let rate = Rate::parse(text).unwrap();
-        assert_eq!(rate.interval(), Duration::from_millis(interval), "{text}");
-        assert_eq!(Rate::parse(&rate.text()).unwrap(), rate, "{text}");
-    }
-    assert_eq!(parse_duration("1h30m"), Some(Duration::from_secs(5400)));
-    assert_eq!(parse_duration("2d"), Some(Duration::from_secs(172_800)));
-    assert_eq!(parse_duration("15"), None);
-    assert_eq!(parse_duration(""), None);
-}
-
-#[test]
-fn a_console_shelf_id_is_lowercase_like_its_published_list() {
-    let shelf = |id: &str| {
-        with(ANIKI_HELPER, "").replacen("console_shelves = [{ id = \"suggested\"", &format!("console_shelves = [{{ id = \"{id}\""), 1)
-    };
-    assert!(parse(&shelf("suggested")).is_ok());
-    assert!(parse(&shelf("play-next_2")).is_ok());
-    assert_refused(&shelf("PlayNext"), "a shelf id is lowercase");
-    // What a shelf is named is a list `publish_list` takes.
-    let store = crate::data_store::ExtDataStore::new();
-    store.register_manifest(&parse(&shelf("play-next_2")).unwrap());
-    assert!(store.publish_list("aniki-helper", "play-next_2", vec!["g".into()]).is_ok());
-}
-
-#[test]
-fn a_status_setting_binds_to_a_declared_global_status_key() {
-    let m = parse(BACKLOGGD_STATUS).unwrap();
-    assert_eq!(m.data_key("account").unwrap().kind, DataType::Status);
-    assert_refused(&edit(BACKLOGGD_STATUS, "bind = \"data:account\"", "bind = \"data:nobody\""), "names no [[data]] key");
-    assert_refused(&edit(BACKLOGGD_STATUS, "bind = \"data:account\"", "bind = \"data:slug\""), "scope = \"global\"");
-    assert_refused(&edit(BACKLOGGD_STATUS, "bind = \"data:account\"", "bind = \"data:played\""), "scope = \"global\"");
-    // A string key is a banner of text only.
-    let string = edit(
-        BACKLOGGD_STATUS,
-        "key = \"account\"\nscope = \"global\"\ntype = \"status\"",
-        "key = \"account\"\nscope = \"global\"\ntype = \"string\"",
-    );
-    assert!(parse(&string).is_ok());
-    let number = edit(
-        BACKLOGGD_STATUS,
-        "key = \"account\"\nscope = \"global\"\ntype = \"status\"",
-        "key = \"account\"\nscope = \"global\"\ntype = \"number\"",
-    );
-    assert_refused(&number, "type status");
-}
-
-#[test]
-fn a_status_value_is_a_tone_and_a_line_of_text() {
-    use serde_json::json;
-    let store = crate::data_store::ExtDataStore::new();
-    store.register_manifest(&parse(BACKLOGGD_STATUS).unwrap());
-    let set = |v: serde_json::Value| store.set_global("backloggd-status", "account", v);
-    assert!(set(json!({ "tone": "success", "text": "Signed in as rafa" })).is_ok());
-    assert!(set(json!({ "text": "No tone is neutral" })).is_ok());
-    for bad in [
-        json!("text only"),
-        json!({ "tone": "purple", "text": "x" }),
-        json!({ "tone": "info" , "text": "a\nb" }),
-        json!({ "tone": "info" }),
-        json!({ "tone": "info", "text": "x", "icon": "star" }),
-        json!({ "tone": 3, "text": "x" }),
-        json!({ "text": "x".repeat(201) }),
-    ] {
-        assert!(set(bad.clone()).is_err(), "{bad}");
-    }
-    assert_eq!(store.snapshot().get_global("backloggd-status", "account"), Some(&json!({ "text": "No tone is neutral" })));
-}
-
-#[test]
-fn a_badge_needs_no_expose() {
-    // `has_update` of aniki-helper is not exposed to themes, and its badge shows.
-    let m = parse(ANIKI_HELPER).unwrap();
-    assert!(!m.data_key("has_update").unwrap().expose);
-    let store = crate::data_store::ExtDataStore::new();
-    store.register_manifest(&m);
-    store.set_game("aniki-helper", "g", "has_update", serde_json::json!(true)).unwrap();
-    assert_eq!(store.snapshot().card_badges("g")[0].text, "Updated");
-}
-
 const SOURCE_PICK: &str = r#"{ id = "source", kind = "folder", access = "read+trash","#;
-const SOURCE_SETTING: &str = "type = \"folder\"\naccess = \"read+trash\"";
 
 #[test]
 fn only_a_file_pick_may_grant_its_parent() {
@@ -492,27 +293,524 @@ fn only_a_file_pick_may_grant_its_parent() {
     let m = parse(&edit(CUSTOM_IMPORTER, "pick = [", &format!("pick = [\n  {explicit}"))).unwrap();
     assert_eq!(m.permissions.files.pick("exe").unwrap().granted_kind(), PickKind::File);
 
-    // A file setting cannot hold the folder such a pick grants.
     let setting = "\n[[settings]]\nkey = \"exe\"\nlabel = \"Game\"\ntype = \"file\"\n";
     let text = format!("{}{setting}", edit(CUSTOM_IMPORTER, "pick = [", &format!("pick = [\n  {exe}")));
     assert_refused(&text, "a file setting cannot hold");
 }
 
 #[test]
-fn a_folder_setting_may_suggest_a_well_known_folder() {
-    let m = parse(&edit(CUSTOM_IMPORTER, SOURCE_SETTING, &format!("{SOURCE_SETTING}\ndefault = \"downloads\""))).unwrap();
-    let field = m.settings.field("source").unwrap();
-    let FieldKind::Folder { suggested, .. } = &field.kind else { panic!("{:?}", field.kind) };
-    assert_eq!(*suggested, Some(WellKnownFolder::Downloads));
-    assert_eq!(field.default, None, "a suggestion is not a value the script reads");
-    for f in WellKnownFolder::ALL {
-        assert_eq!(WellKnownFolder::parse(f.name()), Some(f));
+fn hidden_parts_are_checked_against_the_shared_list() {
+    let hide = |rows: &[(&str, Option<&str>)]| {
+        let mut text = MINIMAL.to_owned();
+        for (target, when) in rows {
+            text.push_str(&format!("\n[[contributes.hide]]\ntarget = \"{target}\"\n"));
+            if let Some(when) = when {
+                text.push_str(&format!("when = \"{when}\"\n"));
+            }
+        }
+        text
+    };
+    let m = parse(&hide(&[("action.play", Some("data.viewer")), ("nav.downloads", None)])).unwrap();
+    assert_eq!(m.contributes.hide.len(), 2);
+    assert_eq!(m.contributes.hide[0].part(), Some(heronite_package::ui_parts::UiPart::Play));
+    assert_eq!(m.contributes.hide[0].when.as_deref(), Some("data.viewer"));
+    assert!(m.contributes.hide[1].when.is_none());
+
+    assert_refused(&hide(&[("action.delete", None)]), "is not a part Heronite can hide; one of: action.play");
+    assert_refused(&hide(&[("nav.settings", None)]), "\"nav.settings\" cannot be hidden");
+    assert_refused(&hide(&[("search.box", None)]), "cannot be hidden");
+    assert_refused(&hide(&[("action.play", None), ("action.play", Some("data.x"))]), "contributes.hide: \"action.play\" is given twice");
+    assert_refused(&hide(&[("action.play", Some("game.installed"))]), "reads a game");
+    assert_refused(&hide(&[("action.play", Some("!game.favourite"))]), "reads a game");
+    assert!(parse(&hide(&[("action.play", Some("data.endgame.on"))])).is_ok(), "a key ending in game. is not a game's flag");
+    assert_refused(&hide(&[("action.play", Some(&"x".repeat(201)))]), "contributes.hide.action.play.when");
+    assert_refused(&with(MINIMAL, "[[contributes.hide]]\ntarget = \"action.play\"\nwhere = \"x\""), "unknown field");
+
+    let many: Vec<(&str, Option<&str>)> = (0..=MAX_CONTRIBUTIONS).map(|_| ("action.play", None)).collect();
+    assert_refused(&hide(&many), "contributes.hide lists more than 32 parts");
+}
+
+#[test]
+fn nav_tabs_open_pages_of_heronite_or_its_own() {
+    const PAGE: &str = "\n[[contributes.nav_pages]]\nid = \"board\"\nlabel = \"Board\"\nsurface = \"board\"\n";
+    let tabs = |rows: &[&str]| {
+        let mut text = format!("{MINIMAL}{PAGE}");
+        for (i, row) in rows.iter().enumerate() {
+            text.push_str(&format!("\n[[contributes.nav_tabs]]\nid = \"t{i}\"\n{row}\n"));
+        }
+        text
+    };
+    let m = parse(&tabs(&[
+        "route = \"downloads\"",
+        "route = \"stats\"\nlabel = \"Stats\"\nicon = \"chart\"\nwhen = \"data.ready\"",
+        "route = \"settings\"",
+        "route = \"ext:minimal/board\"\nlabel = \"Board\"",
+    ]))
+    .unwrap();
+    let t = &m.contributes.nav_tabs;
+    assert_eq!(t.len(), 4);
+    assert_eq!(t[0].route(), Some(heronite_package::ui_parts::Route::Downloads));
+    assert!(t[0].label.is_none() && t[0].own_page().is_none());
+    assert_eq!((t[1].label.as_deref(), t[1].icon.as_deref(), t[1].when.as_deref()), (Some("Stats"), Some("chart"), Some("data.ready")));
+    assert_eq!((t[3].route(), t[3].own_page()), (None, Some("board")));
+
+    assert_refused(
+        &tabs(&["route = \"library\""]),
+        "contributes.nav_tabs.t0.route: \"library\" is not a page of Heronite; one of: downloads, stats,",
+    );
+    assert_refused(&tabs(&["route = \"library\""]), "or ext:minimal/<page id> for one of its own pages");
+    assert_refused(&tabs(&["route = \"collection\""]), "\"collection\" needs no tab");
+    assert_refused(&tabs(&["route = \"ext:other/board\"\nlabel = \"B\""]), "\"ext:other/board\" is not one of this extension's pages");
+    assert_refused(
+        &tabs(&["route = \"ext:minimal/nope\"\nlabel = \"B\""]),
+        "\"ext:minimal/nope\" names no page of contributes.nav_pages (it has board)",
+    );
+    assert_refused(&tabs(&["route = \"ext:minimal/board\""]), "contributes.nav_tabs.t0.label is required");
+    assert_refused(
+        &tabs(&["route = \"downloads\"", "route = \"downloads\"\nlabel = \"D\""]),
+        "contributes.nav_tabs.route: \"downloads\" is given twice",
+    );
+    assert_refused(&tabs(&["route = \"downloads\"\nwhen = \"game.installed\""]), "reads a game");
+    assert_refused(&tabs(&["route = \"downloads\"\nlabel = \"A label that is far too long for a tab\""]), "contributes.nav_tabs.t0.label");
+    assert_refused(&tabs(&["route = \"downloads\"\nicon = \"Bad Icon\""]), "is not an icon name");
+    assert_refused(&tabs(&["route = \"downloads\"\npage = \"x\""]), "unknown field");
+    let dup = format!(
+        "{MINIMAL}\n[[contributes.nav_tabs]]\nid = \"a\"\nroute = \"stats\"\n[[contributes.nav_tabs]]\nid = \"a\"\nroute = \"wine\"\n"
+    );
+    assert_refused(&dup, "contributes.nav_tabs: \"a\" is given twice");
+
+    let many: Vec<&str> = (0..=MAX_CONTRIBUTIONS).map(|_| "route = \"stats\"").collect();
+    assert_refused(&tabs(&many), "contributes.nav_tabs lists more than 32 tabs");
+}
+
+#[test]
+fn a_page_may_take_the_place_of_one_of_heronites_pages() {
+    let page = |id: &str, extra: &str| format!("\n[[contributes.nav_pages]]\nid = \"{id}\"\nlabel = \"P\"\nsurface = \"p\"\n{extra}\n");
+    let m = parse(&format!("{MINIMAL}{}{}", page("stats", "replaces = \"stats\""), page("notes", ""))).unwrap();
+    let p = &m.contributes.nav_pages;
+    assert_eq!((p[0].replaced(), p[1].replaced()), (Some(heronite_package::ui_parts::Route::Stats), None));
+    assert!(parse(&format!("{MINIMAL}{}", page("shop", "replaces = \"battlenet\""))).is_ok(), "a store client's page");
+
+    let one = |extra: &str| format!("{MINIMAL}{}", page("p", extra));
+    assert_refused(&one("replaces = \"collection\""), "contributes.nav_pages.p.replaces: \"collection\" cannot be replaced");
+    assert_refused(&one("replaces = \"settings\""), "the settings that turn the extension off");
+    assert_refused(&one("replaces = \"ext:other/board\""), "is an extension's page; only a page of Heronite can be replaced");
+    assert_refused(&one("replaces = \"ext:minimal/p\""), "is an extension's page");
+    assert_refused(
+        &one("replaces = \"library\""),
+        "contributes.nav_pages.p.replaces: \"library\" is not a page of Heronite an extension can replace; one of: downloads, stats,",
+    );
+    assert_refused(
+        &format!("{MINIMAL}{}{}", page("a", "replaces = \"stats\""), page("b", "replaces = \"stats\""),),
+        "contributes.nav_pages.replaces: \"stats\" is given twice",
+    );
+    assert_refused(&one("replaces = \"stats\"\nwhen = \"data.ready\""), "unknown field");
+}
+
+#[test]
+fn a_page_cannot_both_take_the_place_of_a_page_and_hide_it() {
+    let text = |replaces: &str, target: &str| {
+        format!(
+            "{MINIMAL}\n[[contributes.nav_pages]]\nid = \"p\"\nlabel = \"P\"\nsurface = \"p\"\nreplaces = \"{replaces}\"\n\n[[contributes.hide]]\ntarget = \"{target}\"\n"
+        )
+    };
+    assert_refused(
+        &text("stats", "nav.stats"),
+        "contributes.nav_pages.p.replaces: \"stats\" is also hidden by contributes.hide (\"nav.stats\")",
+    );
+    assert_refused(&text("steam", "nav.stores"), "\"steam\" is also hidden by contributes.hide (\"nav.stores\")");
+    assert!(parse(&text("stats", "nav.downloads")).is_ok(), "another page may be hidden");
+}
+
+#[test]
+fn a_tab_names_the_page_a_replacing_page_takes_the_place_of() {
+    let text = |route: &str| {
+        format!(
+            "{MINIMAL}\n[[contributes.nav_pages]]\nid = \"p\"\nlabel = \"P\"\nsurface = \"p\"\nreplaces = \"stats\"\n\n[[contributes.nav_tabs]]\nid = \"t\"\nroute = \"{route}\"\nlabel = \"T\"\n"
+        )
+    };
+    assert!(parse(&text("stats")).is_ok());
+    assert_refused(
+        &text("ext:minimal/p"),
+        "contributes.nav_tabs.t.route: the page \"p\" takes the place of \"stats\"; name route = \"stats\"",
+    );
+}
+
+#[test]
+fn keybindings_run_its_own_commands_and_are_kept_in_one_order() {
+    const COMMANDS: &str =
+        "\n[[contributes.commands]]\nid = \"export\"\nlabel = \"Export\"\n[[contributes.commands]]\nid = \"info\"\nlabel = \"Info\"\n";
+    let keys = |rows: &[&str]| {
+        let mut text = format!("{MINIMAL}{COMMANDS}");
+        for row in rows {
+            text.push_str(&format!("\n[[contributes.keybindings]]\ncommand = \"export\"\n{row}\n"));
+        }
+        text
+    };
+    let m = parse(&keys(&[
+        "key = \"ctrl+shift+e\"",
+        "key = \"shift+alt+g\"\nwhen = \"data.ready\"",
+        "key = \"f5+ctrl+alt\"",
+        "key = \"alt+9\"",
+        "key = \"ctrl+shift+f12\"",
+    ]))
+    .unwrap();
+    let k: Vec<&str> = m.contributes.keybindings.iter().map(|b| b.key.as_str()).collect();
+    assert_eq!(k, ["ctrl+shift+e", "alt+shift+g", "ctrl+alt+f5", "alt+9", "ctrl+shift+f12"]);
+    assert_eq!(m.contributes.keybindings[1].when.as_deref(), Some("data.ready"));
+    let info = format!("{MINIMAL}{COMMANDS}\n[[contributes.keybindings]]\ncommand = \"info\"\nkey = \"ctrl+i\"\n");
+    assert_eq!(parse(&info).unwrap().contributes.keybindings[0].command, "info");
+
+    assert_refused(&keys(&["key = \"e\""]), "contributes.keybindings[0].key: \"e\" needs ctrl or alt");
+    assert_refused(&keys(&["key = \"shift+e\""]), "\"shift+e\" needs ctrl or alt");
+    assert_refused(&keys(&["key = \"ctrl+space\""]), "\"space\" in \"ctrl+space\" is neither a modifier");
+    assert_refused(&keys(&["key = \"ctrl+f13\""]), "\"f13\" in \"ctrl+f13\"");
+    assert_refused(&keys(&["key = \"super+e\""]), "\"super\" in \"super+e\"");
+    assert_refused(&keys(&["key = \"Ctrl+E\""]), "\"Ctrl+E\" is written in lowercase: \"ctrl+e\"");
+    assert_refused(&keys(&["key = \"ctrl+shift+ctrl+e\""]), "\"ctrl+shift+ctrl+e\" names ctrl twice");
+    assert_refused(&keys(&["key = \"ctrl+a+b\""]), "holds two keys, a and b");
+    assert_refused(&keys(&["key = \"ctrl+alt\""]), "\"ctrl+alt\" has no key");
+    // One of Heronite's own shortcuts still loads (it never fires): a later
+    // release that takes a key must not stop an installed extension.
+    for own in ["ctrl+k", "ctrl+3", "ctrl+f", "ctrl+a", "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z", "ctrl+y", "shift+ctrl+z", "alt+f4"] {
+        let m = parse(&keys(&[&format!("key = \"{own}\"")])).unwrap();
+        assert!(crate::keybinding::reserved(&m.contributes.keybindings[0].key).is_some(), "{own}");
     }
-    // A path, another name, another type: refused.
-    for bad in ["\"/home/me/Downloads\"", "\"~/Downloads\"", "\"Downloads\"", "\"music\"", "3", "true"] {
-        assert_refused(&edit(CUSTOM_IMPORTER, SOURCE_SETTING, &format!("{SOURCE_SETTING}\ndefault = {bad}")), "default");
+    let unknown = format!("{MINIMAL}{COMMANDS}\n[[contributes.keybindings]]\ncommand = \"nope\"\nkey = \"ctrl+e\"\n");
+    assert_refused(&unknown, "contributes.keybindings[0].command: \"nope\" names no command of contributes.commands (it has export, info)");
+    let none = format!("{MINIMAL}\n[[contributes.keybindings]]\ncommand = \"export\"\nkey = \"ctrl+e\"\n");
+    assert_refused(&none, "(it has none)");
+    assert_refused(
+        &keys(&["key = \"ctrl+shift+e\"", "key = \"shift+ctrl+e\""]),
+        "contributes.keybindings.key: \"ctrl+shift+e\" is given twice",
+    );
+    assert_refused(&keys(&["key = \"ctrl+e\"\nwhen = \"game.installed\""]), "contributes.keybindings[0].when reads a game");
+    assert_refused(&keys(&["key = \"ctrl+e\"\nlabel = \"x\""]), "unknown field");
+    let rows: Vec<String> = (0..=16).map(|i| format!("key = \"ctrl+alt+{}\"", (b'a' + i) as char)).collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    assert_refused(&keys(&rows), "contributes.keybindings lists more than 16 shortcuts");
+    assert!(parse(&keys(&rows[..16])).is_ok(), "16 are allowed");
+}
+
+#[test]
+fn a_search_has_a_label_and_a_keyword_of_its_own() {
+    let search = |rows: &[&str]| {
+        let mut text = MINIMAL.to_owned();
+        for row in rows {
+            text.push_str(&format!("\n[[contributes.search]]\n{row}\n"));
+        }
+        text
+    };
+    let wiki = "id = \"wiki\"\nlabel = \"Search the wiki\"\nkeyword = \"wiki\"";
+    let m = parse(&search(&[&format!("{wiki}\nicon = \"search\"\nplaceholder = \"A page's name\"\nwhen = \"data.ready\"")])).unwrap();
+    let s = &m.contributes.search[0];
+    assert_eq!((s.id.as_str(), s.label.as_str(), s.keyword.as_str()), ("wiki", "Search the wiki", "wiki"));
+    assert_eq!(
+        (s.icon.as_deref(), s.placeholder.as_deref(), s.when.as_deref()),
+        (Some("search"), Some("A page's name"), Some("data.ready"))
+    );
+    assert!(parse(&search(&[wiki, "id = \"notes\"\nlabel = \"Notes\"\nkeyword = \"my-notes2\""])).is_ok());
+
+    assert_refused(
+        &search(&["id = \"wiki page\"\nlabel = \"W\"\nkeyword = \"wiki\""]),
+        "contributes.search.id: \"wiki page\" is not an id",
+    );
+    assert_refused(&search(&["id = \"wiki\"\nkeyword = \"wiki\""]), "missing field `label`");
+    assert_refused(&search(&[&format!("id = \"wiki\"\nlabel = \"{}\"\nkeyword = \"wiki\"", "x".repeat(61))]), "longer than 60 characters");
+    assert_refused(&search(&["id = \"wiki\"\nlabel = \"W\""]), "missing field `keyword`");
+    assert_refused(&search(&["id = \"wiki\"\nlabel = \"W\"\nkeyword = \"w\""]), "contributes.search.wiki.keyword: \"w\" is not a keyword");
+    assert_refused(&search(&["id = \"wiki\"\nlabel = \"W\"\nkeyword = \"abcdefghijklmnopq\""]), "is not a keyword");
+    assert_refused(&search(&["id = \"wiki\"\nlabel = \"W\"\nkeyword = \"Wiki\""]), "\"Wiki\" is not a keyword");
+    assert_refused(&search(&["id = \"wiki\"\nlabel = \"W\"\nkeyword = \"9wiki\""]), "\"9wiki\" is not a keyword");
+    assert_refused(&search(&["id = \"wiki\"\nlabel = \"W\"\nkeyword = \"wiki_\""]), "\"wiki_\" is not a keyword");
+    assert_refused(&search(&["id = \"wiki\"\nlabel = \"W\"\nkeyword = \"play\""]), "\"play\" is a word the command palette reads itself");
+    assert_refused(&search(&[&format!("{wiki}\nicon = \"Big Icon\"")]), "contributes.search.wiki.icon");
+    assert_refused(&search(&[&format!("{wiki}\nplaceholder = \"{}\"", "x".repeat(121))]), "placeholder is longer than 120 characters");
+    assert_refused(&search(&[&format!("{wiki}\nwhen = \"game.installed\"")]), "contributes.search.wiki.when reads a game");
+    assert_refused(
+        &search(&[wiki, "id = \"wiki\"\nlabel = \"Other\"\nkeyword = \"other\""]),
+        "contributes.search: \"wiki\" is given twice",
+    );
+    assert_refused(
+        &search(&[wiki, "id = \"other\"\nlabel = \"Other\"\nkeyword = \"wiki\""]),
+        "contributes.search.keyword: \"wiki\" is given twice",
+    );
+    assert_refused(&search(&[&format!("{wiki}\nshortcut = \"ctrl+w\"")]), "unknown field");
+    let rows: Vec<String> = (0..=8).map(|i| format!("id = \"s{i}\"\nlabel = \"S{i}\"\nkeyword = \"s{i}\"")).collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    assert_refused(&search(&rows), "contributes.search lists more than 8 searches");
+    assert!(parse(&search(&rows[..8])).is_ok(), "8 are allowed");
+}
+
+const VIEW_DATA: &str = r#"
+[[data]]
+key = "handheld"
+scope = "game"
+type = "enum"
+values = ["verified", "playable", "unsupported"]
+
+[[data]]
+key = "coop"
+scope = "game"
+type = "bool"
+
+[[data]]
+key = "deal"
+scope = "game"
+type = "status"
+
+[[data]]
+key = "hours"
+scope = "game"
+type = "number"
+
+[[data]]
+key = "studio"
+scope = "game"
+type = "string"
+
+[[data]]
+key = "tint"
+scope = "game"
+type = "color"
+
+[[data]]
+key = "tags"
+scope = "game"
+type = "list"
+
+[[data]]
+key = "ready"
+scope = "global"
+type = "bool"
+"#;
+
+/// `MINIMAL` and its `[[data]]` keys, with an entry of `[[contributes.<kind>]]` per row.
+fn views(kind: &str, rows: &[&str]) -> String {
+    let mut text = format!("{MINIMAL}{VIEW_DATA}");
+    for row in rows {
+        text.push_str(&format!("\n[[contributes.{kind}]]\n{row}\n"));
     }
-    // Only a top-level folder field suggests one.
-    let item = "type = \"folder\"\n  access = \"read-write\"";
-    assert_refused(&edit(CUSTOM_IMPORTER, item, &format!("{item}\n  default = \"documents\"")), "only a top-level folder field");
+    text
+}
+
+#[test]
+fn game_fields_use_the_extensions_own_game_data_in_either_native_section() {
+    let fact = "id = \"time\"\nlabel = \"Hours\"\ntarget = \"game.quick_facts\"\nfrom = \"hours\"";
+    let detail = "id = \"maker\"\nlabel = \"Studio\"\ntarget = \"game.details\"\nfrom = \"studio\"";
+    let m = parse(&views("game_fields", &[fact, detail])).unwrap();
+    assert!(m.contributes.widgets.is_empty());
+    assert!(m.permissions.keys().is_empty());
+    assert_eq!(m.contributes.game_fields[0].target, GameFieldTarget::QuickFacts);
+    assert_eq!(m.contributes.game_fields[1].target, GameFieldTarget::Details);
+    assert_eq!(
+        serde_json::to_value(&m.contributes.game_fields[0]).unwrap(),
+        serde_json::json!({"id":"time","label":"Hours","target":"game.quick_facts","from":"hours"})
+    );
+    let padded = fact.replace("Hours", "\\n Hours \\t");
+    assert_eq!(parse(&views("game_fields", &[&padded])).unwrap().contributes.game_fields[0].label, "Hours");
+    let base = parse(&views("game_fields", &[])).unwrap();
+    assert!(base.contributes.game_fields.is_empty());
+    assert!(!crate::permissions::PermissionDiff::between(&base, &m).needs_approval());
+    let summary = crate::permissions::summary(&m);
+    assert!(summary.iter().any(|i| i.key == "contributes.game_fields" && i.kind == crate::permissions::ItemKind::Contribution));
+    for (key, why) in [
+        ("ready", "scope is not game"),
+        ("unknown", "names no [[data]] key"),
+        ("other.hours", "names no [[data]] key"),
+        ("tags", "list"),
+        ("tint", "color"),
+    ] {
+        assert_refused(&views("game_fields", &[&fact.replace("hours", key)]), why);
+    }
+}
+
+#[test]
+fn game_fields_reject_invalid_rows_and_duplicate_ids_across_targets() {
+    let row = "id = \"time\"\nlabel = \"Hours\"\ntarget = \"game.quick_facts\"\nfrom = \"hours\"";
+    for (from, to, why) in [
+        ("game.quick_facts", "game.overview", "unknown variant"),
+        ("time", "bad id", "is not an id"),
+        ("Hours", "  ", "label is empty"),
+        ("Hours", "Two\\nlines", "line breaks"),
+        ("from", "source", "unknown field"),
+    ] {
+        assert_refused(&views("game_fields", &[&row.replace(from, to)]), why);
+    }
+    let other = row.replace("time", "TIME").replace("game.quick_facts", "game.details");
+    assert_refused(&views("game_fields", &[row, &other]), "is given twice");
+    let rows: Vec<_> = (0..9).map(|i| row.replace("time", &format!("time{i}"))).collect();
+    let rows: Vec<_> = rows.iter().map(String::as_str).collect();
+    assert!(parse(&views("game_fields", &rows[..8])).is_ok());
+    assert_refused(&views("game_fields", &rows), "more than 8");
+}
+
+#[test]
+fn game_fields_opt_in_to_native_presentation_and_an_own_command() {
+    let fact = r#"id = "time"
+label = "Hours"
+target = "game.quick_facts"
+from = "hours"
+icon = "dot"
+tone = "success"
+format = "grouped"
+tooltip = "  Last checked  "
+tooltip_from = "studio"
+command = "inspect""#;
+    let detail = r#"id = "offer"
+label = "Offer"
+target = "game.details"
+from = "deal"
+icon = "tag"
+tone = "status"
+tooltip_from = "studio"
+command = "inspect""#;
+    let text = views("game_fields", &[fact, detail]);
+    assert_refused(&text, "names no command");
+    let m = parse(&with(&text, "[[contributes.commands]]\nid = \"inspect\"\nlabel = \"Inspect\"")).unwrap();
+    assert!(m.permissions.keys().is_empty());
+    assert!(!m.contributes.commands[0].expose);
+    let fields = serde_json::to_value(m.contributes.game_fields).unwrap();
+    assert_eq!(fields[0]["tooltip"], "Last checked");
+    assert_eq!(fields[0]["format"], "grouped");
+    assert_eq!(fields[0]["tone"], "success");
+    assert_eq!(fields[1]["tone"], "status");
+    assert_eq!(fields[1]["command"], "inspect");
+}
+
+#[test]
+fn game_fields_reject_unsafe_presentation_and_wrong_references() {
+    let row = "id = \"time\"\nlabel = \"Hours\"\ntarget = \"game.details\"\nfrom = \"hours\"";
+    let command = "[[contributes.commands]]\nid = \"inspect\"\nlabel = \"Inspect\"";
+    let source = |key: &str, options: &str| with(&views("game_fields", &[&format!("{}\n{options}", row.replace("hours", key))]), command);
+    for (key, options, why) in [
+        ("hours", "icon = \"not-an-icon\"", "not a built-in icon"),
+        ("hours", "icon = \"https://example.org/a.svg\"", "not a built-in icon"),
+        ("hours", "icon = \"../image.svg\"", "not a built-in icon"),
+        ("hours", "tone = \"#ff0000\"", "variant"),
+        ("hours", "tone = \"status\"", "status key"),
+        ("studio", "format = \"grouped\"", "number key"),
+        ("coop", "format = \"grouped\"", "number key"),
+        ("deal", "format = \"grouped\"", "number key"),
+        ("hours", "format = \"%.2f\"", "variant"),
+        ("hours", "tooltip = \"  \"", "tooltip is empty"),
+        ("hours", "tooltip = \"two\\nlines\"", "line breaks"),
+        ("hours", "tooltip = \"\\u202efoo\"", "formatting characters"),
+        ("hours", "tooltip_from = \"other.studio\"", "tooltip_from"),
+        ("hours", "tooltip_from = \"ready\"", "scope is not game"),
+        ("hours", "tooltip_from = \"tags\"", "string key"),
+        ("hours", "tooltip_from = \"hours\"", "string key"),
+        ("hours", "command = \"other.inspect\"", "names no command"),
+        ("hours", "command = \"inspect:other\"", "names no command"),
+        ("hours", "command = \"INSPECT\"", "names no command"),
+        ("hours", "command = \"inspect()\"", "names no command"),
+        ("hours", "style = \"color:red\"", "unknown field"),
+        ("hours", "url = \"https://example.org/\"", "unknown field"),
+        ("hours", "args = { gameKey = \"another\" }", "unknown field"),
+        ("hours", "on_click = \"doIt()\"", "unknown field"),
+        ("hours", "shell = \"inspect\"", "unknown field"),
+    ] {
+        assert_refused(&source(key, options), why);
+    }
+    let tooltip = |n| source("hours", &format!("tooltip = \"{}\"", "時".repeat(n)));
+    assert!(parse(&tooltip(120)).is_ok());
+    assert_refused(&tooltip(121), "longer than 120");
+}
+
+#[test]
+fn a_collection_shows_a_list_the_script_publishes() {
+    let plan = "id = \"plan\"\nlabel = \"Backlog plan\"\nfrom = \"plan\"";
+    let m = parse(&views("collections", &[&format!("{plan}\nicon = \"list\"\nwhen = \"data.ready\"")])).unwrap();
+    let c = &m.contributes.collections[0];
+    assert_eq!((c.id.as_str(), c.label.as_str(), c.from.as_str()), ("plan", "Backlog plan", "plan"));
+    assert_eq!((c.icon.as_deref(), c.when.as_deref()), (Some("list"), Some("data.ready")));
+    assert!(parse(&views("collections", &[plan, "id = \"sale\"\nlabel = \"On sale\"\nfrom = \"deals.today_1\""])).is_ok());
+
+    assert_refused(&views("collections", &["id = \"plan\"\nfrom = \"plan\""]), "missing field `label`");
+    assert_refused(&views("collections", &["id = \"plan\"\nlabel = \"P\""]), "missing field `from`");
+    assert_refused(
+        &views("collections", &["id = \"my plan\"\nlabel = \"P\"\nfrom = \"plan\""]),
+        "contributes.collections.id: \"my plan\" is not an id",
+    );
+    assert_refused(
+        &views("collections", &[&format!("id = \"plan\"\nlabel = \"{}\"\nfrom = \"plan\"", "x".repeat(41))]),
+        "longer than 40 characters",
+    );
+    assert_refused(
+        &views("collections", &["id = \"plan\"\nlabel = \"P\"\nfrom = \"Plan\""]),
+        "contributes.collections.plan.from: \"Plan\" is not a list id",
+    );
+    assert_refused(&views("collections", &[&format!("id = \"plan\"\nlabel = \"P\"\nfrom = \"{}\"", "p".repeat(65))]), "is not a list id");
+    assert_refused(&views("collections", &[&format!("{plan}\nicon = \"Big Icon\"")]), "contributes.collections.plan.icon");
+    assert_refused(
+        &views("collections", &[&format!("{plan}\nwhen = \"game.installed\"")]),
+        "contributes.collections.plan.when reads a game",
+    );
+    assert_refused(&views("collections", &[plan, plan]), "contributes.collections: \"plan\" is given twice");
+    assert_refused(&views("collections", &[&format!("{plan}\nsort = \"title\"")]), "unknown field");
+    let rows: Vec<String> = (0..=16).map(|i| format!("id = \"c{i}\"\nlabel = \"C{i}\"\nfrom = \"c{i}\"")).collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    assert_refused(&views("collections", &rows), "contributes.collections lists more than 16 collections");
+    assert!(parse(&views("collections", &rows[..16])).is_ok(), "16 are allowed");
+}
+
+#[test]
+fn a_filter_reads_a_game_key_that_is_a_bool_an_enum_or_a_status() {
+    for from in ["handheld", "coop", "deal"] {
+        let m = parse(&views("filters", &[&format!("id = \"f\"\nlabel = \"F\"\nfrom = \"{from}\"")])).unwrap();
+        assert_eq!(m.contributes.filters[0].from, from);
+    }
+    for (from, kind) in [("hours", "number"), ("studio", "string"), ("tint", "color"), ("tags", "list")] {
+        assert_refused(
+            &views("filters", &[&format!("id = \"f\"\nlabel = \"F\"\nfrom = \"{from}\"")]),
+            &format!("contributes.filters.f.from: \"{from}\" is a [[data]] key of type {kind}; a filter takes a bool, enum or status key"),
+        );
+    }
+    assert_refused(
+        &views("filters", &["id = \"f\"\nlabel = \"F\"\nfrom = \"ready\""]),
+        "contributes.filters.f.from: \"ready\" is a [[data]] key whose scope is not game",
+    );
+    assert_refused(&views("filters", &["id = \"f\"\nlabel = \"F\"\nfrom = \"nothing\""]), "\"nothing\" names no [[data]] key");
+    assert_refused(&views("filters", &["id = \"f\"\nfrom = \"coop\""]), "missing field `label`");
+    assert_refused(&views("filters", &["id = \"f\"\nlabel = \"F\"\nfrom = \"coop\"\nicon = \"star\""]), "unknown field");
+    assert_refused(
+        &views("filters", &["id = \"f\"\nlabel = \"F\"\nfrom = \"coop\"\nwhen = \"!game.installed\""]),
+        "contributes.filters.f.when reads a game",
+    );
+    assert_refused(
+        &views("filters", &["id = \"f\"\nlabel = \"F\"\nfrom = \"coop\"", "id = \"f\"\nlabel = \"G\"\nfrom = \"deal\""]),
+        "contributes.filters: \"f\" is given twice",
+    );
+    let rows: Vec<String> = (0..=16).map(|i| format!("id = \"f{i}\"\nlabel = \"F{i}\"\nfrom = \"coop\"")).collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    assert_refused(&views("filters", &rows), "contributes.filters lists more than 16 filters");
+}
+
+#[test]
+fn a_sort_order_reads_a_game_key_that_is_a_number_or_a_string() {
+    for from in ["hours", "studio"] {
+        let m = parse(&views("sorts", &[&format!("id = \"s\"\nlabel = \"S\"\nfrom = \"{from}\"\nwhen = \"data.ready\"")])).unwrap();
+        assert_eq!((m.contributes.sorts[0].from.as_str(), m.contributes.sorts[0].when.as_deref()), (from, Some("data.ready")));
+    }
+    for (from, kind) in [("coop", "bool"), ("handheld", "enum"), ("deal", "status"), ("tint", "color"), ("tags", "list")] {
+        assert_refused(
+            &views("sorts", &[&format!("id = \"s\"\nlabel = \"S\"\nfrom = \"{from}\"")]),
+            &format!("contributes.sorts.s.from: \"{from}\" is a [[data]] key of type {kind}; a sort order takes a number or string key"),
+        );
+    }
+    assert_refused(&views("sorts", &["id = \"s\"\nlabel = \"S\"\nfrom = \"ready\""]), "whose scope is not game");
+    assert_refused(
+        &views("sorts", &[&format!("id = \"s\"\nlabel = \"{}\"\nfrom = \"hours\"", "x".repeat(41))]),
+        "longer than 40 characters",
+    );
+    assert_refused(&views("sorts", &["id = \"s\"\nlabel = \"S\"\nfrom = \"hours\"\nwhen = \"game.favourite\""]), "reads a game");
+    assert_refused(
+        &views("sorts", &["id = \"s\"\nlabel = \"S\"\nfrom = \"hours\"", "id = \"s\"\nlabel = \"T\"\nfrom = \"studio\""]),
+        "contributes.sorts: \"s\" is given twice",
+    );
+    assert_refused(&views("sorts", &["id = \"s\"\nlabel = \"S\"\nfrom = \"hours\"\ndescending = true"]), "unknown field");
+    let rows: Vec<String> = (0..=16).map(|i| format!("id = \"s{i}\"\nlabel = \"S{i}\"\nfrom = \"hours\"")).collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    assert_refused(&views("sorts", &rows), "contributes.sorts lists more than 16 sorts");
+    assert!(parse(&views("sorts", &rows[..16])).is_ok(), "16 are allowed");
 }

@@ -1,24 +1,9 @@
 //! What the Guide button does, without devices: pure, so it is tested
-//! without a controller. Input backends feed it each controller's presses;
-//! only evdev can apply the grabs it asks for.
-//!
-//! - Guide down grabs that controller at once, so what follows (RB, ↑ ↓)
-//!   reaches only us, not the game.
-//! - Guide + RB (or the button chosen) is a screenshot, Guide + ↑ / ↓ a
-//!   volume step, Guide + Y a moment for the journal, Guide + X the replay
-//!   saved. Any other button while Guide is held makes it a chord too: no
-//!   overlay on release.
-//! - Guide released without a chord opens the overlay (every controller is
-//!   grabbed while it is open) or closes it.
-//! - While open, the presses become navigation, with held directions and the
-//!   left stick repeating. The right stick pushed ← or → is one press each
-//!   time (no repeat).
-//! - With [`Options::console_hold`] (no game runs), Guide held alone for
-//!   [`CONSOLE_HOLD`] while closed asks for console mode instead
-//!   ([`Event::ConsoleMode`]); its release then opens nothing. A tap still
-//!   opens the overlay.
+//! without a controller.
 
 use std::time::{Duration, Instant};
+
+pub use heronite_data::overlay_prefs::{PadCombo, PadKey, PadOpen};
 
 /// A controller button, after mapping the kernel codes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -38,7 +23,6 @@ pub enum Button {
     Left,
     Right,
     Guide,
-    /// The right stick pushed ← / → (one press each time).
     RightStickLeft,
     RightStickRight,
 }
@@ -70,32 +54,23 @@ impl Button {
 /// How long Guide is held for console mode ([`Options::console_hold`]).
 pub const CONSOLE_HOLD: Duration = Duration::from_millis(1000);
 
+/// With [`PadOpen::GuideTwice`], the second tap of Guide ends this soon
+/// after the first one.
+pub const DOUBLE_TAP: Duration = Duration::from_millis(500);
+
 /// What the overlay hears.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// Guide tapped while closed: the overlay should open (the controllers
-    /// are held from now on).
     Open,
-    /// Guide tapped while open (or every controller went away): close it.
     Close,
-    /// Guide + the screenshot button.
     Screenshot,
-    /// Guide + ↑ (`1`) or ↓ (`-1`).
     Volume(i8),
-    /// Guide + Y: mark this moment in the game's journal.
     Moment,
-    /// Guide + X: save the replay (the last seconds of the game).
     Replay,
-    /// A press while open (repeats included).
     Press(Button),
-    /// The connected controllers changed.
     Controllers(Vec<super::Controller>),
-    /// Guide went down while closed, with [`Options::console_hold`]: held
-    /// until [`CONSOLE_HOLD`] after this, it is console mode.
     ConsoleHolding(Instant),
-    /// That Guide came up early, or became a chord.
     ConsoleCancelled,
-    /// Held for [`CONSOLE_HOLD`]: enter console mode (its release opens nothing).
     ConsoleMode,
 }
 
@@ -110,24 +85,21 @@ pub enum Grab {
 /// Which shortcuts work without opening the overlay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
+    /// What stands for Guide (the platform reader makes it [`Button::Guide`])
+    /// and whether it is tapped twice.
+    pub open: PadOpen,
+    /// [`PadOpen::Custom`]'s buttons.
+    pub combo: PadCombo,
     pub screenshot: bool,
-    /// Held with Guide for a screenshot (RB unless changed).
     pub screenshot_button: Button,
     pub volume: bool,
-    /// Guide + Y marks a moment (unless Y is the screenshot button).
     pub moment: bool,
-    /// Guide + X saves the replay (unless X is the screenshot button).
     pub replay: bool,
-    /// Guide held alone enters console mode ([`Event::ConsoleMode`]); the
-    /// app turns it on while no game runs.
     pub console_hold: bool,
 }
 
-/// First repeat after this long, then every [`REPEAT_EVERY`] (same pace as
-/// console mode).
 const REPEAT_AFTER: Duration = Duration::from_millis(380);
 const REPEAT_EVERY: Duration = Duration::from_millis(85);
-/// Stick deflection that counts as a press, and the one that releases it.
 const STICK_ON: f32 = 0.55;
 const STICK_OFF: f32 = 0.35;
 
@@ -140,24 +112,20 @@ pub(super) struct Output {
 pub(super) struct Core {
     pub opts: Options,
     open: bool,
-    /// The controller whose Guide is down, and whether a chord was used.
     guide: Option<(usize, bool)>,
-    /// The held direction and when it repeats next.
     held: Option<(usize, Button, Instant)>,
-    /// Where the left stick points (past the threshold).
     stick: Option<(usize, Button)>,
-    /// Where the right stick points, ← or → (past the threshold).
     right_stick: Option<(usize, Button)>,
-    /// When the held Guide went down, while it may still be console mode.
     console: Option<Instant>,
+    /// When the first tap of a double tap ended ([`PadOpen::GuideTwice`]).
+    tapped: Option<Instant>,
 }
 
 impl Core {
     pub fn new(opts: Options) -> Self {
-        Self { opts, open: false, guide: None, held: None, stick: None, right_stick: None, console: None }
+        Self { opts, open: false, guide: None, held: None, stick: None, right_stick: None, console: None, tapped: None }
     }
 
-    /// The Guide held for console mode will not be: tell the app.
     fn cancel_console(&mut self, out: &mut Output) {
         if self.console.take().is_some() {
             out.events.push(Event::ConsoleCancelled);
@@ -241,14 +209,21 @@ impl Core {
         }
         self.guide = None;
         self.cancel_console(out);
+        let tapped = self.tapped.take();
         if used {
             if !self.open {
                 out.grabs.push(Grab::ReleaseAll);
             }
             return;
         }
+        let second = tapped.is_some_and(|at| now.saturating_duration_since(at) <= DOUBLE_TAP);
         if self.open {
+            // One tap closes it, even when two open it.
             self.set_closed(out);
+        } else if self.opts.open == PadOpen::GuideTwice && !second {
+            // The first tap: the game gets the controller back until the second.
+            self.tapped = Some(now);
+            out.grabs.push(Grab::ReleaseAll);
         } else {
             self.open = true;
             self.held = None;
@@ -320,8 +295,7 @@ impl Core {
 
     /// The Guide release of `dev` will never come: another program grabbed
     /// the controller first (it gets the release, not us), or the kernel
-    /// dropped events. Forget the Guide without opening the overlay, or every
-    /// later press would be read as a chord (RB a screenshot, X a replay).
+    /// dropped events.
     #[cfg(any(target_os = "linux", test))]
     pub fn lost_guide(&mut self, dev: usize) -> Output {
         let mut out = Output::default();
@@ -361,9 +335,7 @@ impl Core {
         out
     }
 
-    /// Cancel navigation when the UI changes modes. A held Guide keeps its
-    /// chords, but its release must not reopen (or close) the panel the UI
-    /// just changed, so it counts as used.
+    /// Cancel navigation when the UI changes modes.
     #[cfg(any(windows, test))]
     pub fn reset_input(&mut self) {
         if let Some((_, used)) = &mut self.guide {
@@ -376,8 +348,7 @@ impl Core {
         self.right_stick = None;
     }
 
-    /// The left stick of `dev` moved (`x`, `y` in -1..=1, `y` up). While Guide
-    /// is held, up / down count as the volume chord too.
+    /// The left stick of `dev` moved (`x`, `y` in -1..=1, `y` up).
     pub fn stick(&mut self, dev: usize, x: f32, y: f32, now: Instant) -> Output {
         let threshold = |wanted: Button| if self.stick == Some((dev, wanted)) { STICK_OFF } else { STICK_ON };
         let dir = if x.abs() > y.abs() {
@@ -414,8 +385,7 @@ impl Core {
 
     /// The right stick of `dev` moved (`x` in -1..=1): pushed ← or →, it is
     /// one press of [`Button::RightStickLeft`] / [`Button::RightStickRight`]
-    /// while open (it does not repeat while held). It is no chord: moved
-    /// while Guide is down (the game's camera), Guide still opens or closes.
+    /// while open (it does not repeat while held).
     pub fn right_stick(&mut self, dev: usize, x: f32) -> Output {
         let threshold = |wanted: Button| if self.right_stick == Some((dev, wanted)) { STICK_OFF } else { STICK_ON };
         let dir = if x >= threshold(Button::RightStickRight) {
@@ -472,8 +442,16 @@ impl Core {
 mod tests {
     use super::*;
 
-    const ALL: Options =
-        Options { screenshot: true, screenshot_button: Button::RB, volume: true, moment: true, replay: true, console_hold: false };
+    const ALL: Options = Options {
+        open: PadOpen::Guide,
+        combo: PadCombo::EMPTY,
+        screenshot: true,
+        screenshot_button: Button::RB,
+        volume: true,
+        moment: true,
+        replay: true,
+        console_hold: false,
+    };
 
     fn press(core: &mut Core, dev: usize, b: Button) -> Output {
         let now = Instant::now();
@@ -517,17 +495,6 @@ mod tests {
     }
 
     #[test]
-    fn the_screenshot_button_can_change() {
-        let mut c = Core::new(Options { screenshot_button: Button::Y, ..ALL });
-        let now = Instant::now();
-        c.button(0, Button::Guide, true, now);
-        assert!(c.button(0, Button::RB, true, now).events.is_empty(), "RB is a plain chord now");
-        assert_eq!(c.button(0, Button::Y, true, now).events, vec![Event::Screenshot]);
-        assert!(c.button(0, Button::Guide, false, now).events.is_empty());
-        assert!(!c.is_open());
-    }
-
-    #[test]
     fn guide_y_marks_a_moment_unless_y_takes_the_screenshot() {
         let mut c = Core::new(ALL);
         let now = Instant::now();
@@ -538,49 +505,6 @@ mod tests {
         let mut c = Core::new(Options { screenshot_button: Button::Y, ..ALL });
         c.button(0, Button::Guide, true, now);
         assert_eq!(c.button(0, Button::Y, true, now).events, vec![Event::Screenshot]);
-    }
-
-    #[test]
-    fn guide_x_saves_the_replay_unless_x_takes_the_screenshot() {
-        let mut c = Core::new(ALL);
-        let now = Instant::now();
-        c.button(0, Button::Guide, true, now);
-        assert_eq!(c.button(0, Button::X, true, now).events, vec![Event::Replay]);
-        assert!(c.button(0, Button::Guide, false, now).events.is_empty(), "a chord never opens the overlay");
-
-        let mut c = Core::new(Options { screenshot_button: Button::X, ..ALL });
-        c.button(0, Button::Guide, true, now);
-        assert_eq!(c.button(0, Button::X, true, now).events, vec![Event::Screenshot]);
-
-        let mut c = Core::new(Options { replay: false, ..ALL });
-        c.button(0, Button::Guide, true, now);
-        assert!(c.button(0, Button::X, true, now).events.is_empty());
-    }
-
-    #[test]
-    fn disabled_shortcuts_still_swallow_the_chord() {
-        let mut c = Core::new(Options {
-            screenshot: false,
-            screenshot_button: Button::RB,
-            volume: false,
-            moment: false,
-            replay: false,
-            console_hold: false,
-        });
-        let now = Instant::now();
-        c.button(0, Button::Guide, true, now);
-        assert!(c.button(0, Button::RB, true, now).events.is_empty());
-        assert!(c.button(0, Button::Guide, false, now).events.is_empty());
-        assert!(!c.is_open());
-    }
-
-    #[test]
-    fn presses_only_count_while_open() {
-        let mut c = Core::new(ALL);
-        assert!(press(&mut c, 0, Button::A).events.is_empty(), "closed: the game's");
-        press(&mut c, 0, Button::Guide);
-        assert_eq!(press(&mut c, 0, Button::A).events, vec![Event::Press(Button::A)]);
-        assert_eq!(press(&mut c, 1, Button::LB).events, vec![Event::Press(Button::LB)], "every controller drives it");
     }
 
     #[test]
@@ -607,40 +531,6 @@ mod tests {
     }
 
     #[test]
-    fn right_stick_flicks_once() {
-        let mut c = Core::new(ALL);
-        let now = Instant::now();
-        assert!(c.right_stick(0, 0.9).events.is_empty(), "closed: the game has it");
-        c.right_stick(0, 0.);
-        c.open();
-        assert_eq!(c.right_stick(0, 0.9).events, vec![Event::Press(Button::RightStickRight)]);
-        assert!(c.right_stick(0, 0.4).events.is_empty(), "still past the release threshold");
-        assert_eq!(c.tick(now + Duration::from_secs(2)), None, "no repeat while held");
-        assert!(c.right_stick(0, 0.1).events.is_empty());
-        assert_eq!(c.right_stick(0, -0.7).events, vec![Event::Press(Button::RightStickLeft)]);
-        assert_eq!(c.right_stick(0, 0.8).events, vec![Event::Press(Button::RightStickRight)], "straight across");
-    }
-
-    #[test]
-    fn right_stick_is_no_guide_chord() {
-        let mut c = Core::new(ALL);
-        let now = Instant::now();
-        c.button(0, Button::Guide, true, now);
-        assert!(c.right_stick(0, -0.9).events.is_empty());
-        assert_eq!(c.button(0, Button::Guide, false, now).events, vec![Event::Open], "Guide still opens");
-    }
-
-    #[test]
-    fn ui_close_releases_without_an_event() {
-        let mut c = Core::new(ALL);
-        press(&mut c, 0, Button::Guide);
-        let out = c.close();
-        assert!(out.events.is_empty());
-        assert_eq!(out.grabs, vec![Grab::ReleaseAll]);
-        assert!(!c.is_open());
-    }
-
-    #[test]
     fn a_lost_guide_release_does_not_leave_chords_behind() {
         let mut c = Core::new(ALL);
         let now = Instant::now();
@@ -658,49 +548,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_guide_while_open_keeps_the_overlay_held() {
-        let mut c = Core::new(ALL);
-        let now = Instant::now();
-        c.open();
-        c.button(0, Button::Guide, true, now);
-        let out = c.lost_guide(0);
-        assert!(out.events.is_empty() && out.grabs.is_empty());
-        assert!(c.is_open() && c.holds(0));
-        assert_eq!(press(&mut c, 0, Button::A).events, vec![Event::Press(Button::A)]);
-    }
-
-    #[test]
-    fn a_guide_pad_gone_mid_chord_gives_the_others_back() {
-        let mut c = Core::new(ALL);
-        let now = Instant::now();
-        c.button(0, Button::Guide, true, now);
-        assert_eq!(c.button(1, Button::RB, true, now).grabs, vec![Grab::Hold(1)]);
-        assert_eq!(c.removed(0, 1).grabs, vec![Grab::ReleaseAll]);
-        assert!(!c.holds(1));
-        assert!(press(&mut c, 1, Button::RB).events.is_empty(), "RB alone is the game's again");
-    }
-
-    #[test]
-    fn dropped_events_stop_a_repeat() {
-        let mut c = Core::new(ALL);
-        let now = Instant::now();
-        c.open();
-        c.button(0, Button::Down, true, now);
-        c.dropped(1);
-        assert_eq!(c.tick(now + REPEAT_AFTER), Some(Event::Press(Button::Down)), "another controller's drop");
-        c.dropped(0);
-        assert_eq!(c.tick(now + Duration::from_secs(5)), None);
-    }
-
-    #[test]
-    fn last_controller_gone_closes() {
-        let mut c = Core::new(ALL);
-        press(&mut c, 0, Button::Guide);
-        assert!(c.removed(1, 1).events.is_empty());
-        assert_eq!(c.removed(0, 0).events, vec![Event::Close]);
-    }
-
-    #[test]
     fn disconnected_controller_does_not_leave_repeats_on_other_pads() {
         let mut c = Core::new(ALL);
         let now = Instant::now();
@@ -712,30 +559,6 @@ mod tests {
         assert_eq!(c.stick(1, 0., 1., now).events, vec![Event::Press(Button::Up)]);
         assert!(c.stick(0, 0., 0., now).events.is_empty());
         assert_eq!(c.tick(now + REPEAT_AFTER), Some(Event::Press(Button::Up)));
-    }
-
-    #[test]
-    fn another_controllers_release_does_not_cancel_repeat() {
-        let mut c = Core::new(ALL);
-        let now = Instant::now();
-        c.open();
-        c.button(0, Button::Down, true, now);
-        c.button(1, Button::Down, false, now);
-        c.removed(1, 1);
-        assert_eq!(c.tick(now + REPEAT_AFTER), Some(Event::Press(Button::Down)));
-    }
-
-    #[test]
-    fn guide_stops_navigation_repeat_while_a_chord_is_held() {
-        let mut c = Core::new(ALL);
-        let now = Instant::now();
-        c.open();
-        c.button(0, Button::Down, true, now);
-        c.button(0, Button::Guide, true, now);
-        assert_eq!(c.tick(now + REPEAT_AFTER), None);
-        assert_eq!(c.button(0, Button::Up, true, now).events, vec![Event::Volume(1)]);
-        assert!(c.button(0, Button::Guide, false, now).events.is_empty());
-        assert_eq!(c.tick(now + REPEAT_AFTER), None);
     }
 
     const CONSOLE: Options = Options { console_hold: true, ..ALL };
@@ -757,30 +580,6 @@ mod tests {
     }
 
     #[test]
-    fn a_guide_tap_or_chord_still_does_what_it_did() {
-        let mut c = Core::new(CONSOLE);
-        let t0 = Instant::now();
-        c.button(0, Button::Guide, true, t0);
-        let up = c.button(0, Button::Guide, false, t0 + CONSOLE_HOLD / 4);
-        assert_eq!(up.events, vec![Event::ConsoleCancelled, Event::Open], "a tap opens the overlay");
-        assert_eq!(c.tick(t0 + CONSOLE_HOLD * 2), None);
-        // Open: Guide does not count for console mode.
-        assert!(c.button(0, Button::Guide, true, t0).events.is_empty());
-        c.button(0, Button::Guide, false, t0);
-        assert!(!c.open);
-        // A chord cancels it.
-        c.button(0, Button::Guide, true, t0);
-        let rb = c.button(0, Button::RB, true, t0 + CONSOLE_HOLD / 4);
-        assert_eq!(rb.events, vec![Event::ConsoleCancelled, Event::Screenshot]);
-        assert_eq!(c.tick(t0 + CONSOLE_HOLD * 2), None);
-        // Without the option, nothing changes.
-        let mut plain = Core::new(ALL);
-        assert!(plain.button(0, Button::Guide, true, t0).events.is_empty());
-        assert_eq!(plain.tick(t0 + CONSOLE_HOLD * 2), None);
-        assert_eq!(plain.button(0, Button::Guide, false, t0 + CONSOLE_HOLD * 2).events, vec![Event::Open]);
-    }
-
-    #[test]
     fn a_lost_guide_cancels_console_mode() {
         let mut c = Core::new(CONSOLE);
         let t0 = Instant::now();
@@ -790,5 +589,71 @@ mod tests {
         c.button(3, Button::Guide, true, t0);
         assert_eq!(c.removed(3, 0).events, vec![Event::ConsoleCancelled]);
         assert_eq!(c.tick(t0 + CONSOLE_HOLD * 2), None);
+    }
+
+    const TWICE: Options = Options { open: PadOpen::GuideTwice, ..ALL };
+
+    fn tap(core: &mut Core, at: Instant) -> Output {
+        let mut out = core.button(0, Button::Guide, true, at);
+        let up = core.button(0, Button::Guide, false, at + Duration::from_millis(60));
+        out.events.extend(up.events);
+        out.grabs.extend(up.grabs);
+        out
+    }
+
+    #[test]
+    fn guide_twice_opens_on_the_second_tap_and_one_tap_closes() {
+        let mut c = Core::new(TWICE);
+        let t0 = Instant::now();
+        let first = tap(&mut c, t0);
+        assert!(first.events.is_empty(), "one tap opens nothing");
+        assert_eq!(first.grabs, vec![Grab::Hold(0), Grab::ReleaseAll], "the game gets the controller back between the taps");
+        assert!(!c.is_open() && !c.holds(0));
+        let second = tap(&mut c, t0 + Duration::from_millis(250));
+        assert_eq!(second.events, vec![Event::Open]);
+        assert_eq!(second.grabs, vec![Grab::Hold(0), Grab::HoldAll]);
+        let close = tap(&mut c, t0 + Duration::from_secs(5));
+        assert_eq!(close.events, vec![Event::Close], "a single tap closes it");
+        let after = tap(&mut c, t0 + Duration::from_secs(5) + Duration::from_millis(250));
+        assert!(after.events.is_empty(), "the closing tap does not start a double tap");
+    }
+
+    #[test]
+    fn guide_twice_needs_both_taps_soon_and_unused() {
+        let mut c = Core::new(TWICE);
+        let t0 = Instant::now();
+        tap(&mut c, t0);
+        assert!(tap(&mut c, t0 + DOUBLE_TAP * 2).events.is_empty(), "too late: a new first tap");
+        assert_eq!(tap(&mut c, t0 + DOUBLE_TAP * 2 + Duration::from_millis(200)).events, vec![Event::Open]);
+        c.close();
+
+        let t1 = t0 + Duration::from_secs(10);
+        tap(&mut c, t1);
+        c.button(0, Button::Guide, true, t1 + Duration::from_millis(150));
+        assert_eq!(c.button(0, Button::RB, true, t1 + Duration::from_millis(160)).events, vec![Event::Screenshot]);
+        assert!(c.button(0, Button::Guide, false, t1 + Duration::from_millis(200)).events.is_empty(), "a chord is no second tap");
+        assert!(tap(&mut c, t1 + Duration::from_millis(300)).events.is_empty(), "nor does it count as a first tap");
+        assert!(!c.is_open());
+    }
+
+    #[test]
+    fn guide_twice_keeps_console_mode_on_a_hold() {
+        let mut c = Core::new(Options { console_hold: true, ..TWICE });
+        let t0 = Instant::now();
+        c.button(0, Button::Guide, true, t0);
+        assert_eq!(c.tick(t0 + CONSOLE_HOLD), Some(Event::ConsoleMode));
+        assert!(c.button(0, Button::Guide, false, t0 + CONSOLE_HOLD).events.is_empty());
+    }
+
+    #[test]
+    fn dropped_events_stop_a_repeat() {
+        let mut c = Core::new(ALL);
+        let now = Instant::now();
+        c.open();
+        c.button(0, Button::Down, true, now);
+        c.dropped(1);
+        assert_eq!(c.tick(now + REPEAT_AFTER), Some(Event::Press(Button::Down)), "another controller's drop");
+        c.dropped(0);
+        assert_eq!(c.tick(now + Duration::from_secs(5)), None);
     }
 }

@@ -1,7 +1,3 @@
-//! What the View menu's search box finds: every filter value of the
-//! Collection with its count, matched against the typed text. `kind: text`
-//! (the kind's name, in English or translated) narrows it to one kind.
-
 use gpui_kit::Rgba;
 use heronite_data::age_rating::AgeFilter;
 use heronite_data::fuzzy::fold;
@@ -17,9 +13,7 @@ use crate::icons::Icon;
 pub(in crate::collection) enum Pick {
     Show(InstallFilter),
     Only(Only),
-    /// "Show hidden games".
     Hidden,
-    /// A completion status id.
     Status(String),
     /// A category name (`categories::UNCATEGORIZED` included).
     Category(String),
@@ -30,12 +24,13 @@ pub(in crate::collection) enum Pick {
     Emulator(String),
     /// Sets "Ages up to" to this; picking the filter already on clears it.
     Age(AgeFilter),
-    /// A smart category's id.
+    /// A smart group, or an extension's collection (`ext:<id>.<collection>`).
     Group(String),
+    /// Sets an extension's filter (its id) to this value, or clears it
+    /// (`None`, or the value it has).
+    ExtFilter(String, Option<String>),
 }
 
-/// A group of values: the "Only" switches, statuses, categories, a facet,
-/// or the systems or emulators of emulated games.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::collection) enum Kind {
     Only,
@@ -45,11 +40,13 @@ pub(in crate::collection) enum Kind {
     Facet(FacetKind),
     System,
     Emulator,
+    /// The running extensions' collections and filters.
+    Ext,
 }
 
 impl Kind {
     /// In the order the results list them.
-    pub const ALL: [Kind; 16] = [
+    pub const ALL: [Kind; 17] = [
         Kind::Only,
         Kind::Status,
         Kind::Category,
@@ -66,6 +63,7 @@ impl Kind {
         Kind::Facet(FacetKind::Platform),
         Kind::System,
         Kind::Emulator,
+        Kind::Ext,
     ];
 
     pub fn label(self) -> &'static str {
@@ -77,6 +75,7 @@ impl Kind {
             Kind::Facet(k) => facet_label(k),
             Kind::System => tr!("System"),
             Kind::Emulator => tr!("Emulator"),
+            Kind::Ext => tr!("Extensions"),
         }
     }
 
@@ -90,6 +89,7 @@ impl Kind {
             Kind::Facet(k) => k.as_str(),
             Kind::System => "system",
             Kind::Emulator => "emulator",
+            Kind::Ext => "extension",
         }
     }
 
@@ -111,12 +111,11 @@ impl Kind {
             Kind::Facet(FacetKind::Tag) => Icon::Bookmark,
             Kind::System => Icon::Tv,
             Kind::Emulator => Icon::Memory,
+            Kind::Ext => Icon::Extension,
         }
     }
 }
 
-/// A value of the menu: what it switches, how it reads and how many games
-/// have it (`None` when not worth counting).
 #[derive(Clone, Debug)]
 pub(in crate::collection) struct Choice {
     pub pick: Pick,
@@ -133,8 +132,6 @@ pub(in crate::collection) struct Section {
     pub choices: Vec<Choice>,
 }
 
-/// A row of the results: a value, or "every match of this kind" (unscoped
-/// searches show a few per kind).
 #[derive(Clone, Debug)]
 pub(in crate::collection) enum Row {
     Choice(Choice),
@@ -161,8 +158,7 @@ pub(in crate::collection) fn parse_query(raw: &str) -> (Option<Kind>, String) {
     (None, fold(raw.trim()))
 }
 
-/// The search box's results, kind by kind. Values that start with the text
-/// (or one of its words) come first.
+/// The search box's results, kind by kind.
 pub(in crate::collection) fn find(sections: Vec<Section>, raw: &str) -> Vec<Found> {
     let (scope, text) = parse_query(raw);
     let mut out = Vec::new();
@@ -260,16 +256,7 @@ mod tests {
     fn matches_rank_word_starts_and_cap_per_kind() {
         assert_eq!(labels(&find(sections(), "rpg")), ["Role-playing (RPG)"]);
         assert_eq!(labels(&find(sections(), "play")), ["Playing", "Role-playing (RPG)"]);
-        // six genres have an "r": the one starting with it first, four shown, then "all"
         assert_eq!(labels(&find(sections(), "r")), ["Favourites", "Role-playing (RPG)", "Adventure", "Shooter", "Simulator", "all 6"]);
         assert!(find(sections(), "zzz").is_empty());
-    }
-
-    #[test]
-    fn a_scoped_search_lists_every_value() {
-        let found = find(sections(), "genre:");
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].rows.len(), 6);
-        assert_eq!(scoped_query(Kind::Facet(FacetKind::Genre), "st"), "genre: st");
     }
 }

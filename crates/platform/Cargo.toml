@@ -7,20 +7,20 @@ description = "What differs between operating systems: processes, files, folders
 
 [dependencies]
 log.workspace = true
-dirs = "6"
-sha2 = "0.10"
+dirs.workspace = true
+sha2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc.workspace = true
 
 # The Notification portal (`flatpak::notify`) and Secret Service / portal keyring (`secret`).
 [target.'cfg(target_os = "linux")'.dependencies]
-ashpd = { version = "0.13", default-features = false, features = ["async-io", "notification"] }
+ashpd = { workspace = true, features = ["async-io", "notification"] }
 oo7 = { version = "0.6", default-features = false, features = ["async-std", "native_crypto"] }
-pollster = "0.4"
+pollster.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { workspace = true, features = [
     "Wdk_System_Threading",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_HumanInterfaceDevice",
@@ -62,27 +62,40 @@ sdl3-sys = { version = "=0.7.2", default-features = false, features = [
     "sdl-hidapi",
 ] }
 # COM interfaces (`.lnk` shortcuts through the shell's ShellLink, DXGI's
-# graphics adapters for the GPU preference) and WinRT (controllers' battery,
-# media controls).
-windows = { version = "0.62", features = [
+# graphics adapters for the GPU preference, Core Audio and WASAPI) and WinRT
+# (controllers' battery, media controls).
+windows = { workspace = true, features = [
     # A packaged app's name (`media`).
     "ApplicationModel",
+    # What is connected by Bluetooth, and whether it is on (`system_status`).
+    "Devices_Bluetooth",
+    "Devices_Enumeration",
     # Xbox controllers' battery (`pad_battery::xbox`).
     "Devices_Power",
+    "Devices_Radios",
     "Foundation_Collections",
     "Gaming_Input",
     # The system media transport controls and their thumbnails (`media`).
     "Media_Control",
+    # The network in use and its signal (`system_status`).
+    "Networking_Connectivity",
     "Storage_Streams",
     "System_Power",
     "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",
     "Win32_Graphics_Dxgi",
+    # The picture of a program (`apps_folder`).
+    "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
+    # The named pipe ffmpeg writes its sound into (`audio::pcm`).
+    "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_UI_Shell",
     "Win32_UI_Shell_PropertiesSystem",
@@ -92,7 +105,7 @@ windows = { version = "0.62", features = [
 windows-core = "0.62"
 
 [dev-dependencies]
-tempfile = "3"
+tempfile.workspace = true
 
 # Its own main: it starts itself again as the programs it stops.
 [[test]]

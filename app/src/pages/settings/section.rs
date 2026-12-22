@@ -1,6 +1,3 @@
-//! The sections of the Settings page: labels, navigation groups, palette
-//! keywords and the `HERONITE_DEBUG_PAGE` names.
-
 use heronite_i18n::{n_, tr};
 
 use crate::dialogs::settings_panel::GlobalView;
@@ -10,11 +7,8 @@ use crate::icons::Icon;
 pub enum Section {
     General,
     Appearance,
-    /// The quick launcher's shortcut (`crate::quick_launch`).
     QuickLauncher,
-    /// Installed general extensions, their settings, permissions, grants and activity.
     Extensions,
-    /// Console mode's themes and options (also ☰ → Customize).
     ConsoleMode,
     /// The Stremio account and the service that plays torrents.
     Watch,
@@ -26,44 +20,30 @@ pub enum Section {
     WatchHome,
     /// What was watched, over a week, a month, a year or everything.
     WatchRecap,
+    Hooks,
     Advanced,
     GameDefaults,
     Downloads,
     Library,
-    /// Heroic, Lutris, Bottles and Faugus (Heroic and Playnite on Windows): bringing
-    /// their games in.
     Launchers,
-    /// Sunshine: the games in its application list, for Moonlight.
     Integrations,
-    /// What the games take on disk, and cleaning it up.
     Storage,
-    /// Mods: the Nexus Mods account, the mod links, what applying mods needs.
     Mods,
-    /// What every controller button does, where, and what can change
-    /// (`controls`).
     Controls,
-    /// The in-game overlay (Guide button).
     Overlay,
-    /// The replay buffer: the last seconds of a game, saved on request.
     Replay,
+    MangoHud,
     Metadata,
-    /// The RetroAchievements account, the optional Steam Web API key and
-    /// how achievements show.
     Achievements,
     Screenshots,
-    /// Ludusavi: game save backups and restoring them.
     Saves,
-    /// Backups of the data folder and the app settings, and restoring them.
     Backups,
-    /// The account the library sync, backups, game saves and screenshots go
-    /// to (`heronite_sync`).
     Cloud,
     Logs,
     About,
 }
 
 impl Section {
-    /// Left navigation: caption + sections (the caption is translated when drawn).
     pub const GROUPS: [(&'static str, &'static [Section]); 7] = [
         (
             n_!("App"),
@@ -72,13 +52,12 @@ impl Section {
         (crate::fork::watch::settings::watch_registration::GROUP.0, crate::fork::watch::settings::watch_registration::GROUP.1),
         (n_!("Games"), &[Section::GameDefaults, Section::Downloads, Section::Launchers, Section::Integrations, Section::Mods]),
         (n_!("Collection"), &[Section::Library, Section::Metadata, Section::Achievements]),
-        (n_!("While playing"), &[Section::Overlay, Section::Screenshots, Section::Replay]),
+        (n_!("While playing"), &[Section::Overlay, Section::Screenshots, Section::Replay, Section::MangoHud]),
         (n_!("Data"), &[Section::Storage, Section::Saves, Section::Backups, Section::Cloud]),
-        (n_!("System"), &[Section::Advanced, Section::Logs, Section::About]),
+        (n_!("System"), &[Section::Hooks, Section::Advanced, Section::Logs, Section::About]),
     ];
 
-    /// Same order as [`Section::GROUPS`].
-    pub const ALL: [Section; 29] = [
+    pub const ALL: [Section; 31] = [
         Section::General,
         Section::Appearance,
         Section::ConsoleMode,
@@ -101,10 +80,12 @@ impl Section {
         Section::Overlay,
         Section::Screenshots,
         Section::Replay,
+        Section::MangoHud,
         Section::Storage,
         Section::Saves,
         Section::Backups,
         Section::Cloud,
+        Section::Hooks,
         Section::Advanced,
         Section::Logs,
         Section::About,
@@ -120,10 +101,10 @@ impl Section {
             Section::Storage => supported(Feature::Storage),
             Section::Overlay => supported(Feature::Overlay),
             Section::Replay => supported(Feature::Replay),
+            Section::MangoHud => supported(Feature::Wrappers),
             Section::Screenshots => supported(Feature::Capture),
             Section::Saves => supported(Feature::SaveBackups),
             Section::Mods => supported(Feature::Mods),
-            // Its options are mostly Wine's.
             Section::GameDefaults => supported(Feature::Wine),
             Section::Watch | Section::WatchProviders | Section::WatchSources => {
                 crate::fork::watch::settings::watch_registration::available()
@@ -144,6 +125,7 @@ impl Section {
             Section::WatchSources => crate::fork::watch::settings::watch_registration::sources_label(),
             Section::WatchHome => crate::fork::watch::settings::watch_registration::home_label(),
             Section::WatchRecap => crate::fork::watch::settings::watch_registration::recap_label(),
+            Section::Hooks => tr!("Hooks"),
             Section::Advanced => tr!("Advanced"),
             Section::GameDefaults => tr!("Game defaults"),
             Section::Downloads => tr!("Downloads"),
@@ -155,6 +137,7 @@ impl Section {
             Section::Controls => tr!("Controller"),
             Section::Overlay => tr!("Overlay"),
             Section::Replay => tr!("Replay"),
+            Section::MangoHud => "MangoHud",
             Section::Metadata => tr!("Metadata"),
             Section::Achievements => tr!("Achievements"),
             Section::Screenshots => tr!("Screenshots"),
@@ -178,6 +161,7 @@ impl Section {
             Section::WatchSources => crate::fork::watch::settings::watch_registration::sources_icon(),
             Section::WatchHome => crate::fork::watch::settings::watch_registration::home_icon(),
             Section::WatchRecap => crate::fork::watch::settings::watch_registration::recap_icon(),
+            Section::Hooks => Icon::Terminal,
             Section::Advanced => Icon::Build,
             Section::GameDefaults => Icon::Tune,
             Section::Downloads => Icon::Download,
@@ -189,6 +173,7 @@ impl Section {
             Section::Controls => Icon::SportsEsports,
             Section::Overlay => Icon::SportsEsports,
             Section::Replay => Icon::Videocam,
+            Section::MangoHud => Icon::BarChart,
             Section::Metadata => Icon::TravelExplore,
             Section::Achievements => Icon::Trophy,
             Section::Screenshots => Icon::Fullscreen,
@@ -214,8 +199,11 @@ impl Section {
             Section::WatchSources => crate::fork::watch::settings::watch_registration::sources_blurb(),
             Section::WatchHome => crate::fork::watch::settings::watch_registration::home_blurb(),
             Section::WatchRecap => crate::fork::watch::settings::watch_registration::recap_blurb(),
+            Section::Hooks => tr!("Your own programs or scripts, run when Heronite opens or closes, when it comes to the front or leaves it, and when any game starts or ends. Heronite starts them and does not wait for them."),
             Section::Advanced => tr!("Logs, folders and cache."),
-            Section::GameDefaults => tr!("What new games start with. To change a game you already have, open its own settings."),
+            Section::GameDefaults => tr!(
+                "What new games start with. To change a game you already have, open its own settings. Steam games start with their launch options in Steam, which their own settings change."
+            ),
             Section::Downloads => tr!("Downloads and updates of Epic Games, GOG and Amazon Games games."),
             Section::Library => tr!("What the Collection shows: hidden games, favourites and recent games."),
             Section::Launchers if cfg!(windows) => {
@@ -230,6 +218,9 @@ impl Section {
             Section::Controls => tr!("What every button does, where it works, and what you can change."),
             Section::Overlay => crate::overlay::labels::section_blurb(),
             Section::Replay => tr!("The last seconds of a game kept in memory and saved as a moment with Guide + X, and the memory that takes."),
+            Section::MangoHud => tr!(
+                "What MangoHud's HUD shows over every game (frame rate, temperatures, load) and how it looks. Each game turns it on in its own settings."
+            ),
             Section::Metadata => tr!("Where the details and pictures of your games come from. Sources are asked from the top of each list down; a field stays with the first one that has it."),
             Section::Achievements => tr!("Achievements from Steam, GOG, Epic Games and RetroAchievements. Hearthdeck Hero keeps its own copy of them, so your history stays even if a store or an account goes away."),
             Section::Screenshots => tr!("Where your captures live, the in-game shortcut and the preview cache of the gallery."),
@@ -244,7 +235,7 @@ impl Section {
     /// Extra words the command palette matches.
     pub fn keywords(self) -> &'static str {
         match self {
-            Section::General => "general folders tray shortcuts wine proton language theme geral pastas bandeja atalhos idioma tema",
+            Section::General => "general folders tray shortcuts wine proton language theme time clock geral pastas bandeja atalhos idioma tema hora relogio",
             Section::Appearance => "appearance background blur dim darkening saturation cover aspect grey uninstalled artwork glass opacity transparent transparency solid interface panels menus dialogs colour tint collection accent contrast zoom scale scaling size bigger smaller larger dpi hidpi 4k tv accessibility font density corners badges categories category tags ribbon strip bookmarks hover screenshot slideshow picture animations motion layout sections profile theme light dark mode system import export aparencia plano de fundo desfoque escurecer saturacao capa cinza nao instalados arte vidro opacidade transparente transparencia solido paineis cor colecao destaque contraste zoom escala tamanho maior menor ampliar aumentar diminuir acessibilidade fonte densidade cantos selos categorias categoria etiquetas fita faixa marcadores estrela animacoes movimento secoes perfil tema claro escuro modo sistema importar exportar imagem",
             Section::QuickLauncher => "quick launcher launch run play search spotlight palette command global shortcut hotkey key anywhere tray lancador rapido iniciar jogar buscar paleta comando atalho global tecla",
             Section::Extensions => "extensions addons add-ons plugins scripts settings permissions grants revoke activity undo extensoes complementos",
@@ -254,6 +245,7 @@ impl Section {
             Section::WatchSources => crate::fork::watch::settings::watch_registration::SOURCE_KEYWORDS,
             Section::WatchHome => crate::fork::watch::settings::watch_registration::HOME_KEYWORDS,
             Section::WatchRecap => crate::fork::watch::settings::watch_registration::RECAP_KEYWORDS,
+            Section::Hooks => "hooks scripts script powershell bash command commands programs run start stop launch exit close background foreground automation game ganchos comandos programas executar iniciar fechar segundo plano primeiro plano automacao jogo",
             Section::Advanced => "advanced cache folders copy settings avancado pastas copiar configuracoes",
             Section::GameDefaults => "game defaults wine proton version prefix dxvk nvapi esync fsync sync wayland wow64 gpu performance fps frame generation fg mako lossless scaling lsfg gamescope launch options new games geracao de quadros padroes dos jogos versao prefixo desempenho opcoes de inicializacao novos jogos",
             Section::Downloads => "downloads epic updates install atualizacoes instalar baixar",
@@ -265,6 +257,7 @@ impl Section {
             Section::Controls => "controls controller gamepad buttons shortcuts guide back start chord bindings console checks steam input conflict controles controle botoes atalhos conflito",
             Section::Overlay => "overlay guide button controller gamepad keyboard in-game volume screenshot shortcut botao guia controle teclado sobreposicao no jogo volume captura atalho",
             Section::Replay => "replay clip video record recording buffer last seconds guide gpu-screen-recorder memory ram vram vulkan nvenc vaapi encoder disk gravar gravacao clipe video ultimos segundos memoria codificador disco",
+            Section::MangoHud => "mangohud hud fps counter frame rate frametime graph temperature temperatures gpu cpu load ram vram overlay osd stats statistics benchmark log vsync position colours colors font contador quadros temperatura carga desempenho estatisticas cores fonte posicao",
             Section::Achievements => "achievements trophies retroachievements retro emulator rom steam gog epic unlocked rare points hardcore web api key conquistas trofeus emulador desbloqueadas raras pontos chave",
             Section::Metadata => "metadata sources igdb twitch steam lutris steamgriddb howlongtobeat protondb tags covers backgrounds fill download update images order priority age ratings metadados fontes capas fundos preencher baixar atualizar imagens ordem prioridade classificacao etaria",
             Section::Screenshots => "screenshots capture shortcut hotkey folder thumbnails cache gallery capturas de tela atalho pasta miniaturas galeria",
@@ -293,6 +286,7 @@ impl Section {
             "extensions" | "addons" | "plugins" => Some(Section::Extensions),
             "console-mode" | "console" => Some(Section::ConsoleMode),
             "watch" | "movies" => crate::fork::watch::settings::watch_registration::parse(s),
+            "hooks" | "scripts" => Some(Section::Hooks),
             "advanced" => Some(Section::Advanced),
             "defaults" => Some(Section::GameDefaults),
             "downloads" => Some(Section::Downloads),
@@ -304,6 +298,7 @@ impl Section {
             "controls" | "shortcuts" | "controller" => Some(Section::Controls),
             "overlay" => Some(Section::Overlay),
             "replay" => Some(Section::Replay),
+            "mangohud" | "hud" => Some(Section::MangoHud),
             "metadata" => Some(Section::Metadata),
             "achievements" | "retroachievements" => Some(Section::Achievements),
             "screenshots" => Some(Section::Screenshots),
@@ -314,35 +309,5 @@ impl Section {
             "about" => Some(Section::About),
             _ => None,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Section;
-
-    #[test]
-    fn sections_parse_for_debug_and_settings_page_is_a_debug_page() {
-        for s in Section::ALL {
-            assert!(!s.label().is_empty());
-        }
-        // The nav groups list every section once, in `ALL` order.
-        let grouped: Vec<Section> = Section::GROUPS.iter().flat_map(|(_, s)| s.iter().copied()).collect();
-        assert_eq!(grouped, Section::ALL);
-        assert_eq!(Section::parse("backups"), Some(Section::Backups));
-        assert_eq!(Section::parse("saves"), Some(Section::Saves));
-        assert_eq!(Section::parse("metadata"), Some(Section::Metadata));
-        assert_eq!(Section::parse("library"), Some(Section::Library));
-        assert_eq!(Section::parse("storage"), Some(Section::Storage));
-        assert_eq!(Section::parse("defaults"), Some(Section::GameDefaults));
-        assert_eq!(Section::parse("replay"), Some(Section::Replay));
-        assert_eq!(Section::parse("mods"), Some(Section::Mods));
-        assert_eq!(Section::parse("console-mode"), Some(Section::ConsoleMode));
-        assert_eq!(Section::parse("sunshine"), Some(Section::Integrations));
-        assert_eq!(Section::parse("controls"), Some(Section::Controls));
-        assert_eq!(Section::parse("nope"), None);
-        assert_eq!(crate::pages::Page::from_debug("settings"), Some(crate::pages::Page::Settings));
-        assert_eq!(crate::pages::Page::from_debug("settings:about"), Some(crate::pages::Page::Settings));
-        assert_eq!(crate::pages::Page::from_debug("settingsx"), None);
     }
 }

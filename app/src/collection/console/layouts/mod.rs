@@ -1,11 +1,3 @@
-//! The layouts a console tab can use (`heronite_data::console_theme::Layout`).
-//! Each lives in its own file with the same three entry points
-//! (`render_<layout>`, `<layout>_pad`, `<layout>_hints`) and its own focus
-//! state (`Nav`; Shelves and Cinema share [`ShelfNav`] and [`shelf_pad`]); a
-//! tab keeps the focus of every layout, so switching a tab's layout and back
-//! finds its place. The shell (`super`) draws the top bar, the hint bar and
-//! the background around them.
-
 mod carousel;
 mod cinema;
 mod dashboard;
@@ -21,7 +13,7 @@ use std::sync::Arc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use heronite_data::console_theme::{GridPanel, HintStyle, Hints, KeptFilters, Layout, TabSpec};
+use heronite_data::console_theme::{GridPanel, HintStyle, Hints, KeptFilters, Layout, TabBar, TabSpec};
 use heronite_data::CollectionGame;
 use heronite_i18n::tr;
 
@@ -65,9 +57,6 @@ pub(super) fn scrim(layout: Layout) -> Scrim {
     }
 }
 
-/// Whether the hint bar floats over the layout and fades in and out
-/// (`Hints::Auto`) instead of taking its room: the screen never moves when it
-/// comes and goes. Spotlight keeps that room clear itself.
 pub(super) fn hints_float(layout: Layout) -> bool {
     let hints = look::theme().controls.hints;
     // Cinema's bar floats over the art whether it fades or stays.
@@ -184,9 +173,6 @@ impl CollectionView {
         let navs = &mut self.console.tab_navs;
         if navs.len() <= tab {
             let theme = look::theme();
-            // The Filters panel's grid of results over a Carousel (a theme
-            // without a Grid) starts from the pill: that is what is on screen,
-            // even when the kept Show disagrees (another theme saved it).
             let grids = theme.tabs.iter().any(|t| t.layout == Layout::Grid);
             let carousels = theme.tabs.iter().any(|t| t.layout == Layout::Carousel);
             let pill_show = if !grids && carousels { carousel::show_for(carousel::Nav::from_kept(kept).filter()) } else { None };
@@ -204,15 +190,6 @@ impl CollectionView {
         &mut navs[tab]
     }
 
-    /// Keeps the Show, Sort and Favourites of tab `tab`'s grid for the next
-    /// time console mode starts (and for the grids not shown yet).
-    ///
-    /// In a theme without a Grid (Minimal), `tab` is the Filters panel's
-    /// grid of results over the tab. Over a Carousel, a new Show also moves
-    /// its pill (when one shows the same games), as the pill is what console
-    /// mode starts on and the results grid is not open then; a new Sort,
-    /// Status or Category leaves the pill alone (Playing included).
-    /// `before`: the grid's Show and Favourites only before the change.
     pub(super) fn keep_grid_filters(&mut self, tab: usize, before: (usize, bool)) {
         let f = self.tab_nav(tab).grid.filters.clone();
         let pill = if (f.show, f.favourites) != before && tab >= look::theme().tabs.len() {
@@ -269,31 +246,23 @@ impl CollectionView {
         }
     }
 
-    /// The tabs of the top bar as the layout on screen draws them:
-    /// Spotlight's pills (they step away while its page has risen), else
-    /// [`kit::tabs`].
     pub(super) fn layout_tabs(&self, names: &[SharedString], active: usize) -> Div {
         match self.spotlight_lift() {
             Some(lift) => spotlight::spotlight_tabs(names, active, lift),
             // Cinema: the same centred pill (in its gold), the tabs around the
             // current one when they would come near the status icons.
-            // Its Library (a Grid tab) keeps the same bar.
             None if look::theme().tabs.iter().any(|t| t.layout == Layout::Cinema) => {
-                let (first, last) = cinema_tab_window(names, active, kit::vw());
+                let (first, last) = cinema_tab_window(names, active, kit::vw(), self.console_status_width());
                 spotlight::spotlight_tabs_in(&names[first..last], active - first, 0., kit::ink(0.72), (first, names.len() - last))
             }
             None => kit::tabs(names, active),
         }
     }
 
-    /// Where Cinema's hint bar starts, design px from the edges: its row of
-    /// covers' (other layouts: `None`, the shell's own).
     pub(super) fn layout_hint_side(&self, window: &Window) -> Option<f32> {
         (self.console_shown_tab().1.layout == Layout::Cinema).then(|| cinema::side(body_width(window)))
     }
 
-    /// The clock of the top bar: Spotlight's larger one (a Carousel with its
-    /// filters in the bar too), else [`kit::clock`].
     pub(super) fn layout_clock(&self) -> Div {
         match self.spotlight_lift() {
             Some(lift) => spotlight::spotlight_clock(lift),
@@ -305,16 +274,11 @@ impl CollectionView {
         }
     }
 
-    /// What a layout puts in the middle of the top bar instead of tabs: a
-    /// single-tab Carousel's filter pills.
     pub(super) fn layout_top_filters(&self) -> Option<Div> {
         let (tab, spec) = self.console_shown_tab();
         (spec.layout == Layout::Carousel && !self.console.results).then(|| self.carousel_bar_pills(tab)).flatten()
     }
 
-    /// Whether the wheel moves along a row of covers (Carousel, and
-    /// Spotlight's and Cinema's row while it has the focus) rather than up
-    /// and down.
     pub(super) fn layout_wheel_row(&self) -> bool {
         let (tab, spec) = self.console_shown_tab();
         match spec.layout {
@@ -325,8 +289,23 @@ impl CollectionView {
         }
     }
 
+    /// Whether the tabs, the name of the one shown or a Carousel's filters are in the middle of the top bar.
+    pub(super) fn tabs_centred(&self) -> bool {
+        let theme = look::theme();
+        if self.layout_top_filters().is_some() {
+            return true;
+        }
+        match theme.interface.tab_bar {
+            TabBar::Title => true,
+            TabBar::Top => {
+                theme.tabs.len() > 1 && (self.spotlight_lift().is_some() || theme.tabs.iter().any(|t| t.layout == Layout::Cinema))
+            }
+            _ => false,
+        }
+    }
+
     /// How far the page of the Spotlight tab on screen has risen (`None` for other layouts).
-    fn spotlight_lift(&self) -> Option<f32> {
+    pub(super) fn spotlight_lift(&self) -> Option<f32> {
         let (tab, spec) = self.console_shown_tab();
         (spec.layout == Layout::Spotlight).then(|| self.console.tab_navs.get(tab).map_or(0., |n| n.spotlight.lift()))
     }
@@ -345,9 +324,6 @@ impl CollectionView {
     }
 }
 
-/// The presses a click on the cover at column `c` of shelf `i` makes, the
-/// focus being on shelf `si` (each shelf keeps its column, `cols`): ↑ ↓ to
-/// the shelf, ← → along it; A when it has the focus already.
 fn shelf_click(si: usize, cols: &[usize], i: usize, c: usize) -> Vec<Pad> {
     let mut pads = pointer::along(si, i, Pad::Up, Pad::Down);
     pads.extend(pointer::along(cols.get(i).copied().unwrap_or(0), c, Pad::Left, Pad::Right));
@@ -359,9 +335,6 @@ fn no_games() -> AnyElement {
     kit::empty(Icon::GridView, tr!("No games yet"), tr!("Add a game from the menu (\u{2630}).")).into_any_element()
 }
 
-/// The columns (of a row of covers) in sight in a row scrolled by `scroll`
-/// px, items `step` design px apart, in a view `view` px wide: from the first
-/// one showing to one more than fit.
 fn in_sight(scroll: Pixels, step: f32, view: Pixels) -> RangeInclusive<usize> {
     let step = f32::from(u(step));
     let first = (-f32::from(scroll) / step).floor().max(0.) as usize;
@@ -373,28 +346,22 @@ fn loads(seen: &RangeInclusive<usize>, i: usize, focus: usize) -> bool {
     seen.contains(&i) || i.abs_diff(focus) <= 2
 }
 
-/// Room the clock (and an activity pill beside it) takes on the right of
-/// Cinema's top bar, and the least space between it and the tabs, design px.
-const CINEMA_STATUS_W: f32 = 46. + 200.;
+/// The bar's end without the status icons: its margin, the clock, and the space around them.
+const CINEMA_CLOCK_W: f32 = 46. + 180.;
 const CINEMA_TABS_CLEAR: f32 = 48.;
 
-/// The tabs `first..last` of Cinema's top bar that fit centred in a window
-/// `vw` design px wide, clear of the status icons on both sides.
-fn cinema_tab_window(names: &[SharedString], active: usize, vw: f32) -> (usize, usize) {
-    let room = vw - 2. * (CINEMA_STATUS_W + CINEMA_TABS_CLEAR) - 2. * 40.;
+fn cinema_tab_window(names: &[SharedString], active: usize, vw: f32, status_w: f32) -> (usize, usize) {
+    let room = vw - 2. * (CINEMA_CLOCK_W + status_w + CINEMA_TABS_CLEAR) - 2. * 40.;
     let widths: Vec<f32> = names.iter().map(|n| kit::text_w(n.chars().count(), 14.5) + 30.).collect();
     kit::fit_row(&widths, 4., active, room)
 }
 
-/// Width of the body, design px: the window's, less the menu's rail when the
-/// theme keeps one on screen (it insets the content).
 pub(in crate::collection::console) fn body_width(window: &Window) -> f32 {
     let rail = super::sidebar::rail_inset().map_or(0., |(_, w)| f32::from(w));
     (f32::from(crate::ui::content_size(window).width) - rail) / kit::scale()
 }
 
 /// Height of the body under the shell's top bar (and above its hint bar), design px.
-/// The hint panel (`controls.hintStyle: panel`) takes no room: it sits over the corner.
 fn body_height(window: &Window, hints: bool) -> f32 {
     /// Height of the shell's top bar and hint bar around the body, design px.
     const TOP_BAR: f32 = 76.;
@@ -403,8 +370,6 @@ fn body_height(window: &Window, hints: bool) -> f32 {
     f32::from(crate::ui::content_size(window).height) / kit::scale() - TOP_BAR - if bar { HINT_BAR } else { 0. }
 }
 
-/// The `k` most recently played games, newest first (never-played ones
-/// follow, by title).
 fn top_recent(games: &[Arc<CollectionGame>], k: usize) -> Vec<Arc<CollectionGame>> {
     let order = |a: &&Arc<CollectionGame>, b: &&Arc<CollectionGame>| {
         b.last_played.cmp(&a.last_played).then_with(|| heronite_data::organize::title_order(a, b))
@@ -418,8 +383,6 @@ fn top_recent(games: &[Arc<CollectionGame>], k: usize) -> Vec<Arc<CollectionGame
     v.into_iter().cloned().collect()
 }
 
-/// A focused column in each of a layout's shelves (kept when moving
-/// between shelves) and the glide of each shelf, left and right.
 #[derive(Default)]
 pub(crate) struct ShelfLines {
     cols: Vec<usize>,
@@ -444,8 +407,6 @@ impl ShelfLines {
         self.sync_with(shelves, false);
     }
 
-    /// [`Self::sync`]; `more`: a shelf the theme cut ends with a "View all"
-    /// tile, one more column.
     fn sync_with(&mut self, shelves: &[Shelf], more: bool) {
         self.fit(shelves.len());
         for ((col, anchor), s) in self.cols.iter_mut().zip(&self.anchors).zip(shelves) {
@@ -464,8 +425,6 @@ impl ShelfLines {
     }
 }
 
-/// The columns of `shelf`: its covers, and its "View all" tile when `more`
-/// and the theme's limit cut it.
 fn columns(shelf: &Shelf, more: bool) -> usize {
     shelf.keys.len() + usize::from(more && shelf.cut())
 }
@@ -474,10 +433,7 @@ fn columns(shelf: &Shelf, more: bool) -> usize {
 pub(crate) struct ShelfNav {
     pub shelf: usize,
     lines: ShelfLines,
-    /// The shelves, up and down.
     shelves: Glide,
-    /// Where the last move came from (x: -1 left, 1 right; y: -1 up, 1
-    /// down), so the focused game's text slides in from that side.
     from: (f32, f32),
     /// Counts the moves (part of the slide's id: every move replays it).
     moves: u64,
@@ -490,9 +446,6 @@ impl Default for ShelfNav {
 }
 
 impl ShelfNav {
-    /// Keeps the focus on the (non-empty) `shelves`, which end with a "View
-    /// all" tile when the theme cut them: the focused game (the last one of
-    /// the shelf while that tile has the focus) and whether the tile has it.
     fn sync_more(&mut self, shelves: &[Shelf]) -> (SharedString, bool) {
         self.shelf = self.shelf.min(shelves.len() - 1);
         self.lines.sync_with(shelves, true);
@@ -503,10 +456,6 @@ impl ShelfNav {
 }
 
 impl CollectionView {
-    /// A press in a layout of shelves: ← → along a shelf, ↑ ↓ between shelves
-    /// (the focused one rises to the top, its cover in sight with a peek of
-    /// the next ones), A / X on the game, Y the search. `nav` picks the
-    /// layout's focus.
     fn shelf_pad(
         &mut self,
         tab: usize,
@@ -570,10 +519,6 @@ impl CollectionView {
         true
     }
 
-    /// A on a shelf's "View all" tile (its surface, for an extension's shelf with
-    /// one): the Library (or the results grid of
-    /// a theme without one) with the filters that show the same games, the
-    /// most recently played first.
     fn console_open_shelf(&mut self, shelf: &Shelf, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some((ext_id, surface)) = &shelf.surface {
             self.open_ext_surface_by_name(ext_id, surface, serde_json::json!({}), cx);
@@ -620,8 +565,6 @@ mod tests {
         assert_eq!(columns(&shelf(20, 28), true), 21);
         assert_eq!(columns(&shelf(20, 28), false), 20);
         assert_eq!(columns(&shelf(5, 5), true), 5);
-        // The focus may rest on "View all", one past the covers, and comes
-        // back to the last cover when the tile goes away.
         let mut lines = ShelfLines::default();
         lines.sync_with(&[shelf(20, 28)], true);
         lines.cols[0] = 20;
@@ -638,7 +581,6 @@ mod tests {
         let cols = [2, 0, 5];
         assert_eq!(shelf_click(0, &cols, 0, 2), [Pad::A]);
         assert_eq!(shelf_click(0, &cols, 0, 4), [Pad::Right, Pad::Right]);
-        // Down to shelf 2, which keeps its column 5, then left to 3.
         assert_eq!(shelf_click(0, &cols, 2, 3), [Pad::Down, Pad::Down, Pad::Left, Pad::Left]);
         assert_eq!(shelf_click(2, &cols, 1, 0), [Pad::Up]);
     }

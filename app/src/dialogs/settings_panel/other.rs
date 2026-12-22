@@ -1,8 +1,3 @@
-//! "Performance" tab: what is on screen (overlays), the replay of a game (on
-//! or off, `replay`), the FPS limit, frame generation, the image (gamescope,
-//! Wine's FSR) and system tweaks while playing. Heroic's Other and Gamescope
-//! tabs.
-
 use crate::icons::Icon;
 use crate::ui::controls::{icon_button_sm, row, toggle, ButtonKind};
 use gpui_kit::prelude::*;
@@ -47,16 +42,18 @@ impl SettingsPanel {
                 cx,
             ));
         }
-        r.child(self.mangohud_row(disabled, cx))
+        let mangohud = self.mangohud_row(disabled, cx);
+        if self.steam_mangohud_offered() && self.flag("showMangohud", false) {
+            r.child(crate::ui::controls::with_sub_rows(mangohud, vec![self.steam_mangohud_row(disabled, cx)]))
+        } else {
+            r.child(mangohud)
+        }
     }
 
-    /// MangoHud's switch, with an eye button before it while it is on: shown
-    /// or hidden when the game starts.
     fn mangohud_row(&self, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
         let on = self.flag("showMangohud", false);
         let hidden = on && self.flag(KEY_MANGOHUD_HIDDEN, false);
-        let help =
-            if hidden { self.mangohud_hidden_help() } else { tr!("FPS, frame times, temperatures and load (needs MangoHud)").to_string() };
+        let help = self.mangohud_help(hidden);
         let eye = on.then(|| {
             let (ic, label, tip) = if hidden {
                 (Icon::VisibilityOff, tr!("Hidden"), tr!("Starts hidden. Click to show it when the game starts."))
@@ -86,6 +83,21 @@ impl SettingsPanel {
         }
     }
 
+    /// The MangoHud row's description: it is missing (games start without it), or what shows it when
+    /// it starts hidden, or where what it shows is chosen.
+    pub(super) fn mangohud_help(&self, hidden: bool) -> String {
+        if !self.mangohud_installed && self.steam.is_some() {
+            // Steam runs `mangohud %command%`: without it the game does not start.
+            tr!("Not installed: Steam cannot start the game while it is on. Settings → MangoHud installs it.").into()
+        } else if !self.mangohud_installed {
+            tr!("Not installed: games start without it. Settings → MangoHud installs it.").into()
+        } else if hidden {
+            self.mangohud_hidden_help()
+        } else {
+            tr!("FPS, frame times, temperatures and load; Settings → MangoHud chooses which").into()
+        }
+    }
+
     /// What shows MangoHud when it starts hidden: the in-game overlay can
     /// for the games Heronite starts, not for Steam's.
     pub(super) fn mangohud_hidden_help(&self) -> String {
@@ -96,7 +108,6 @@ impl SettingsPanel {
         }
     }
 
-    /// Wine's own FSR upscaling in fullscreen, with its sharpness.
     fn fsr_rows(&self, mut r: Rows, cx: &mut Context<Self>) -> Rows {
         r = r.child(self.toggle_row(
             "fsr",
@@ -151,7 +162,6 @@ impl SettingsPanel {
         r
     }
 
-    /// `PROTON_PREFER_SDL` (Proton only).
     pub(super) fn sdl_row(&self, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
         self.toggle_row(
             "prefer-sdl",

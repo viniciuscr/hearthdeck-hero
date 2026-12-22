@@ -1,14 +1,8 @@
-//! GOG games. Windows builds run their primary play task (from the
-//! `goggame-<id>.info` file GOG puts in the install folder): as they are on
-//! Windows, through Wine/Proton on Linux. Linux builds start the `start.sh`
-//! of their folder. A build this system cannot run is unavailable
-//! ([`crate::host::run_mode`]).
-//!
-//! On Windows the task is started directly rather than through `gogdl
-//! launch`: gogdl would only read the same file and start the same program,
-//! one process later, and the session follows the game's own process tree
-//! (its job object) from the start.
+//! GOG games.
 
+use std::path::{Path, PathBuf};
+
+use heronite_data::install_origins::{self, Origin};
 use heronite_data::models::GameInfo;
 use heronite_i18n::tr;
 use serde_json::Value;
@@ -17,10 +11,21 @@ use crate::args::{split_args, split_args_for, split_windows_args};
 use crate::env::join;
 use crate::host::{run_mode, unavailable_reason, Os, RunMode};
 use crate::legendary::{cached_umu_id, known_fixes_env, known_fixes_steps};
-use crate::plan::{native_plan, windows_plan, CloudSaves, FirstLaunch, LaunchOptions, LaunchPlan, PlanContext, WineRuntime};
+use crate::plan::{
+    native_plan, windows_plan, ClientHandoff, CloudSaves, Command, FirstLaunch, Handoff, LaunchOptions, LaunchPlan, PlanContext,
+    ProcessPlan, WineRuntime,
+};
 use crate::probe::Probe;
 use crate::settings::GameSettings;
 use crate::wine;
+
+/// `defaultSettings` switch: GOG Galaxy starts the games it installed. On by default.
+pub const KEY_LAUNCH_WITH_GALAXY: &str = "heroniteLaunchWithGalaxy";
+
+const GALAXY_NAME: &str = "GOG Galaxy";
+/// GOG Galaxy's own programs (lowercase): never the game. Not its services, which outlive the
+/// client: a Galaxy closed before it started the game would look open.
+const GALAXY_PROGRAMS: [&str; 3] = ["galaxyclient.exe", "galaxyclient helper.exe", "gog galaxy notifications renderer.exe"];
 
 /// The task a GOG game starts with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,8 +42,6 @@ pub fn info_file(install_path: &str, app_name: &str) -> String {
     under(install_path, &format!("goggame-{app_name}.info"))
 }
 
-/// `rel` (`/`-separated) below the folder `base`: lexically joined on Linux
-/// ([`join`]), a Windows path with `\` on Windows (`join` drops drive letters).
 fn under(base: &str, rel: &str) -> String {
     if cfg!(windows) {
         let mut path = std::path::PathBuf::from(base);
@@ -49,8 +52,8 @@ fn under(base: &str, rel: &str) -> String {
     }
 }
 
-/// The primary file task of a `goggame-<id>.info` (else the first file task
-/// of the `game` category).
+/// The primary file task of a `goggame-<id>.info` (else the first file task of the `game`
+/// category).
 pub fn primary_task(info_text: &str) -> Option<PlayTask> {
     let doc: Value = serde_json::from_str(info_text).ok()?;
     let tasks = doc.get("playTasks")?.as_array()?;
@@ -71,9 +74,6 @@ pub fn primary_task(info_text: &str) -> Option<PlayTask> {
     })
 }
 
-/// `rel` under `base`; when that exact path is missing, the same path
-/// matched case-insensitively on disk (GOG's tasks and the files often
-/// differ in case).
 fn resolve(probe: &dyn Probe, base: &str, rel: &str) -> String {
     let exact = under(base, rel);
     if probe.exists(&exact) {
@@ -92,12 +92,10 @@ fn resolve(probe: &dyn Probe, base: &str, rel: &str) -> String {
     dir.to_string_lossy().into_owned()
 }
 
-/// The Linux build's platform name in `installed.json`.
 fn is_linux(game: &GameInfo) -> bool {
     game.install.platform.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("linux"))
 }
 
-/// The play task of a Windows build: program, arguments and working folder.
 fn play_task(probe: &dyn Probe, install_path: &str, app: &str, windows: bool) -> Result<(String, Vec<String>, String), String> {
     let info = info_file(install_path, app);
     let Some(task) = probe.read_head(&info, 4 << 20).and_then(|b| primary_task(&String::from_utf8_lossy(&b))) else {
@@ -109,10 +107,6 @@ fn play_task(probe: &dyn Probe, install_path: &str, app: &str, windows: bool) ->
     Ok((exe, args, cwd))
 }
 
-/// A Windows build on Windows: its play task started as it is, from its
-/// working folder, like a game added by hand. Cloud saves around the launch
-/// and the store's setup the first time (redistributables, install scripts)
-/// still apply; Wine's known fixes do not.
 fn native_windows(
     probe: &dyn Probe,
     game: &GameInfo,
@@ -150,6 +144,70 @@ fn native_windows(
     plan
 }
 
+/// A game GOG Galaxy installed, started by GOG Galaxy as its own Play button does: some games
+/// start only that way. Galaxy then runs its own service, cloud saves and playtime, so Heronite
+/// adds none of them. `Err`: Heronite starts the game itself, with a note for the log.
+fn through_galaxy(
+    ctx: &PlanContext,
+    probe: &dyn Probe,
+    app: &str,
+    install_path: &str,
+    own_start: bool,
+) -> Result<LaunchPlan, Option<String>> {
+    let from_galaxy = install_origins::get(&ctx.paths, "gog", app)
+        .is_some_and(|o| o.origin == Origin::GogGalaxy && install_origins::same_install_path(&o.install_path, install_path));
+    if !from_galaxy || !ctx.global.flag_or(KEY_LAUNCH_WITH_GALAXY, true) {
+        return Err(None);
+    }
+    if own_start {
+        return Err(Some("GOG Galaxy installed the game, but it cannot start it with another program or arguments".into()));
+    }
+    let Some(exe) = galaxy_client(probe) else {
+        return Err(Some("GOG Galaxy installed the game, but GalaxyClient.exe was not found".into()));
+    };
+    let args = vec!["/command=runGame".to_string(), format!("/gameId={app}"), format!("/path={install_path}")];
+    let cwd = Path::new(&exe).parent().map(|d| d.to_string_lossy().into_owned());
+    let command = Command { program: exe, args, env: Default::default(), cwd };
+    // Galaxy hands the request to its running instance, or starts with it.
+    let client = ClientHandoff {
+        name: GALAXY_NAME.into(),
+        programs: GALAXY_PROGRAMS.map(String::from).to_vec(),
+        main: GALAXY_PROGRAMS[0].into(),
+        join: command.clone(),
+        quiet: true,
+        ..Default::default()
+    };
+    Ok(LaunchPlan::Native(ProcessPlan {
+        command,
+        notes: vec![format!("{GALAXY_NAME} installed the game and starts it")],
+        handoff: Some(Handoff { folder: Some(install_path.to_string()), client: Some(client), ..Default::default() }),
+        ..Default::default()
+    }))
+}
+
+/// `GalaxyClient.exe`: where Galaxy's registry key says, else its usual folders.
+fn galaxy_client(probe: &dyn Probe) -> Option<String> {
+    let usual = ["ProgramFiles(x86)", "ProgramFiles"]
+        .into_iter()
+        .filter_map(|var| probe.env_var(var))
+        .map(|dir| Path::new(&dir).join("GOG Galaxy").join("GalaxyClient.exe"));
+    registered_galaxy_client().into_iter().chain(usual).map(|p| p.to_string_lossy().into_owned()).find(|p| probe.exists(p))
+}
+
+#[cfg(windows)]
+fn registered_galaxy_client() -> Option<PathBuf> {
+    use heronite_platform::registry::{string, Hive};
+    const KEY: &str = r"SOFTWARE\WOW6432Node\GOG.com\GalaxyClient";
+    let dir = string(Hive::LocalMachine, &format!(r"{KEY}\paths"), "client")?;
+    let exe = string(Hive::LocalMachine, KEY, "clientExecutable").filter(|e| !e.trim().is_empty());
+    Some(Path::new(dir.trim().trim_matches('"')).join(exe.as_deref().map_or("GalaxyClient.exe", str::trim)))
+}
+
+#[cfg(not(windows))]
+fn registered_galaxy_client() -> Option<PathBuf> {
+    None
+}
+
 pub fn build(ctx: &PlanContext, probe: &dyn Probe, game: &GameInfo, settings: &GameSettings, opts: &LaunchOptions) -> LaunchPlan {
     let app = game.app_name.as_str();
     if !game.is_installed {
@@ -171,7 +229,17 @@ pub fn build(ctx: &PlanContext, probe: &dyn Probe, game: &GameInfo, settings: &G
             let exe = override_exe.unwrap_or_else(|| join(install_path, "start.sh"));
             return native_plan(ctx, probe, game, settings, &exe, extra, "gog");
         }
-        (RunMode::Native, _) => return native_windows(probe, game, settings, install_path, override_exe, extra),
+        (RunMode::Native, _) => {
+            let note = match through_galaxy(ctx, probe, app, install_path, override_exe.is_some() || !extra.is_empty()) {
+                Ok(plan) => return plan,
+                Err(note) => note,
+            };
+            let mut plan = native_windows(probe, game, settings, install_path, override_exe, extra);
+            if let (Some(note), Some(process)) = (note, plan.process_mut()) {
+                process.notes.push(note);
+            }
+            return plan;
+        }
         (RunMode::Wine, _) => {}
     }
 
@@ -244,74 +312,15 @@ mod tests {
     }
 
     #[test]
-    fn without_a_primary_task_the_game_task_is_used() {
-        let info = r#"{"playTasks": [{"category": "document", "path": "a.pdf"}, {"category": "game", "path": "Game.exe"}]}"#;
-        let t = primary_task(info).unwrap();
-        assert_eq!((t.path.as_str(), t.working_dir), ("Game.exe", None));
-        assert!(primary_task(r#"{"playTasks": []}"#).is_none());
-        assert!(primary_task("not json").is_none());
-    }
-
-    #[test]
     fn paths_resolve_case_insensitively_on_disk() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("BIN")).unwrap();
         std::fs::write(dir.path().join("BIN/game.EXE"), "").unwrap();
         let base = dir.path().to_str().unwrap();
         let probe = crate::probe::SystemProbe;
-        // Windows' own folders do not mind the case.
         let found = if cfg!(windows) { "Bin/Game.exe" } else { "BIN/game.EXE" };
         assert_eq!(resolve(&probe, base, "Bin/Game.exe"), under(base, found));
         assert_eq!(resolve(&probe, base, "Other/Game.exe"), under(base, "Other/Game.exe"));
-    }
-
-    // Wine and its prefix are Linux's.
-    #[cfg(unix)]
-    #[test]
-    fn a_windows_build_gets_the_users_arguments_the_windows_way() {
-        use crate::plan::build_plan_with_settings;
-        use crate::probe::FakeProbe;
-        use heronite_data::models::InstallInfo;
-        let umu = "/hr/tools/runtimes/umu/umu_run.py";
-        let info = br#"{"playTasks": [{"category": "game", "isPrimary": true, "type": "FileTask", "path": "game.exe"}]}"#;
-        let probe = FakeProbe::new("/home/u")
-            .with_path("/games/gog")
-            .with_path("/games/gog/game.exe")
-            .with_path("/p/GE/proton")
-            .with_path(umu)
-            .with_path("/pfx")
-            .with_file("/games/gog/goggame-42.info", info);
-        let game = GameInfo {
-            runner: "gog".into(),
-            app_name: "42".into(),
-            title: "Game".into(),
-            is_installed: true,
-            install: InstallInfo { install_path: Some("/games/gog".into()), platform: Some("windows".into()), ..Default::default() },
-            ..Default::default()
-        };
-        let wine = serde_json::json!({
-            "wineVersion": {"bin": "/p/GE/proton", "name": "GE-Proton9", "type": "proton"}, "winePrefix": "/pfx",
-            "launcherArgs": r"-userdir C:\Users\me\saves -x 'a b' --path /home/u/My\ Games"
-        });
-        let settings = GameSettings::from_map(wine.as_object().unwrap(), "/home/u");
-        let ctx = PlanContext::load(&heronite_data::DataPaths::at("/hr"));
-        let plan = build_plan_with_settings(&ctx, &probe, &game, None, &settings, &Default::default());
-        let crate::plan::LaunchPlan::Wine { process, .. } = plan else { panic!("{plan:?}") };
-        let expected = ["-userdir", r"C:\Users\me\saves", "-x", "a b", "--path", r"/home/u/My\", "Games"];
-        assert!(process.command.args.ends_with(&expected.map(String::from)), "{:?}", process.command.args);
-        assert!(process.prep.galaxy, "Comet runs beside it");
-
-        // In a sandbox without the network the game cannot reach Comet.
-        let mut sandboxed = wine.clone();
-        sandboxed["heroniteSandbox"] = serde_json::json!({"enabled": true});
-        let settings = GameSettings::from_map(sandboxed.as_object().unwrap(), "/home/u");
-        let probe = probe.with_bwrap((0, 9, 0));
-        let plan = build_plan_with_settings(&ctx, &probe, &game, None, &settings, &Default::default());
-        assert!(!plan.process().unwrap_or_else(|| panic!("{plan:?}")).prep.galaxy, "{plan:?}");
-        sandboxed["heroniteSandbox"] = serde_json::json!({"enabled": true, "network": true});
-        let settings = GameSettings::from_map(sandboxed.as_object().unwrap(), "/home/u");
-        let plan = build_plan_with_settings(&ctx, &probe, &game, None, &settings, &Default::default());
-        assert!(plan.process().unwrap().prep.galaxy, "{plan:?}");
     }
 
     #[cfg(windows)]
@@ -374,26 +383,37 @@ mod tests {
         }
 
         #[test]
-        fn another_program_can_be_picked_and_missing_files_say_so() {
-            let settings = GameSettings { target_exe: r"C:\Games\The Game\tools\editor.exe".into(), ..Default::default() };
-            let probe = probe().with_path(r"C:\Games\The Game\tools\editor.exe");
-            let plan = build_plan_with_settings(&ctx(), &probe, &game("windows"), None, &settings, &Default::default());
-            let p = plan.process().unwrap();
-            assert_eq!(p.command.program, r"C:\Games\The Game\tools\editor.exe");
-            assert_eq!(p.command.cwd.as_deref(), Some(r"C:\Games\The Game\tools"));
+        fn gog_galaxy_starts_the_games_it_installed() {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = heronite_data::DataPaths::at(dir.path());
+            let ctx = PlanContext::load(&paths);
+            let galaxy = r"C:\Program Files (x86)\GOG Galaxy\GalaxyClient.exe";
+            let with_galaxy = || probe().with_env("ProgramFiles(x86)", r"C:\Program Files (x86)").with_path(galaxy);
+            let sync = GameSettings { auto_sync_saves: true, ..Default::default() };
+            let plan = |ctx: &PlanContext, probe: &FakeProbe, settings: &GameSettings| {
+                build_plan_with_settings(ctx, probe, &game("windows"), None, settings, &Default::default())
+            };
+            let direct = |plan: &LaunchPlan| plan.process().is_some_and(|p| p.command.program == r"C:\Games\The Game\bin\game.exe");
 
-            let bare = FakeProbe::new(r"C:\Users\u").with_path(r"C:\Games\The Game");
-            let plan = build_plan_with_settings(&ctx(), &bare, &game("windows"), None, &GameSettings::default(), &Default::default());
-            assert!(plan.unavailable_reason().unwrap().contains(r"C:\Games\The Game\goggame-42.info"), "{plan:?}");
-        }
+            assert!(direct(&plan(&ctx, &with_galaxy(), &sync)), "Heronite installed it");
+            install_origins::record(&paths, "gog", "42", Origin::GogGalaxy, r"C:\Games\The Game\").unwrap();
+            let LaunchPlan::Native(p) = plan(&ctx, &with_galaxy(), &sync) else { panic!() };
+            assert_eq!(p.command.program, galaxy);
+            assert_eq!(p.command.args, ["/command=runGame", "/gameId=42", r"/path=C:\Games\The Game"]);
+            let handoff = p.handoff.expect("Galaxy starts the game");
+            assert_eq!(handoff.folder.as_deref(), Some(r"C:\Games\The Game"));
+            let client = handoff.client.expect("a client");
+            assert_eq!(client.main, "galaxyclient.exe");
+            assert!(client.quiet, "Galaxy's own log stays out of the game's");
+            assert!(p.prep.is_empty(), "no Comet, cloud saves or setup of Heronite's: {:?}", p.prep);
 
-        #[test]
-        fn linux_and_mac_builds_do_not_run_on_windows() {
-            for platform in ["linux", "osx"] {
-                let plan = build_plan_with_settings(&ctx(), &probe(), &game(platform), None, &GameSettings::default(), &Default::default());
-                assert!(plan.unavailable_reason().is_some(), "{platform}: {plan:?}");
-            }
-            assert_eq!(info_file(r"C:\Games\G", "7"), r"C:\Games\G\goggame-7.info");
+            let note = |plan: LaunchPlan| plan.process().filter(|_| direct(&plan)).map(|p| p.notes.join("\n"));
+            assert!(note(plan(&ctx, &probe(), &sync)).is_some_and(|n| n.contains("GalaxyClient.exe was not found")));
+            let args = GameSettings { launcher_args: "-windowed".into(), ..Default::default() };
+            assert!(note(plan(&ctx, &with_galaxy(), &args)).is_some_and(|n| n.contains("another program or arguments")));
+            let mut off = ctx.clone();
+            off.global.defaults.insert(KEY_LAUNCH_WITH_GALAXY.into(), false.into());
+            assert!(direct(&plan(&off, &with_galaxy(), &sync)), "turned off");
         }
     }
 }

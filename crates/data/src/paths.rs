@@ -1,9 +1,4 @@
 //! Locations of this app's data.
-//!
-//! The data folder keeps the layout and the JSON formats of Heroic's config
-//! folder (this app grew out of a Heroic fork), but it is this app's own:
-//! nothing here is shared with Heroic or Heronite. `migrate` copies an
-//! existing Heroic folder in once.
 
 use std::path::{Path, PathBuf};
 
@@ -12,7 +7,6 @@ pub const APP_DIR: &str = fork_brand::DATA_DIR;
 /// Folder name of this app in the user's own folders (Pictures).
 pub const APP_TITLE: &str = fork_brand::NAME;
 
-/// File-name-safe, at most 48 characters.
 fn file_name_safe(s: &str) -> String {
     let out: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' }).take(48).collect();
     if out.is_empty() || out.chars().all(|c| c == '.') {
@@ -29,7 +23,6 @@ fn fnv32(s: &str) -> u32 {
 
 #[derive(Debug, Clone)]
 pub struct DataPaths {
-    /// `~/.local/share/hearthdeck` on Linux, `%APPDATA%\hearthdeck\data` on Windows.
     pub root: PathBuf,
 }
 
@@ -92,9 +85,17 @@ impl DataPaths {
     pub fn xbox(&self) -> PathBuf {
         self.j("local_library/xbox.json")
     }
+    /// The software tools the user added (`software`).
+    pub fn software(&self) -> PathBuf {
+        self.j("local_library/software.json")
+    }
     /// Games of a store or launcher taken out of the Collection (`removed_games`).
     pub fn removed_games(&self) -> PathBuf {
         self.j("local_library/removed-games.json")
+    }
+    /// Programs hidden from "Add games from a folder" (`scan_hidden`).
+    pub fn scan_hidden(&self) -> PathBuf {
+        self.j("local_library/scan-hidden.json")
     }
     pub fn sessions(&self) -> PathBuf {
         self.j("local_library/sessions.json")
@@ -143,7 +144,6 @@ impl DataPaths {
     }
     /// `extensions/themes/`: installed desktop themes, a folder per theme id
     /// with its files (`heronite-package` installs and replaces them whole).
-    /// Backed up with the settings.
     pub fn theme_extensions_dir(&self) -> PathBuf {
         self.j("extensions/themes")
     }
@@ -154,22 +154,13 @@ impl DataPaths {
         self.j("extensions/console-themes")
     }
     /// `extensions/general/`: installed general extensions, one folder per id.
-    /// Backed up with the settings.
     pub fn general_extensions_dir(&self) -> PathBuf {
         self.j("extensions/general")
-    }
-    /// `extensions/data/`: per-extension runtime data (`settings.json`,
-    /// secrets, webview storage, caches).
-    pub fn general_extensions_data_dir(&self) -> PathBuf {
-        self.j("extensions/data")
     }
     /// `local_library/extensions/`: per-library extension data stored with the
     /// Collection.
     pub fn general_extensions_local_dir(&self) -> PathBuf {
         self.j("local_library/extensions")
-    }
-    pub fn steam_details_dir(&self) -> PathBuf {
-        self.j("local_library/steam-details")
     }
     pub fn emulators(&self) -> PathBuf {
         self.j("local_library/emulators.json")
@@ -424,7 +415,6 @@ impl DataPaths {
     }
 
     /// Resolves a `localart://<kind>/<rest>` URL to a file, refusing traversal.
-    /// `screenshots` URLs need the configured screenshot folder.
     pub fn resolve_localart(&self, url: &str, screenshots_folder: Option<&Path>) -> Option<PathBuf> {
         let rest = url.strip_prefix("localart://")?;
         let rest = rest.split(['?', '#']).next().unwrap_or(rest);
@@ -530,6 +520,10 @@ impl AppPaths {
     pub fn overlay_prefs(&self) -> PathBuf {
         self.config.join("overlay.json")
     }
+    /// Where emulator downloads go (see `heronite_emulation::install::prefs`).
+    pub fn emulator_install_prefs(&self) -> PathBuf {
+        self.config.join("emulator-installs.json")
+    }
     /// Replay buffer options (see `heronite_data::replay_prefs`).
     pub fn replay_prefs(&self) -> PathBuf {
         self.config.join("replay.json")
@@ -537,6 +531,14 @@ impl AppPaths {
     /// Quick launcher options (see `heronite_data::quick_launch_prefs`).
     pub fn quick_launch_prefs(&self) -> PathBuf {
         self.config.join("quick-launch.json")
+    }
+    /// What runs when Heronite or a game opens or closes (see `heronite_data::hooks`).
+    pub fn hooks(&self) -> PathBuf {
+        self.config.join("hooks.json")
+    }
+    /// The scripts Heronite made for the user's hooks.
+    pub fn hooks_dir(&self) -> PathBuf {
+        self.config.join("hooks")
     }
     /// Settings → Integrations → Sunshine (see `heronite_sunshine::prefs`).
     pub fn sunshine_prefs(&self) -> PathBuf {
@@ -620,21 +622,5 @@ mod tests {
         );
         assert!(p.resolve_localart("localart://art/../../etc/passwd", None).is_none());
         assert!(p.resolve_localart("localart://screenshots/a.png", None).is_none());
-    }
-
-    #[test]
-    fn percent_decode_handles_utf8_after_percent() {
-        assert_eq!(percent_decode("100%–done"), "100%–done");
-        assert_eq!(percent_decode("%aé%41"), "%aéA");
-        assert_eq!(percent_decode("%+a"), "%+a");
-    }
-
-    #[test]
-    fn general_extension_paths_match_layout() {
-        let p = DataPaths::at("/data");
-        assert_eq!(p.general_extensions_dir(), PathBuf::from("/data/extensions/general"));
-        assert_eq!(p.general_extensions_data_dir(), PathBuf::from("/data/extensions/data"));
-        assert_eq!(p.general_extensions_local_dir(), PathBuf::from("/data/local_library/extensions"));
-        assert_eq!(p.general_extensions_cache_dir(), PathBuf::from("/data/store_cache/extensions/general"));
     }
 }

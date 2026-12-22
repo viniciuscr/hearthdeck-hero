@@ -1,13 +1,12 @@
-//! Long-lived services shared by pages, dialogs and the Collection. They are
-//! GPUI entities kept in a global, created on first use.
-
 pub mod achievements;
 pub mod clients;
 pub mod compression;
 pub mod downloads;
+pub mod emulator_installs;
 pub mod extensions;
 pub mod game_folders;
 pub mod hidden_lock;
+pub mod hooks;
 pub mod install_health;
 pub mod launch_blocker;
 pub mod launcher_imports;
@@ -16,6 +15,7 @@ pub mod proton_setup;
 pub mod replay;
 pub mod script_install;
 pub mod session;
+pub mod software;
 pub mod steam_library;
 pub mod steam_watch;
 pub mod sunshine;
@@ -36,14 +36,12 @@ pub use themes::{themes, themes_started};
 struct DownloadsGlobal(Entity<Downloads>);
 impl Global for DownloadsGlobal {}
 
-/// The Epic service when something started it already (read-only callers
-/// that must not start it, e.g. the command palette's listing).
+/// The Epic service when something started it already (read-only callers that must not start it, e.g. the command palette's listing).
 pub fn downloads_started(cx: &App) -> Option<Entity<Downloads>> {
     cx.try_global::<DownloadsGlobal>().map(|g| g.0.clone())
 }
 
-/// The Epic service: download queue, account, library refresh and game
-/// operations (see [`Downloads`]).
+/// The Epic service: download queue, account, library refresh and game operations (see [`Downloads`]).
 pub fn downloads(cx: &mut App) -> Entity<Downloads> {
     if let Some(g) = cx.try_global::<DownloadsGlobal>() {
         return g.0.clone();
@@ -57,8 +55,7 @@ pub fn downloads(cx: &mut App) -> Entity<Downloads> {
 struct LauncherImportsGlobal(Entity<launcher_imports::LauncherImports>);
 impl Global for LauncherImportsGlobal {}
 
-/// The other launchers' games (created, and its first look started, on
-/// first use).
+/// The other launchers' games (created, and its first look started, on first use).
 pub fn launcher_imports(cx: &mut App) -> Entity<launcher_imports::LauncherImports> {
     if let Some(g) = cx.try_global::<LauncherImportsGlobal>() {
         return g.0.clone();
@@ -104,6 +101,24 @@ pub fn xbox_library(cx: &mut App) -> Entity<xbox_library::XboxLibrary> {
     entity
 }
 
+struct SoftwareGlobal(Entity<software::Software>);
+impl Global for SoftwareGlobal {}
+
+/// The user's software tools when something read them already.
+pub fn software_started(cx: &App) -> Option<Entity<software::Software>> {
+    cx.try_global::<SoftwareGlobal>().map(|g| g.0.clone())
+}
+
+/// The user's software tools (read on first use).
+pub fn software(cx: &mut App) -> Entity<software::Software> {
+    if let Some(g) = cx.try_global::<SoftwareGlobal>() {
+        return g.0.clone();
+    }
+    let entity = cx.new(|cx| software::Software::new(DataPaths::detect(), cx));
+    cx.set_global(SoftwareGlobal(entity.clone()));
+    entity
+}
+
 /// The Epic service if something already created it.
 pub fn try_downloads(cx: &App) -> Option<Entity<Downloads>> {
     cx.try_global::<DownloadsGlobal>().map(|g| g.0.clone())
@@ -130,7 +145,6 @@ pub fn clients(cx: &mut App) -> Entity<clients::Clients> {
 struct InstallHealthGlobal(Entity<install_health::InstallHealth>);
 impl Global for InstallHealthGlobal {}
 
-/// The install health cache when already started.
 pub fn install_health_started(cx: &App) -> Option<Entity<install_health::InstallHealth>> {
     cx.try_global::<InstallHealthGlobal>().map(|g| g.0.clone())
 }

@@ -95,7 +95,7 @@ On atomic desktops (Bazzite, Silverblue, Kinoite), add the [COPR repo file](http
 
 #### ❄️ NixOS and Nix
 
-Run it from the flake (it builds from source the first time):
+Run it from the flake. Nix asks whether to use Heronite's binary cache; without it, the first run builds the app from source:
 
 ```bash
 nix run github:RafaelGoulartB/Heronite
@@ -106,9 +106,14 @@ On NixOS, add the flake as an input and its module:
 ```nix
 imports = [ inputs.heronite.nixosModules.default ];
 programs.heronite.enable = true;
+# Optional: download the built package instead of compiling it.
+nix.settings = {
+  substituters = [ "https://heronite.cachix.org" ];
+  trusted-public-keys = [ "heronite.cachix.org-1:MZ92ZIg83F/JKIuREz6mKZrsyGP3+oGCIdPV31yIgaA=" ];
+};
 ```
 
-`nix flake update` and a rebuild install new versions. The overlay, Home Manager, the package's options, and the note on native Linux games (`programs.nix-ld`) are in [`packaging/nix`](packaging/nix/README.md).
+`nix flake update` and a rebuild install new versions. More on the binary cache (when it is used, and other ways to add it), the overlay, Home Manager, the package's options, and the note on native Linux games (`programs.nix-ld`) are in [`packaging/nix`](packaging/nix/README.md).
 
 </details>
 
@@ -138,22 +143,25 @@ The Windows files are not code-signed yet, so SmartScreen may warn about them: c
 ## Stores and launchers
 
 - **Epic Games, GOG, and Amazon Games:** log in and install, update, repair, or move games from one download queue. On Windows, games from their official launchers come in without downloading again.
-- **itch.io:** log in with an API key; the games your account bought or claimed come in, and you install, update, and uninstall them from the same download queue, through butler, itch.io's own tool. Windows-only games run under Wine/Proton on Linux.
+- **itch.io:** log in with an API key; the games your account bought or claimed come in, and you install, update, and uninstall them from the same download queue, through butler, itch.io's own tool. When a game has several files, you choose which one to install, can keep more than one, and pick the one Play starts. Windows-only games run under Wine/Proton on Linux.
 - **Steam:** your library comes in by itself, no login needed.
 - **Xbox and PC Game Pass (Windows):** Microsoft Store and Game Pass games show up in your Collection, launch from Heronite, and count their play time.
 - **Battle.net, EA app, Ubisoft Connect, and Rockstar Games:** their games join your Collection, through the store's own app on Windows and in its own Wine prefix on Linux. Connect your EA account on the EA app's page to also see the EA games you own that are not installed.
 - **Other launchers:** import and sync games from Heroic, Lutris, Bottles, and Faugus on Linux, and from Heroic and Playnite on Windows (Settings → Other launchers).
 - **Games you already have:** add one by hand, or a whole folder at once.
+- **Software:** keep OBS, a mod manager, or a controller mapper one click away in the ☰ menu. Pick them from the programs Heronite finds on your PC (Start menu and Microsoft Store apps on Windows; `.desktop` entries, Flatpak and Snap included, on Linux) or add any other, and list them in the library too if you want.
 
 ## Configure and play
 
 - **Wine and Proton (Linux):** per-game version and prefix, DXVK, gamescope, FPS limit, DLSS/FSR upgrades, Winetricks, and frame generation: [MAKO FG](https://github.com/eugeniosegala/MAKO), free and downloaded by Heronite when you pick it, or Lossless Scaling through lsfg-vk.
 - **Wine Manager (Linux):** download Proton-CachyOS, GE-Proton, and other builds, and manage prefixes.
 - **Launching:** scripts before and after, programs alongside (like trainers), and presets to reuse.
+- **Hooks:** your own scripts or programs when Heronite opens, closes, comes to the front or leaves it, and when any game starts or ends (Settings → Hooks).
 - **Sandbox (Linux):** run untrusted games without network or access to your home folder.
-- **Emulators:** detected by themselves or added with RetroArch cores, with ROM scanning and save states.
+- **Emulators:** detected by themselves, installed from inside Heronite (AppImage, Flatpak, your distribution's packages, winget or Scoop), or added with RetroArch cores, with ROM scanning and save states.
 - **GOG achievements without GOG Galaxy:** [Comet](https://github.com/imLinguin/comet) runs beside GOG games on Windows and Linux, so what they unlock counts on your GOG account and shows over the game as it happens.
 - **In-game overlay:** volume, screenshots and notes over the game; Linux also has live FPS limits and can show or hide MangoHud. Windows supports windowed/borderless games, with Ctrl+Shift+G or an XInput controller's Back+Start ([limits](docs/WINDOWS-MIGRATION.md#-in-game-overlay)).
+- **MangoHud (Linux):** choose what its HUD shows over every game (frame rate, frame times, temperatures, load) and how it looks, with a live preview and presets (Settings → MangoHud). When MangoHud is missing, Heronite installs it with your distribution's package manager or shows the command. Game defaults → MangoHud → Also in Steam games puts it in Steam games too, whose launch options Steam keeps: each gets it once, and starting hidden or shown follows the defaults.
 - **Replay (Linux):** save the last seconds of play with Guide + X, recorded by [gpu-screen-recorder](https://git.dec05eba.com/gpu-screen-recorder/about/).
 
 <table>
@@ -198,7 +206,7 @@ A controller-first layout for the couch or a TV. Turn it on from the ☰ menu, t
 ## Make it yours
 
 - **Appearance:** dark or light, accent colour, fonts, density, and a background picture.
-- **Language:** English, Portuguese (Brazil), Spanish, German, French, Chinese (Simplified), Russian, and Turkish.
+- **Language:** English, Portuguese (Brazil), Spanish, German, French, Chinese (Simplified), Russian, Turkish, and Polish.
 - **Saves and backups:** Ludusavi save backups after each session (and, if you choose, every 15 minutes to 2 hours while you play), and scheduled Collection backups.
 - **Sync:** status, ratings, notes, and play time stay the same across your PCs or both sides of a dual boot, through a shared folder or a cloud account ([rclone](https://rclone.org/)), which can also keep your backups, saves, and screenshots.
 - **Storage:** see what your games take on each disk and clean up leftovers.

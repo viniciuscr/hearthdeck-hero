@@ -1,8 +1,3 @@
-//! The Collection without the mouse: the search shortcuts (Ctrl F, `/`,
-//! typing a letter on the list), the search field's own keys (Esc, ↓, Enter)
-//! and the list's moves (arrows, Home / End, Page Up / Down), with Space and
-//! Shift picking several games.
-
 use gpui_kit::component::input::{Enter, Escape, MoveDown};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -38,8 +33,6 @@ fn nav_of(key: &str) -> Option<Nav> {
     })
 }
 
-/// The text a key types to start a search from the list: one letter or
-/// digit, without Ctrl, Alt or Super (Space and punctuation have other uses).
 fn search_char(ks: &Keystroke) -> Option<&str> {
     let m = &ks.modifiers;
     if m.control || m.alt || m.platform || m.function {
@@ -52,8 +45,6 @@ fn search_char(ks: &Keystroke) -> Option<&str> {
 }
 
 impl CollectionView {
-    /// Nothing floats over the Collection's list (dialog, menu, palette,
-    /// screenshots) and it is on screen.
     pub(super) fn list_free(&self) -> bool {
         self.page == crate::pages::Page::Collection
             && !crate::console::active()
@@ -68,8 +59,6 @@ impl CollectionView {
         self.search_input.read(cx).focus_handle(cx).is_focused(window)
     }
 
-    /// Puts the keyboard in the search field; `text` replaces what is typed,
-    /// otherwise the text is selected so typing replaces it.
     fn focus_search(&mut self, text: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.search_input.update(cx, |s, cx| {
             match text {
@@ -92,22 +81,13 @@ impl CollectionView {
         }
     }
 
-    /// `?` where nothing is being typed (the list, a page, the Settings
-    /// sections): the keyboard shortcuts. True when the key was used.
     pub(super) fn shortcuts_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let ks = &ev.keystroke;
         let m = &ks.modifiers;
         if ks.key_char.as_deref() != Some("?") || m.control || m.alt || m.platform {
             return false;
         }
-        let floating = crate::console::active()
-            || self.dialog.is_some()
-            || self.context_menu.is_some()
-            || self.open_menu.is_some()
-            || self.palette_open()
-            || self.shots.is_open();
-        let typing = !self.focus_handle.is_focused(window) && window.focused(cx).is_some() && !self.settings_nav_focused(window, cx);
-        if floating || typing {
+        if self.keys_taken() || self.typing(window, cx) {
             return false;
         }
         cx.stop_propagation();
@@ -115,15 +95,32 @@ impl CollectionView {
         true
     }
 
-    /// The keyboard shortcuts dialog (`?`, the palette).
+    /// Console mode is on, or a dialog, a menu, the palette or the
+    /// screenshot viewer is up: the keys are theirs.
+    pub(super) fn keys_taken(&self) -> bool {
+        crate::console::active()
+            || self.dialog.is_some()
+            || self.context_menu.is_some()
+            || self.open_menu.is_some()
+            || self.palette_open()
+            || self.shots.is_open()
+    }
+
+    /// A field (the search, a page's or a dialog's) has the keyboard;
+    /// Settings' list of sections does not count.
+    pub(super) fn typing(&self, window: &Window, cx: &App) -> bool {
+        !self.focus_handle.is_focused(window) && window.focused(cx).is_some() && !self.settings_nav_focused(window, cx)
+    }
+
+    /// The keyboard shortcuts dialog (`?`, the palette), with the running
+    /// extensions' shortcuts last.
     pub(super) fn open_shortcuts(&mut self, cx: &mut Context<Self>) {
-        self.open_dialog(cx.new(|_| crate::dialogs::shortcuts::ShortcutsDialog::new()), cx);
+        let ext: Vec<(String, String)> =
+            super::ext_keys::current().iter().map(|b| (format!("{} \u{b7} {}", b.label, b.ext_name), b.key_label())).collect();
+        self.open_dialog(cx.new(|_| crate::dialogs::shortcuts::ShortcutsDialog::new(ext)), cx);
         cx.notify();
     }
 
-    /// Ctrl F anywhere in the Collection, `/` or a letter typed on the list:
-    /// the search field (Ctrl F on the Settings page: its section search).
-    /// True when the key was used.
     pub(super) fn search_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let ks = &ev.keystroke;
         let m = &ks.modifiers;
@@ -155,11 +152,6 @@ impl CollectionView {
         true
     }
 
-    /// Esc in the search field: the first empties it, the next one gives the
-    /// keyboard back to the list (where a third clears the selected game).
-    /// In a field of a page, the first Esc leaves the field (the Settings
-    /// search is emptied first) and the next one the page
-    /// (`CollectionView::page_escape`).
     pub(super) fn search_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         let page_field = self.page != crate::pages::Page::Collection
             && self.dialog.is_none()
@@ -205,9 +197,6 @@ impl CollectionView {
         cx.notify();
     }
 
-    /// Enter in the search field: the selected game when it is among the
-    /// results (else the first result) gets what its big button does, Play
-    /// or Install (`enter_primary`).
     pub(super) fn search_enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
         if !self.search_focused(window, cx) {
             cx.propagate();
@@ -224,10 +213,6 @@ impl CollectionView {
         cx.notify();
     }
 
-    /// The list's moves: arrows, Home / End and Page Up / Down move the
-    /// selected game (↑ on the first row goes to the search); with Shift they
-    /// pick every game from where the selection started. Space picks or drops
-    /// the selected game. True when the key was used.
     pub(super) fn list_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.list_free() || !self.focus_handle.is_focused(window) {
             return false;
@@ -283,8 +268,6 @@ impl CollectionView {
         }
     }
 
-    /// Shift with a move: the games from the selection's start to `to`
-    /// replace those the last Shift move picked (games picked otherwise stay).
     fn extend_selection(&mut self, from: Option<SharedString>, to: SharedString) {
         let order = self.shown_keys();
         let anchor = self.sel.anchor.clone().filter(|a| order.contains(a)).or(from).unwrap_or_else(|| to.clone());

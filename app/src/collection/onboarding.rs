@@ -18,8 +18,6 @@ use heronite_i18n::tr;
 
 pub(super) struct OnboardingGlue {
     state: Onboarding,
-    /// What the dialog asked for, in order; run on the next render (it needs
-    /// the window).
     pending: Vec<(Step, Action)>,
     /// The step to show again once back from where the dialog led.
     resume: Option<Step>,
@@ -66,9 +64,6 @@ impl CollectionView {
         if let Some(step) = step {
             view.update(cx, |d, cx| d.show(step, cx));
         }
-        // Closed once, however (Close, Esc, a click outside, on the way to
-        // where a step leads): the bulb leaves the header, the command
-        // palette still opens it. Only `self.dialog` holds the dialog.
         cx.observe_release(&view, |this, _, cx| {
             if !this.onboarding.state.hidden {
                 this.onboarding.state.hidden = true;
@@ -80,9 +75,6 @@ impl CollectionView {
         self.open_dialog(view, cx);
     }
 
-    /// The one time it opens by itself: after the first load, or, on a new
-    /// setup, once the first games arrive (the empty Collection's welcome
-    /// already asks where they come from).
     pub(super) fn maybe_open_onboarding(&mut self, cx: &mut Context<Self>) {
         let state = &self.onboarding.state;
         if state.shown || state.hidden || self.dialog.is_some() || crate::console::active() || crate::env::flag("HERONITE_NO_ONBOARDING") {
@@ -96,7 +88,7 @@ impl CollectionView {
         self.open_onboarding(cx);
     }
 
-    /// Runs what the dialog asked for. Called on every render.
+    /// Runs what the dialog asked for.
     pub(super) fn sync_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(step) = self.onboarding.resume {
             let back = self.page == crate::pages::Page::Collection
@@ -123,11 +115,12 @@ impl CollectionView {
         if matches!(action, Action::Page(_) | Action::Stores | Action::Settings(_) | Action::Palette | Action::Console) {
             self.onboarding.resume = Some(step);
         }
+        // The tour shows Heronite's own pages.
         match action {
-            Action::Page(page) => self.navigate(page, window, cx),
+            Action::Page(page) => self.navigate_own(page, window, cx),
             Action::Stores => {
                 let page = self.pages.stores_page();
-                self.navigate(page, window, cx);
+                self.navigate_own(page, window, cx);
             }
             Action::AddGame => {
                 self.open_add_game(window, cx);

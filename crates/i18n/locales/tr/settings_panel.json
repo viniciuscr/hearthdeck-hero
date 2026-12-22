@@ -445,7 +445,6 @@
   "Experimental": "Deneysel",
   "Extra gamescope options": "Ek gamescope seçenekleri",
   "FPS counter": "FPS sayacı",
-  "FPS, frame times, temperatures and load (needs MangoHud)": "FPS, kare süreleri, sıcaklıklar ve yük (MangoHud gerekli)",
   "On, starts hidden": "Açık, gizli başlar",
   "Shown": "Gösteriliyor",
   "Shows when the game starts. Click to start it hidden.": "Oyun başlarken görünür. Gizli başlatmak için tıklayın.",
@@ -466,7 +465,7 @@
   "Integer scaling": "Tam sayı ölçekleme",
   "Keep the computer awake": "Bilgisayarı uyanık tut",
   "Keep the mouse in the game": "Fareyi oyun sınırları içinde tut",
-  "Less CPU overhead in busy games. Fsync is the fastest where the kernel has it.": "Yoğun oyunlarda işlemciye daha az yük bindirir. Çekirdek destekliyorsa Fsync en hızlı seçenektir.",
+  "Auto lets the runner choose. NTSync needs kernel and runner support.": "Otomatik modda çalıştırıcı seçer. NTSync için çekirdek ve çalıştırıcı desteği gerekir.",
   "Like --backend sdl": "Örneğin --backend sdl",
   "More detail in the game's log, for troubleshooting": "Sorunları gidermek için oyun loguna daha fazla ayrıntı ekler",
   "On screen": "Ekranda",
@@ -599,5 +598,8 @@
   "Screen {n} (main)": "Ekran {n} (ana)",
   "Applies the next time the window opens. Screens are numbered from left to right. If the screen is not connected, the window opens where it was left.": "Pencere bir sonraki açılışında uygulanır. Ekranlar soldan sağa numaralandırılır. Ekran bağlı değilse pencere son bulunduğu konumda açılır.",
   "Applies the next time the window opens.": "Pencere bir sonraki açılışında uygulanır.",
-  "A screen that is not connected": "Bağlı olmayan bir ekran"
+  "A screen that is not connected": "Bağlı olmayan bir ekran",
+  "Restore default": "Varsayılana dön",
+  "Steam launch command": "Steam başlatma komutu",
+  "What Play runs for Steam games, to start them with another Steam client, such as Aurora. {token} is the game's Steam ID.": "Oyna'nın Steam oyunları için çalıştırdığı komut; onları Aurora gibi başka bir Steam istemcisiyle başlatmak için. {token}, oyunun Steam kimliğidir."
 }

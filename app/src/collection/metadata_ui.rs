@@ -1,13 +1,9 @@
-//! Collection hooks of the metadata / game-settings dialogs: openers (the
-//! "Update metadata" dialog included), the hub's events (reload, the toast of
-//! a finished one-click update), the idle auto-fill and the debug dialogs.
-
 use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_i18n::{tr, trn};
-use heronite_metadata::{BulkArgs, BulkItem, BulkProgress, JobKind, UpdateMode};
+use heronite_metadata::{BulkArgs, BulkItem, BulkProgress, JobKind, JobTally, UpdateMode};
 
 use super::{CollectionView, ToastAction};
 use crate::dialogs::covers::CoversDialog;
@@ -17,9 +13,12 @@ use crate::dialogs::metadata::MetadataDialog;
 use crate::dialogs::metadata_update::hub::{hub, HubEvent, HubGlobal, MetadataHub};
 use crate::dialogs::metadata_update::{words, MetadataUpdate, UpdateGames};
 
+fn metadata_review_message(tally: &JobTally) -> Option<String> {
+    let problems = words::problems(tally);
+    (problems > 0).then(|| trn!(problems, "Check the metadata result for {n} game", "Check the metadata results for {n} games"))
+}
+
 impl CollectionView {
-    /// Creates the metadata hub (service, bulk job, idle fill) and wires its
-    /// events. Called once from `CollectionView::new`.
     pub(super) fn init_metadata(&self, window: &mut Window, cx: &mut Context<Self>) {
         let hub_entity = cx.new(|cx| MetadataHub::new(self.data_paths.clone(), cx));
         cx.set_global(HubGlobal(hub_entity.clone()));
@@ -74,21 +73,18 @@ impl CollectionView {
             return;
         }
         let t = p.tally();
-        let problems = words::problems(&t);
         if t.updated > 0 {
             self.show_toast(trn!(t.updated, "Updated {n} game", "Updated {n} games"), false, cx);
             if p.can_undo {
                 self.toast_action = Some(ToastAction::UndoMetadata);
             }
-        } else if problems > 0 {
-            self.show_toast(trn!(problems, "{n} game was not found", "{n} games were not found"), false, cx);
+        } else if let Some(message) = metadata_review_message(&t) {
+            self.show_toast(message, false, cx);
         } else {
             self.show_toast(tr!("Nothing new for these games"), false, cx);
         }
     }
 
-    /// Fills the metadata of games that have none right away (new games
-    /// arrived), instead of waiting for the idle fill.
     pub(super) fn fill_metadata_now(&self, cx: &mut Context<Self>) {
         if cx.has_global::<HubGlobal>() {
             hub(cx).update(cx, |h, cx| h.schedule_idle(Duration::ZERO, cx));
@@ -99,8 +95,6 @@ impl CollectionView {
         self.lib.as_ref()?.get(key).cloned()
     }
 
-    /// "Get more sources", or the installer of a file
-    /// (`dialogs/extensions`).
     pub(super) fn open_sources(&mut self, request: SourcesRequest, window: &mut Window, cx: &mut Context<Self>) {
         let view = match request {
             SourcesRequest::Gallery { pick } => cx.new(|cx| ExtensionsDialog::gallery(pick, window, cx)),
@@ -193,26 +187,19 @@ impl CollectionView {
         (!words.is_empty()).then(|| words.join(", "))
     }
 
-    /// The games the dialog offers: the selection (when `selection`), the
-    /// games on screen and the whole Collection, with their covers.
     fn update_games(&self, selection: bool) -> Option<UpdateGames> {
         let lib = self.lib.clone()?;
         let shown = self.groups.iter().flat_map(|g| g.cards.iter()).filter_map(|c| lib.get(&c.key)).map(|g| bulk_item(g)).collect();
         let selected: Vec<BulkItem> = if selection { self.selected_games().iter().map(|g| bulk_item(g)).collect() } else { Vec::new() };
-        let covers =
-            lib.games.iter().filter_map(|g| self.cover_chains.get(g.key.as_str()).map(|chain| (g.metadata_key(), chain.clone()))).collect();
         Some(UpdateGames {
             selected: (!selected.is_empty()).then_some(selected),
             shown,
             all: lib.games.iter().map(|g| bulk_item(g)).collect(),
             filters: self.filters_in_words(),
-            covers,
+            art: self.art.clone(),
         })
     }
 
-    /// "Update metadata": on the selection when `selection` and games are
-    /// selected, else on the games on screen; straight to the running job's
-    /// results when one runs.
     pub(super) fn open_metadata_update(
         &mut self,
         selection: bool,
@@ -327,5 +314,21 @@ pub(super) fn bulk_item(g: &heronite_data::CollectionGame) -> BulkItem {
         runner: if g.runner == "zoom" { "sideload".into() } else { g.runner.clone() },
         title: g.title.clone(),
         steam_app_id: g.steam_app_id.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::metadata_review_message;
+    use heronite_metadata::JobTally;
+
+    #[test]
+    fn metadata_review_message_counts_all_outcomes_that_need_attention() {
+        let tally = JobTally { no_change: 3, skipped: 2, stopped: 1, ..JobTally::default() };
+        assert_eq!(metadata_review_message(&tally), None);
+        let offline = JobTally { offline: 1, ..tally };
+        assert_eq!(metadata_review_message(&offline).as_deref(), Some("Check the metadata result for 1 game"));
+        let mixed = JobTally { not_found: 1, to_review: 2, failed: 3, offline: 4, ..tally };
+        assert_eq!(metadata_review_message(&mixed).as_deref(), Some("Check the metadata results for 10 games"));
     }
 }

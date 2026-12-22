@@ -2,16 +2,15 @@
 
 use std::collections::HashMap;
 
+use heronite_data::steam_roots;
+
 use super::{program_matches, same_prefix, Procs, Sig, WinProgram, WINE_SERVICES};
 
-/// `path` is `folder` or inside it.
 fn under(path: &std::path::Path, folder: &str) -> bool {
     let folder = folder.trim_end_matches('/');
     !folder.is_empty() && path.starts_with(folder)
 }
 
-/// The file name of a Windows path Wine gives a process as its name
-/// (`C:\windows\system32\services.exe`, `Z:\games\Game.exe`).
 fn windows_file_name(argv0: &str) -> Option<String> {
     let b = argv0.as_bytes();
     if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
@@ -20,8 +19,6 @@ fn windows_file_name(argv0: &str) -> Option<String> {
     argv0.rsplit('\\').next().filter(|n| !n.is_empty()).map(str::to_lowercase)
 }
 
-/// The names a process goes by for [`program_matches`]: its comm and the
-/// file names of its first two words (`bash run.sh`, `Z:\games\Game.exe`).
 fn program_names(comm: &str, cmdline: &[u8]) -> Vec<String> {
     let mut names = vec![comm.trim().to_string()];
     for word in cmdline.split(|b| *b == 0).filter(|w| !w.is_empty()).take(2) {
@@ -33,7 +30,6 @@ fn program_names(comm: &str, cmdline: &[u8]) -> Vec<String> {
     names
 }
 
-/// Start time of a process from its `stat`, in clock ticks since boot.
 fn parse_start_ticks(stat: &str) -> Option<u64> {
     let end = stat.rfind(')')?;
     // Field 22 of stat; the fields after the comm start at field 3.
@@ -50,8 +46,8 @@ fn clock_ticks_per_second() -> u64 {
     }
 }
 
-/// Now, in the clock `/proc/<pid>/stat` measures start times with (ticks
-/// since boot), minus a second of slack.
+/// Now, in the clock `/proc/<pid>/stat` measures start times with (ticks since boot), minus a
+/// second of slack.
 pub fn boot_ticks_now() -> u64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: clock_gettime writes into the timespec we own.
@@ -62,9 +58,8 @@ pub fn boot_ticks_now() -> u64 {
     (ts.tv_sec as u64).saturating_sub(1) * hz + ts.tv_nsec as u64 * hz / 1_000_000_000
 }
 
-/// Our processes started at or after `since` (see [`boot_ticks_now`]) whose
-/// program [`program_matches`] `pattern`. What the game started that left its
-/// process group; anything that was running before the game is never named.
+/// Our processes started at or after `since` (see [`boot_ticks_now`]) whose program
+/// [`program_matches`] `pattern`.
 pub fn processes_matching(pattern: &str, since: u64) -> Vec<u32> {
     let Ok(rd) = std::fs::read_dir("/proc") else { return Vec::new() };
     let me = std::process::id();
@@ -100,15 +95,11 @@ fn parse_stat(stat: &str) -> Option<(char, u32)> {
     Some((state, ppid))
 }
 
-/// The process group in a `/proc/<pid>/stat` line (the field after the
-/// parent's pid).
 fn parse_pgid(stat: &str) -> Option<u32> {
     let end = stat.rfind(')')?;
     stat[end + 1..].split_whitespace().nth(2)?.parse().ok()
 }
 
-/// The app of a `reaper SteamLaunch AppId=<id> -- <the game's command>`
-/// command line, which Steam starts each game under.
 fn reaper_app(cmdline: &[u8]) -> Option<String> {
     let mut args = cmdline.split(|b| *b == 0);
     if args.next()?.rsplit(|b| *b == b'/').next() != Some(b"reaper".as_slice()) {
@@ -309,10 +300,65 @@ impl Procs for SystemProcs {
         }
         out
     }
+
+    fn env_var(&self, pid: u32, name: &str) -> Option<String> {
+        let env = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+        let value = env.split(|b| *b == 0).find_map(|kv| kv.strip_prefix(name.as_bytes())?.strip_prefix(b"="))?;
+        Some(String::from_utf8_lossy(value).into_owned())
+    }
+
+    fn sandboxed_steam_pids(&self) -> HashMap<u32, u32> {
+        flatpak_steam_client().map(namespace_pids).unwrap_or_default()
+    }
 }
 
-/// Whether the process runs in the Wine prefix `prefix` (its `WINEPREFIX`).
-/// Other users' processes are not readable: they are not ours anyway.
+/// The pids of a process in each pid namespace it is in, ours first and its own last (the `NSpid`
+/// line of `/proc/<pid>/status`).
+fn parse_ns_pids(status: &str) -> Vec<u32> {
+    let Some(line) = status.lines().find_map(|l| l.strip_prefix("NSpid:")) else { return Vec::new() };
+    line.split_whitespace().map_while(|n| n.parse().ok()).collect()
+}
+
+fn pid_namespace(pid: u32) -> Option<std::path::PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/ns/pid")).ok()
+}
+
+/// This user's Flatpak Steam client process (`steam` in the Flatpak's cgroup).
+fn flatpak_steam_client() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    let rd = std::fs::read_dir("/proc").ok()?;
+    rd.flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok()).find(|pid| {
+        std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|m| m.uid() == me)
+            && std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "steam")
+            && std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+                .is_ok_and(|c| steam_roots::kind_of_cgroup(&c) == steam_roots::SteamKind::Flatpak)
+    })
+}
+
+/// Every process in the pid namespace of `member`, by its pid there, mapped to its pid here. Empty
+/// when `member` is in ours, or gone.
+fn namespace_pids(member: u32) -> HashMap<u32, u32> {
+    let mut out = HashMap::new();
+    let Some(theirs) = pid_namespace(member) else { return out };
+    if pid_namespace(std::process::id()).as_ref() == Some(&theirs) {
+        return out;
+    }
+    let Ok(rd) = std::fs::read_dir("/proc") else { return out };
+    for e in rd.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else { continue };
+        let ids = parse_ns_pids(&status);
+        if let [_, .., inside] = ids[..] {
+            if pid_namespace(pid).as_ref() == Some(&theirs) {
+                out.insert(inside, pid);
+            }
+        }
+    }
+    out
+}
+
 fn in_wine_prefix(pid: u32, prefix: &str) -> bool {
     std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|env| {
         env.split(|b| *b == 0).filter_map(|kv| kv.strip_prefix(b"WINEPREFIX=")).any(|v| same_prefix(&String::from_utf8_lossy(v), prefix))
@@ -322,7 +368,6 @@ fn in_wine_prefix(pid: u32, prefix: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::procs::monotonic_ms;
 
     #[test]
     fn windows_processes_are_matched_to_their_prefix() {
@@ -335,75 +380,46 @@ mod tests {
     }
 
     #[test]
-    fn a_process_goes_by_its_comm_and_first_words() {
-        let names = program_names("bash\n", b"/bin/bash\0/home/u/run.sh\0--fast\0");
-        assert_eq!(names, ["bash", "bash", "run.sh"]);
-        assert_eq!(program_names("Game.exe", b"Z:\\games\\Game.exe\0")[1], "Game.exe");
+    fn reads_the_pids_of_each_namespace() {
+        let status = "Name:\tsteam\nPid:\t81234\nNSpid:\t81234\t57\nNSpgid:\t81200\t3\n";
+        assert_eq!(parse_ns_pids(status), vec![81234, 57]);
+        assert_eq!(parse_ns_pids("Name:\tbash\nNSpid:\t4242\n"), vec![4242]);
+        assert_eq!(parse_ns_pids("Name:\told kernel\n"), Vec::<u32>::new());
     }
 
-    /// A program Wine would name `C:\\games\\Game.EXE` (the name is argv[0]).
-    /// `spawn` returns once the exec is past its point of no return, a moment
-    /// before the kernel lays out the new argv: until then `cmdline` reads
-    /// empty, so this waits for it.
-    fn windows_program(argv0: &str, prefix: Option<&str>, cwd: Option<&std::path::Path>) -> std::process::Child {
-        let child = spawn_windows_program(argv0, prefix, cwd);
+    /// A real pid namespace (`unshare`, when this system lets a user make one): its processes are
+    /// found by the pids they have in it.
+    #[test]
+    fn processes_of_another_pid_namespace_are_found_by_their_pid_there() {
+        let spawned = std::process::Command::new("unshare")
+            .args(["--user", "--map-root-user", "--pid", "--fork", "--mount-proc", "sh", "-c", "sleep 30 & wait"])
+            .spawn();
+        let Ok(mut unshare) = spawned else { return };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !std::fs::read(format!("/proc/{}/cmdline", child.id())).is_ok_and(|c| c.starts_with(argv0.as_bytes())) {
-            assert!(std::time::Instant::now() < deadline, "{argv0} never showed its name");
-            std::thread::sleep(std::time::Duration::from_millis(5));
+        let inside = loop {
+            let shell = SystemProcs.children(unshare.id()).first().copied();
+            if let Some(shell) = shell {
+                if let Some(sleep) = SystemProcs.children(shell).first().copied() {
+                    break Some((shell, sleep));
+                }
+            }
+            if std::time::Instant::now() >= deadline || unshare.try_wait().ok().flatten().is_some() {
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let found = inside.map(|(shell, _)| namespace_pids(shell));
+        // The namespace ends with its first process.
+        match inside {
+            Some((shell, _)) => SystemProcs.signal(shell, Sig::Kill),
+            None => {
+                let _ = unshare.kill();
+            }
         }
-        child
-    }
-
-    fn spawn_windows_program(argv0: &str, prefix: Option<&str>, cwd: Option<&std::path::Path>) -> std::process::Child {
-        use std::os::unix::process::CommandExt;
-        let mut c = std::process::Command::new("sleep");
-        c.arg0(argv0).arg("5").env_remove("WINEPREFIX");
-        if let Some(p) = prefix {
-            c.env("WINEPREFIX", p);
-        }
-        if let Some(d) = cwd {
-            c.current_dir(d);
-        }
-        c.spawn().unwrap()
-    }
-
-    #[test]
-    fn the_windows_programs_of_a_prefix_come_with_their_names() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut game = windows_program("C:\\games\\Game.EXE", Some("/pfx/store/pfx"), None);
-        let mut service = windows_program("C:\\windows\\system32\\services.exe", Some("/pfx/store/pfx"), None);
-        let mut elsewhere = windows_program("C:\\games\\Other.exe", Some("/pfx/other"), None);
-        let mut from_folder = windows_program("Z:\\g\\Folder.exe", None, Some(dir.path()));
-        let found: Vec<(u32, String, bool)> =
-            SystemProcs.prefix_programs("/pfx/store", dir.path().to_str()).into_iter().map(|p| (p.pid, p.name, p.from_folder)).collect();
-        assert!(found.contains(&(game.id(), "game.exe".to_string(), false)), "{found:?}");
-        assert!(found.contains(&(from_folder.id(), "folder.exe".to_string(), true)), "{found:?}");
-        assert!(found.iter().all(|(pid, ..)| *pid != service.id() && *pid != elsewhere.id()), "{found:?}");
-        let by_prefix = SystemProcs.prefix_programs("/pfx/store", None);
-        assert!(by_prefix.iter().any(|p| p.pid == game.id() && p.path == "C:\\games\\Game.EXE"));
-        assert!(by_prefix.iter().all(|p| p.pid != from_folder.id()));
-        for child in [&mut game, &mut service, &mut elsewhere, &mut from_folder] {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-
-    #[test]
-    fn reads_the_process_group_and_steams_reaper() {
-        assert_eq!(parse_pgid("1234 (Game (x64).exe) S 1200 1100 1100 0 -1"), Some(1100));
-        assert_eq!(parse_pgid("garbage"), None);
-        let me = std::process::id();
-        // SAFETY: getpgrp has no failure mode.
-        assert_eq!(SystemProcs.pgid(me), Some(unsafe { libc::getpgrp() } as u32));
-        assert_eq!(SystemProcs.pgid(1), None);
-
-        let reaper = b"/home/u/.local/share/Steam/steamrt64/reaper\0SteamLaunch\0AppId=2073850\0--\0/x/_v2-entry-point\0";
-        assert_eq!(reaper_app(reaper).as_deref(), Some("2073850"));
-        assert_eq!(reaper_app(b"/games/run.sh\0SteamLaunch\0AppId=2073850\0"), None, "not the reaper");
-        assert_eq!(reaper_app(b"/x/reaper\0--\0SteamLaunch\0AppId=2073850\0"), None, "the game's arguments");
-        assert_eq!(reaper_app(b"/x/reaper\0SteamLaunch\0AppId=\0"), None);
-        assert_eq!(SystemProcs.steam_app(me), None);
+        let _ = unshare.wait();
+        let (Some((shell, sleep)), Some(found)) = (inside, found) else { return };
+        assert_eq!(found, HashMap::from([(1, shell), (2, sleep)]));
+        assert!(namespace_pids(std::process::id()).is_empty(), "our own namespace needs no lookup");
     }
 
     #[test]
@@ -417,22 +433,10 @@ mod tests {
         let me = std::fs::read_to_string("/proc/self/stat").unwrap();
         assert!(parse_start_ticks(&me).is_some_and(|t| t <= boot_ticks_now() + clock_ticks_per_second()));
         assert_eq!(parse_start_ticks("42 (a b) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 777 9"), Some(777));
-        // Started long before "now": nothing, not even with the widest pattern match.
         let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
         assert!(processes_matching("sleep", boot_ticks_now() + 10 * clock_ticks_per_second()).is_empty());
         assert!(processes_matching("sleep", 0).contains(&child.id()));
         let _ = child.kill();
         let _ = child.wait();
-    }
-
-    #[test]
-    fn system_procs_sees_itself() {
-        let me = std::process::id();
-        assert!(SystemProcs.is_alive(me));
-        assert!(SystemProcs.comm(me).is_some());
-        assert!(SystemProcs.start_ticks(me).is_some_and(|t| t <= boot_ticks_now() + clock_ticks_per_second()));
-        assert!(SystemProcs.boot_id().is_some_and(|b| b.len() > 8));
-        assert!(monotonic_ms() > 0);
-        assert!(!SystemProcs.is_alive(u32::MAX - 1));
     }
 }

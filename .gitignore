@@ -1,9 +1,9 @@
 /target
 /dist
 /packaging/flatpak/cargo-sources.json
-
-# Python bytecode (scripts/fork/release.py is importable)
+/packaging/flatpak/.ci-fast.yml
 __pycache__/
+*.pyc
 
 # Local-only reference copies for agent reviews (not shipped, not committed)
 .cache/

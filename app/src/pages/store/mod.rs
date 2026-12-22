@@ -1,9 +1,3 @@
-//! GOG, Amazon Games and itch.io pages: log in (the embedded login window,
-//! or the browser plus the pasted code; itch.io: an API key made on its site),
-//! account, library refresh and importing an installed game (not itch.io).
-//! One view serves every store; the store is a type parameter so each page
-//! has its own palette commands.
-
 mod console;
 mod palette;
 mod render;
@@ -25,7 +19,6 @@ use crate::services::downloads::Store;
 use crate::services::{self, Downloads};
 use crate::ui::fields::new_input;
 
-/// Picks the store a [`StorePage`] shows.
 pub trait StoreKind: 'static {
     const STORE: Store;
 }
@@ -50,7 +43,6 @@ pub type GogPage = StorePage<GogStore>;
 pub type AmazonPage = StorePage<AmazonStore>;
 pub type ItchPage = StorePage<ItchStore>;
 
-/// What to do with the store's sign-in page address once it is known.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Then {
     Window,
@@ -63,25 +55,18 @@ pub struct StorePage<K: StoreKind> {
     svc: Entity<Downloads>,
     code: Entity<InputState>,
     confirm_logout: bool,
-    /// The embedded login window is open.
     window_open: bool,
-    /// Amazon: nile is preparing the sign-in page.
     fetching_url: bool,
-    /// Amazon: the sign-in page made by nile. Its verifier lives in the
-    /// service, so the same address is reused until a code is submitted.
     login_url: Option<String>,
-    /// Amazon: the Amazon Games app has games on this PC (Windows).
     amazon_app: bool,
-    /// GOG: GOG Galaxy has games on this PC (Windows).
     galaxy: bool,
-    /// GOG: sync play sessions with `gameplay.gog.com` (`disablePlaytimeSync != true`).
     gog_playtime_sync: bool,
+    /// GOG Galaxy starts the games it installed (`heronite_launch::gog::KEY_LAUNCH_WITH_GALAXY`).
+    galaxy_launch: bool,
     notice: Option<(SharedString, bool)>,
     dialog: Option<AnyView>,
     dialog_sub: Option<Subscription>,
-    /// Where the store's new games go.
     folder: Entity<StoreFolder>,
-    /// Console mode: focused row and the open sheet / keyboard.
     console_list: crate::console::list::ListNav,
     layer: crate::console::Layer,
     kind: PhantomData<K>,
@@ -89,10 +74,6 @@ pub struct StorePage<K: StoreKind> {
 
 impl<K: StoreKind> EventEmitter<PageEvent> for StorePage<K> {}
 
-/// `heronite-epic-login` (the login window of every store): in the
-/// [`HELPERS_DIR`](heronite_platform::dirs::HELPERS_DIR) of this
-/// executable's folder (the Windows setup and portable zip), next to it (a
-/// cargo build, the AppImage), else on `PATH`.
 pub(crate) fn login_helper() -> Option<std::path::PathBuf> {
     let name = if cfg!(windows) { format!("{}.exe", fork_brand::HELPER) } else { fork_brand::HELPER.to_string() };
     if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
@@ -104,8 +85,6 @@ pub(crate) fn login_helper() -> Option<std::path::PathBuf> {
     std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(&name)).find(|p| p.exists()))
 }
 
-/// Exit status of the login window on Windows when the Microsoft Edge
-/// WebView2 runtime it shows the page with is not installed.
 pub(crate) const LOGIN_NO_WEBVIEW: i32 = 5;
 
 /// What to tell the user then: install the runtime, or log in with the
@@ -123,6 +102,10 @@ pub(crate) fn installed_count(n: usize) -> String {
     }
 }
 
+fn galaxy_launch_enabled(paths: &heronite_data::DataPaths) -> bool {
+    heronite_launch::settings::GlobalSettings::load(paths).flag_or(heronite_launch::gog::KEY_LAUNCH_WITH_GALAXY, true)
+}
+
 /// "1 not installed" / "3 not installed" (Portuguese inflects it).
 pub(crate) fn not_installed_count(n: usize) -> String {
     if n == 1 {
@@ -138,7 +121,6 @@ impl<K: StoreKind> StorePage<K> {
         cx.observe_in(&svc, window, |this, svc, window, cx| {
             if svc.read(cx).store(K::STORE).account.logged_in {
                 this.login_url = None;
-                // The itch.io API key is not left in the field.
                 if !this.code.read(cx).value().is_empty() {
                     this.code.update(cx, |s, cx| s.set_value("", window, cx));
                 }
@@ -161,6 +143,7 @@ impl<K: StoreKind> StorePage<K> {
         let folder = cx.new(|cx| StoreFolder::new(paths, Owner::Store(K::STORE.folder_key(), K::STORE.name()), cx));
         cx.observe(&folder, |_, _, cx| cx.notify()).detach();
         let gog_playtime_sync = K::STORE == Store::Gog && heronite_gog::playtime::sync_enabled(&ctx.data_paths);
+        let galaxy_launch = K::STORE == Store::Gog && galaxy_launch_enabled(&ctx.data_paths);
         let mut this = Self {
             ctx,
             svc,
@@ -172,6 +155,7 @@ impl<K: StoreKind> StorePage<K> {
             amazon_app: K::STORE == Store::Amazon && heronite_amazon::amazon_app::database().is_some(),
             galaxy: K::STORE == Store::Gog && heronite_gog::galaxy::has_games(),
             gog_playtime_sync,
+            galaxy_launch,
             notice: None,
             dialog: None,
             dialog_sub: None,
@@ -197,8 +181,20 @@ impl<K: StoreKind> StorePage<K> {
     pub fn shown(&mut self, cx: &mut Context<Self>) {
         if self.store() == Store::Gog {
             self.gog_playtime_sync = heronite_gog::playtime::sync_enabled(&self.ctx.data_paths);
+            self.galaxy_launch = galaxy_launch_enabled(&self.ctx.data_paths);
         }
         self.folder.update(cx, |f, cx| f.reload(cx));
+    }
+
+    pub(super) fn toggle_galaxy_launch(&mut self, cx: &mut Context<Self>) {
+        let next = !self.galaxy_launch;
+        let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
+        let key = heronite_launch::gog::KEY_LAUNCH_WITH_GALAXY;
+        match heronite_data::game_config::set_global_setting(&self.ctx.data_paths, &home, key, next.into()) {
+            Ok(()) => self.galaxy_launch = next,
+            Err(err) => log::warn!("gog: saving whether GOG Galaxy starts its games: {err:#}"),
+        }
+        cx.notify();
     }
 
     pub(super) fn toggle_gog_playtime_sync(&mut self, cx: &mut Context<Self>) {
@@ -233,11 +229,10 @@ impl<K: StoreKind> StorePage<K> {
             if matches!(ev, DialogEvent::Close | DialogEvent::ChangedAndClose) {
                 this.dialog = None;
                 this.dialog_sub = None;
-                // The import picker hands over the chosen game.
                 if let Ok(picker) = view.clone().into_any().downcast::<StoreImportPicker>() {
                     if let Some(game) = picker.update(cx, |p, _| p.picked.take()) {
                         let (data_paths, store) = (this.ctx.data_paths.clone(), this.store());
-                        let dlg = cx.new(|cx| StoreInstallDialog::new(data_paths, store, game, StoreInstallMode::Import, window, cx));
+                        let dlg = cx.new(|cx| StoreInstallDialog::new(data_paths, store, game, StoreInstallMode::Import, None, window, cx));
                         this.open_dialog(dlg, window, cx);
                     }
                 }
@@ -290,9 +285,7 @@ impl<K: StoreKind> StorePage<K> {
         self.with_login_url(Then::Window, cx);
     }
 
-    /// Hands `then` the sign-in page address. Amazon's is made by nile, which
-    /// also remembers the verifier the code is checked against, so the
-    /// browser steps reuse the address they already have.
+    /// Hands `then` the sign-in page address.
     fn with_login_url(&mut self, then: Then, cx: &mut Context<Self>) {
         let store = self.store();
         if store == Store::Gog {
@@ -335,13 +328,11 @@ impl<K: StoreKind> StorePage<K> {
                     self.login_url = Some(url.clone());
                 }
                 match then {
-                    // GOG's window knows its own page.
                     Then::Window => self.run_login_window((self.store() == Store::Amazon).then_some(url), cx),
                     Then::Browser => self.open_browser(&url, cx),
                     Then::CopyLink => cx.write_to_clipboard(ClipboardItem::new_string(url)),
                 }
             }
-            // Already logged in: the service reloads the account.
             Ok(None) => self.login_url = None,
             Err(err) => self.notice = Some((err.lines().next().unwrap_or("").to_string().into(), true)),
         }
@@ -390,7 +381,6 @@ impl<K: StoreKind> StorePage<K> {
                     Ok(o) if cfg!(windows) && o.status.code() == Some(LOGIN_NO_WEBVIEW) => {
                         this.notice = Some((no_webview_notice(), true));
                     }
-                    // `CLOSED` of the helper: the user closed the window.
                     Ok(o) if o.status.code() == Some(4) => {}
                     Ok(o) => {
                         log::warn!("the login window stopped ({}): {}", o.status, String::from_utf8_lossy(&o.stderr).trim());

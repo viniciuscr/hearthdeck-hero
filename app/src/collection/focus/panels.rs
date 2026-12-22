@@ -1,11 +1,9 @@
-//! Side-column and related panels of the focus panel.
-
 use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{h3, panel, small_tabs, CoverFor, MeasureChip, RelatedUi};
+use super::{h3, panel, small_tabs, CoverFor, DetailsUi, RelatedUi};
 use crate::collection::vm::{DetailRow, DetailValue, HltbVm, RelatedGroupVm};
 use crate::icons::Icon;
 use crate::theme;
@@ -18,9 +16,6 @@ const CHIP_GAP: f32 = 5.12;
 const DETAIL_LABEL_W: f32 = 134.4;
 const DETAIL_GAP: f32 = 13.6;
 
-/// Label width and value width of Details in a column `column_w` wide
-/// (`panel(true)` pads 16 and has a 1px border on each side when not bare).
-/// Below 310px rows stack label above value so nothing clips.
 fn details_geometry(column_w: f32) -> (Option<f32>, f32) {
     let chrome = if super::bare_panels() { 0. } else { 2. * 17. };
     let inner = (column_w - chrome).max(80.);
@@ -32,8 +27,6 @@ fn details_geometry(column_w: f32) -> (Option<f32>, f32) {
     }
 }
 
-/// Keeps the meaningful trailing folder segments visible when a path is long
-/// (the full path stays on the tooltip).
 fn compact_path(path: &str, value_w: f32) -> String {
     let max_chars = ((value_w / 7.2).floor() as usize).max(16);
     if path.chars().count() <= max_chars {
@@ -55,9 +48,6 @@ fn compact_path(path: &str, value_w: f32) -> String {
     format!("\u{2026}{sep}{tail}")
 }
 
-/// How many of the chips (text widths `widths`) fit on one line `room` wide,
-/// leaving room for a "+N" chip (its text width from `plus_w`) when some do
-/// not; at least one.
 fn chips_on_one_line(widths: &[f32], room: f32, plus_w: impl Fn(usize) -> f32) -> usize {
     let chip_w = |w: f32| w + 2. * CHIP_PAD_X;
     let all: f32 = widths.iter().map(|w| chip_w(*w)).sum::<f32>() + CHIP_GAP * widths.len().saturating_sub(1) as f32;
@@ -75,16 +65,12 @@ fn chips_on_one_line(widths: &[f32], room: f32, plus_w: impl Fn(usize) -> f32) -
     widths.len()
 }
 
-/// The rows of Details. Chip rows keep to one line, the rest behind "+N";
-/// clicking it (`on_expand` with the row's label) shows them all, for the
-/// rows in `open`. `measure` gives a chip text's width, `column_w` the
-/// column's width.
+/// The rows of Details.
 pub(super) fn details_panel(
     rows: &[DetailRow],
     active: &[(&'static str, SharedString)],
     column_w: f32,
-    open: &[SharedString],
-    measure: &MeasureChip,
+    ui: &DetailsUi,
     on_facet: Rc<dyn Fn(&'static str, SharedString, &mut Window, &mut App)>,
     on_open_folder: Rc<dyn Fn(SharedString, &mut Window, &mut App)>,
     on_expand: Rc<dyn Fn(SharedString, &mut Window, &mut App)>,
@@ -101,12 +87,33 @@ pub(super) fn details_panel(
             .min_w_0()
             .line_height(px(18.2))
             .text_color(theme::ink_a(0.66))
-            .when(matches!(row.value, DetailValue::Folder { .. }), |d| d.child(icon(Icon::FolderOpen, px(15.2), theme::ink_a(0.66 * 0.72))))
-            .child(div().min_w_0().truncate().child(row.label.clone()));
+            .when(matches!(row.value, DetailValue::Folder { .. }), |d| {
+                d.child(icon(Icon::FolderOpen, px(15.2), theme::ink_a(0.66 * 0.72)))
+            });
+        let row_box = if label_w.is_some() {
+            div().flex().items_start().gap(px(DETAIL_GAP)).min_w_0()
+        } else {
+            div().flex().flex_col().gap(px(3.)).min_w_0()
+        };
+        let with_cells = |label_text: Div, value: AnyElement| {
+            row_box
+                .py(px(6.08))
+                .text_size(px(13.))
+                .when(row.split, |d| d.mt(px(6.4)).pt(px(11.2)).border_t_1().border_color(theme::ink_a(0.12)))
+                .child(label.child(label_text))
+                .child(div().flex_1().min_w_0().overflow_hidden().text_color(theme::ink_a(0.94)).child(value))
+        };
         let value: AnyElement = match &row.value {
             DetailValue::Text(t) => div().min_w_0().overflow_hidden().line_height(px(18.2)).child(t.clone()).into_any_element(),
+            DetailValue::Extension(field) => {
+                p = p.child(
+                    field.render(false, &ui.on_field, |label, value| with_cells(label, value.line_height(px(18.2)).into_any_element())),
+                );
+                continue;
+            }
             DetailValue::Chips { values, facet } => {
-                let shown = if open.contains(&row.label) {
+                let measure = &ui.measure;
+                let shown = if ui.open.contains(&row.label) {
                     values.len()
                 } else {
                     let widths: Vec<f32> = values.iter().map(|v| measure(v)).collect();
@@ -170,19 +177,7 @@ pub(super) fn details_panel(
                 .children(size.clone().map(|s| div().text_size(px(12.)).text_color(theme::ink_a(0.62)).child(s)))
                 .into_any_element(),
         };
-        let row_box = if label_w.is_some() {
-            div().flex().items_start().gap(px(DETAIL_GAP)).min_w_0()
-        } else {
-            div().flex().flex_col().gap(px(3.)).min_w_0()
-        };
-        p = p.child(
-            row_box
-                .py(px(6.08))
-                .text_size(px(13.))
-                .when(row.split, |d| d.mt(px(6.4)).pt(px(11.2)).border_t_1().border_color(theme::ink_a(0.12)))
-                .child(label)
-                .child(div().flex_1().min_w_0().overflow_hidden().text_color(theme::ink_a(0.94)).child(value)),
-        );
+        p = p.child(with_cells(div().min_w_0().truncate().child(row.label.clone()), value));
     }
     p
 }
@@ -193,14 +188,12 @@ pub(in crate::collection) fn format_hours(v: Option<f32>) -> SharedString {
     let total = (v * 60.).round() as i64;
     let (h, m) = (total / 60, total % 60);
     match (h, m) {
-        (0, m) => format!("{m}m").into(),
-        (h, 0) => format!("{h}h").into(),
-        (h, m) => format!("{h}h {m}m").into(),
+        (0, m) => heronite_i18n::tr!("{m}m", m).into(),
+        (h, 0) => heronite_i18n::tr!("{h}h", h).into(),
+        (h, m) => heronite_i18n::tr!("{h}h {m}m", h, m).into(),
     }
 }
 
-/// How the game was matched, under the times, when it is worth a look (the
-/// actions are in the title's menu).
 fn hltb_note(h: &HltbVm) -> Option<Div> {
     let note = hltb_note_text(h)?;
     Some(div().mt(px(12.)).text_size(px(12.)).text_color(theme::ink_a(0.52)).child(note))
@@ -219,8 +212,6 @@ pub(in crate::collection) fn hltb_note_text(h: &HltbVm) -> Option<String> {
 /// The colours of the bar's parts: main story, main + extras, completionist.
 pub(in crate::collection) const HLTB_COLOURS: [u32; 3] = [0x2aa9a0, 0x5b6ef5, 0x43b35c];
 
-/// Where the player's time sits along the bar (0..=1, the longest time at
-/// its end), `None` before any play or without times.
 pub(in crate::collection) fn hltb_marker(h: &HltbVm) -> Option<f32> {
     let max = h.complete.unwrap_or(0.).max(h.extra.unwrap_or(0.)).max(h.main.unwrap_or(0.));
     (max > 0. && h.played_hours > 0.).then(|| (h.played_hours / max).min(1.))
@@ -311,11 +302,6 @@ const RELATED_GAP: f32 = 12.;
 /// Covers an arrow of the title moves the row by.
 const RELATED_STEP: f32 = 3. * (RELATED_COVER_W + RELATED_GAP);
 
-/// "Related games": one group at a time (`ui.tab`, an index into `groups`),
-/// picked with the pills of the title; the series comes first when there is
-/// one. The covers sit on one row that scrolls sideways: with the arrows of
-/// the title, a sideways swipe, or the mouse wheel while the row has room to
-/// move (at its ends the wheel scrolls the page again).
 pub(super) fn related_panel(
     groups: &[RelatedGroupVm],
     ui: RelatedUi,
@@ -420,8 +406,6 @@ pub(super) fn related_panel(
     panel(false).child(title).child(row)
 }
 
-/// Moves a sideways row by `delta` (negative: towards its end), within its
-/// bounds; false when it could not move (already at that end).
 fn scroll_by(scroll: &ScrollHandle, delta: Pixels) -> bool {
     let (offset, max) = (scroll.offset(), scroll.max_offset().x);
     let x = (offset.x + delta).clamp(-max, px(0.));
@@ -432,8 +416,6 @@ fn scroll_by(scroll: &ScrollHandle, delta: Pixels) -> bool {
     true
 }
 
-/// ‹ › of the title, while the row is wider than the panel (known from the
-/// last frame); the one at an end is dimmed.
 fn scroll_arrows(scroll: &ScrollHandle) -> Option<Div> {
     let max = scroll.max_offset().x;
     if max <= px(0.) {
@@ -465,14 +447,10 @@ mod tests {
         let chip = |w: f32| w + 2. * CHIP_PAD_X;
         let widths = [40., 40., 40., 40.];
         let plus = |_: usize| 10.;
-        // All of them fit: no "+N".
         let all = 4. * chip(40.) + 3. * CHIP_GAP;
         assert_eq!(chips_on_one_line(&widths, all, plus), 4);
-        // One pixel short: the last one makes way for "+1".
         assert_eq!(chips_on_one_line(&widths, all - 1., plus), 3);
-        // Room for two and "+2", not for three and "+1".
         assert_eq!(chips_on_one_line(&widths, 2. * chip(40.) + 2. * CHIP_GAP + chip(10.), plus), 2);
-        // Never fewer than one, even in a tiny room.
         assert_eq!(chips_on_one_line(&widths, 5., plus), 1);
         assert_eq!(chips_on_one_line(&[], 100., plus), 0);
     }

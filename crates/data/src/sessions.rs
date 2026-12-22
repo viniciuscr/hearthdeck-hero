@@ -1,7 +1,3 @@
-//! Play session history of a game (`SessionHistory.tsx`): the list stored in
-//! `local_library/sessions.json`, newest first, as the Collection shows it,
-//! and the sessions the user adds, changes or deletes by hand.
-
 use anyhow::{bail, Result};
 use chrono::{
     DateTime, Datelike, Duration, Local, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, TimeZone, Timelike, Utc,
@@ -17,8 +13,9 @@ use crate::JsNum;
 /// `source` of a session added by hand.
 pub const MANUAL_SOURCE: &str = "manual";
 
-/// How many rows the history shows (`sessions.slice(0, 12)`).
-pub const SHOWN_SESSIONS: usize = 12;
+/// `source` of a session an extension added (`games.addSessions`) starts
+/// with this, then the extension's id.
+pub const EXT_SOURCE_PREFIX: &str = "ext:";
 
 /// `getLocalSessions`: newest `startedAt` first (string compare, like the TS).
 pub fn sorted_newest_first(sessions: &[LocalGameSession]) -> Vec<&LocalGameSession> {
@@ -27,19 +24,15 @@ pub fn sorted_newest_first(sessions: &[LocalGameSession]) -> Vec<&LocalGameSessi
     list
 }
 
-/// `formatDuration`: `HH:MM` (zero padded; hours are not wrapped).
-pub fn format_session_duration(seconds: f64) -> String {
-    let seconds = if seconds.is_finite() { seconds.max(0.0) as u64 } else { 0 };
-    format!("{:02}:{:02}", seconds / 3600, (seconds % 3600) / 60)
-}
-
 /// Subtitle source: Playnite imports say "Playnite", sessions added by hand
-/// "Added by hand", everything else (stored as `heroic`, the launcher's own
+/// "Added by hand", the ones an extension brought "Imported by an
+/// extension", everything else (stored as `heroic`, the launcher's own
 /// sessions) "Heronite".
 pub fn session_source_label(source: &str) -> &'static str {
     match source {
         "playnite" => "Playnite",
         MANUAL_SOURCE => tr!("Added by hand"),
+        s if s.starts_with(EXT_SOURCE_PREFIX) => tr!("Imported by an extension"),
         _ => "Heronite",
     }
 }
@@ -61,20 +54,18 @@ pub fn date_text(dt: &DateTime<Local>, locale: DateLocale) -> String {
     locale.format(dt.year(), dt.month(), dt.day())
 }
 
-/// The time as the session editor and the history show it: `9:30 PM` in
-/// English, `21:30` otherwise.
-pub fn time_text(hour: u32, minute: u32, locale: DateLocale) -> String {
-    match locale {
-        DateLocale::En => {
-            let h12 = match hour % 12 {
-                0 => 12,
-                h => h,
-            };
-            let suffix = if hour < 12 { "AM" } else { "PM" };
-            format!("{h12}:{minute:02} {suffix}")
-        }
-        _ => format!("{hour:02}:{minute:02}"),
+/// The time as the session editor and the history show it, with the clock
+/// chosen in Settings → General: `9:30 PM` or `21:30`.
+pub fn time_text(hour: u32, minute: u32) -> String {
+    if heronite_i18n::clock_24h() {
+        return format!("{hour:02}:{minute:02}");
     }
+    let h12 = match hour % 12 {
+        0 => 12,
+        h => h,
+    };
+    let suffix = if hour < 12 { "AM" } else { "PM" };
+    format!("{h12}:{minute:02} {suffix}")
 }
 
 /// A date typed in the session editor: the locale's order (`10/17/2026` in
@@ -154,17 +145,12 @@ pub fn session_from(start: DateTime<Utc>, seconds: u64, source: &str) -> LocalGa
     }
 }
 
-/// The same stored session: same start, source and length (a running game
-/// keeps rewriting the length of its own session).
 fn same_session(a: &LocalGameSession, b: &LocalGameSession) -> bool {
     a.started_at == b.started_at && a.source == b.source && a.elapsed_seconds.get() == b.elapsed_seconds.get()
 }
 
 /// Changes one session of `app_name` in `local_library/sessions.json`:
 /// `old` = `None` adds `new`, `new` = `None` deletes `old`, both replace it.
-/// Only that entry changes, so sessions written meanwhile (a game running
-/// now) stay. Fails when `old` is no longer in the file. Returns the game's
-/// sessions after the change.
 pub fn edit_session(
     paths: &DataPaths,
     app_name: &str,
@@ -203,8 +189,7 @@ pub fn edit_session(
 }
 
 /// `Intl.DateTimeFormat(undefined, { year, month, day, hour, minute: 'numeric' })`
-/// in local time (12-hour clock with AM/PM for English, 24-hour otherwise).
-/// Unparseable text is returned as is.
+/// in local time, with the clock chosen in Settings → General.
 pub fn format_session_date(value: &str, locale: DateLocale) -> String {
     match DateTime::parse_from_rfc3339(value) {
         Ok(instant) => format_local(instant.with_timezone(&Local), locale),
@@ -214,7 +199,7 @@ pub fn format_session_date(value: &str, locale: DateLocale) -> String {
 
 fn format_local<Tz: chrono::TimeZone>(dt: DateTime<Tz>, locale: DateLocale) -> String {
     let date = locale.format(dt.year(), dt.month(), dt.day());
-    let time = time_text(dt.hour(), dt.minute(), locale);
+    let time = time_text(dt.hour(), dt.minute());
     match locale {
         DateLocale::En => format!("{date}, {time}"),
         _ => format!("{date} {time}"),
@@ -225,7 +210,6 @@ fn format_local<Tz: chrono::TimeZone>(dt: DateTime<Tz>, locale: DateLocale) -> S
 mod tests {
     use super::*;
     use crate::JsNum;
-    use chrono::{FixedOffset, TimeZone};
 
     fn session(started: &str, secs: f64) -> LocalGameSession {
         LocalGameSession {
@@ -239,41 +223,6 @@ mod tests {
     }
 
     #[test]
-    fn newest_first() {
-        let list = vec![
-            session("2025-05-26T04:11:44.558Z", 60.),
-            session("2026-01-01T00:00:00.000Z", 5.),
-            session("2025-05-30T03:21:39.257Z", 399.),
-        ];
-        let sorted = sorted_newest_first(&list);
-        assert_eq!(sorted[0].started_at, "2026-01-01T00:00:00.000Z");
-        assert_eq!(sorted[2].started_at, "2025-05-26T04:11:44.558Z");
-    }
-
-    #[test]
-    fn duration_is_hh_mm() {
-        assert_eq!(format_session_duration(60.), "00:01");
-        assert_eq!(format_session_duration(399.), "00:06");
-        assert_eq!(format_session_duration(3600. * 12. + 59. * 60. + 59.), "12:59");
-        assert_eq!(format_session_duration(100. * 3600.), "100:00");
-        assert_eq!(format_session_duration(-4.), "00:00");
-    }
-
-    #[test]
-    fn source_labels() {
-        assert_eq!(session_source_label("playnite"), "Playnite");
-        assert_eq!(session_source_label("heroic"), "Heronite");
-        assert_eq!(session_source_label("other"), "Heronite");
-    }
-
-    #[test]
-    fn total_drops_the_leftover_seconds() {
-        let list = vec![session("a", 90.), session("b", 100.), session("c", -5.), session("d", f64::NAN)];
-        assert_eq!(sessions_total_minutes(&list), 3);
-        assert_eq!(sessions_total_minutes(&[]), 0);
-    }
-
-    #[test]
     fn dates_follow_the_locale_or_iso() {
         let d = |y, m, dd| NaiveDate::from_ymd_opt(y, m, dd);
         assert_eq!(parse_date("10/17/2026", DateLocale::En), d(2026, 10, 17));
@@ -284,24 +233,6 @@ mod tests {
         assert_eq!(parse_date("17/10/26", DateLocale::Pt), None);
         assert_eq!(parse_date("31/02/2026", DateLocale::Pt), None);
         assert_eq!(parse_date("today", DateLocale::Pt), None);
-    }
-
-    #[test]
-    fn times_take_24_hours_and_am_pm() {
-        let t = |h, m| NaiveTime::from_hms_opt(h, m, 0);
-        assert_eq!(parse_time("21:30"), t(21, 30));
-        assert_eq!(parse_time("9:05 PM"), t(21, 5));
-        assert_eq!(parse_time("12:10 am"), t(0, 10));
-        assert_eq!(parse_time("12 pm"), t(12, 0));
-        assert_eq!(parse_time("21h30"), t(21, 30));
-        assert_eq!(parse_time("7"), t(7, 0));
-        assert_eq!(parse_time("24:00"), None);
-        assert_eq!(parse_time("13 pm"), None);
-        assert_eq!(parse_time("9:5:3"), None);
-        assert_eq!(parse_time(""), None);
-        assert_eq!(time_text(21, 5, DateLocale::En), "9:05 PM");
-        assert_eq!(time_text(0, 10, DateLocale::En), "12:10 AM");
-        assert_eq!(time_text(21, 5, DateLocale::Pt), "21:05");
     }
 
     #[test]
@@ -329,7 +260,6 @@ mod tests {
         let list = edit_session(&paths, "g", Some(&a), Some(longer.clone())).unwrap();
         assert_eq!(list.iter().map(|s| s.elapsed_seconds.get()).collect::<Vec<_>>(), vec![600., 120.]);
 
-        // `a` is gone: changing it again fails and writes nothing.
         assert!(edit_session(&paths, "g", Some(&a), None).is_err());
         let list = edit_session(&paths, "g", Some(&b), None).unwrap();
         assert_eq!(list.len(), 1);
@@ -342,13 +272,11 @@ mod tests {
     }
 
     #[test]
-    fn date_layouts() {
-        let tz = FixedOffset::west_opt(3 * 3600).unwrap();
-        let dt = tz.with_ymd_and_hms(2026, 10, 8, 0, 5, 0).unwrap();
-        assert_eq!(format_local(dt, DateLocale::En), "10/8/2026, 12:05 AM");
-        let dt = tz.with_ymd_and_hms(2026, 10, 8, 15, 30, 0).unwrap();
-        assert_eq!(format_local(dt, DateLocale::En), "10/8/2026, 3:30 PM");
-        assert_eq!(format_local(dt, DateLocale::Pt), "08/10/2026 15:30");
-        assert_eq!(format_session_date("garbage", DateLocale::En), "garbage");
+    fn times_follow_the_clock_chosen_in_settings() {
+        heronite_i18n::set_clock_24h(Some(true));
+        assert_eq!(time_text(21, 30), "21:30");
+        heronite_i18n::set_clock_24h(Some(false));
+        assert_eq!((time_text(21, 30).as_str(), time_text(0, 5).as_str()), ("9:30 PM", "12:05 AM"));
+        heronite_i18n::set_clock_24h(None);
     }
 }

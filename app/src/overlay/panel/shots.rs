@@ -1,6 +1,3 @@
-//! The game's recent captures: a strip on Home, a grid on the Screenshots
-//! tab (↓ from "Take screenshot" enters it) and a full-size viewer.
-
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_i18n::tr;
@@ -12,7 +9,6 @@ use crate::icons::Icon;
 use crate::theme;
 use crate::ui::icon;
 
-/// Captures on Home.
 const RECENT: usize = 3;
 pub(super) const COLS: usize = 2;
 
@@ -195,7 +191,7 @@ fn taken_label(ms: f64) -> Option<String> {
     use chrono::{Local, TimeZone};
     let t = Local.timestamp_millis_opt(ms as i64).single()?;
     if t.date_naive() == Local::now().date_naive() {
-        Some(t.format("%H:%M").to_string())
+        Some(t.format(heronite_i18n::time_pattern()).to_string())
     } else {
         // The day in the language's order ("10/18" / "18/10").
         Some(t.format(tr!("%m/%d")).to_string())

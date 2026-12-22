@@ -1,8 +1,3 @@
-//! The interface language: set at startup from the saved choice (the system
-//! language by default, English when it is not one we have) and switched live
-//! from Settings. Text is translated while rendering, so a redraw is enough;
-//! the few strings kept in state (input placeholders...) follow on reopen.
-
 use gpui_kit::App;
 use heronite_data::{language, AppPaths};
 use heronite_i18n::Preference;
@@ -22,6 +17,7 @@ pub fn choose(app_paths: &AppPaths, pref: Preference, cx: &mut App) {
     heronite_i18n::set(next);
     if next != before {
         crate::services::achievements::on_language_changed(cx);
+        crate::services::extensions::on_language_changed(cx);
     }
     crate::system::refresh_tray(cx);
     cx.refresh_windows();

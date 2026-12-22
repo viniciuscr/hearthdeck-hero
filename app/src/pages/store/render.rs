@@ -110,7 +110,6 @@ impl<K: StoreKind> StorePage<K> {
             }),
         ));
         rows.push(row(tr!("Your games"), Some(&line), lib_actions).into_any_element());
-        // butler cannot import a copy already on disk.
         if store != Store::Itch {
             rows.push(
                 row(
@@ -155,6 +154,11 @@ impl<K: StoreKind> StorePage<K> {
                 )
                 .into_any_element(),
             );
+            rows.push(
+                toggle_row(self.id("galaxy-launch"), tr!("Start with GOG Galaxy"), Some(tr!("The games GOG Galaxy installed start through GOG Galaxy, as with its own Play button: some games start only this way. Off, Heronite starts them itself.")), self.galaxy_launch)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_galaxy_launch(cx)))
+                    .into_any_element(),
+            );
         }
         account.child(caption(tr!("Library"))).child(card(rows))
     }
@@ -181,7 +185,6 @@ impl<K: StoreKind> StorePage<K> {
                 cx.listener(|this, _, _, cx| this.start_window_login(cx)),
             ),
         );
-        // itch.io signs in with an API key alone: no window.
         let mut column = div();
         if store != Store::Itch {
             column = column.child(caption(tr!("Account"))).child(card([login.into_any_element()]));

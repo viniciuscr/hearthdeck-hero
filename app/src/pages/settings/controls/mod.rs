@@ -1,18 +1,3 @@
-//! Settings → Controller ([`Section::Controls`]): the controller this PC
-//! sees (looked for again every few seconds while the page shows), how its
-//! buttons are drawn and which one confirms (the controller's options,
-//! `ConsolePrefs::controller`: console mode, the overlay and this page
-//! follow them, `change_controller`), then one tab at a time (In a game,
-//! Outside games, Overlay open, Console mode): the drawn controller with
-//! what each button does (`pad`) and its shortcuts in a table (`table`),
-//! where a click on a shortcut changes it. Every button is drawn as the
-//! controller has it (`glyph`, `face`: ✕ ○ □ △ for PlayStation, B A Y X for
-//! Nintendo). What can stop a shortcut sits under the table (Steam's Guide
-//! setting). The overlay's options change through its own setters
-//! (`overlay::update`); console mode's rows come from its saved theme, where
-//! what A does on a cover changes (`change_console_theme`), the rest is
-//! fixed.
-
 mod pad;
 mod table;
 
@@ -21,6 +6,7 @@ use std::time::Duration;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::console_theme::{ConfirmButton, ConsoleButton, ControllerPrefs, Glyphs};
+use heronite_data::overlay_prefs::{PadKey, PadOpen};
 use heronite_i18n::{tr, tr as translate, trn};
 use heronite_platform::{supported, Feature};
 
@@ -34,27 +20,15 @@ use crate::ui::controls::{button_sm, tabs, ButtonKind};
 use crate::ui::icon;
 use table::Edit;
 
-/// What the Controller page shows and which of its popovers is open.
 pub struct State {
-    /// The tab: where the shortcuts work.
     show: Show,
-    /// The button picked on the drawing or in the table: its callout and its
-    /// row light up.
     selected: Option<pad::Part>,
-    /// The popover open in the table.
     edit: Option<table::Edit>,
-    /// The box that records a keyboard shortcut.
     key_focus: FocusHandle,
-    /// The open popover (Esc closes it).
     pop_focus: FocusHandle,
-    /// It has the focus (read each frame).
     recording: bool,
-    /// Why the keys just pressed were not taken.
     key_error: Option<String>,
-    /// The Settings search's jump this page last followed to its tab.
     found: u64,
-    /// Bumped each time the page shows: the loop that looks for controllers
-    /// of an earlier showing stops.
     watch: u64,
 }
 
@@ -75,11 +49,6 @@ impl State {
     }
 }
 
-/// `HERONITE_DEBUG_CONTROLS=<tab>[:<popover>]` (for captures): the tab
-/// (`ingame`, `outside`, `desktop`, `overlay`, `console`) and a popover open in it
-/// (`shot`, `replay`, `moment`, `volume`, `anywhere`, `console-button`,
-/// `key-overlay`, `key-shot`, `key-replay`, `console-a`, `glyphs`,
-/// `confirm`).
 fn debug_start() -> (Option<Show>, Option<table::Edit>) {
     use table::{Edit, Fixed, Key};
     let Some(v) = crate::env::value("HERONITE_DEBUG_CONTROLS") else { return (None, None) };
@@ -99,6 +68,7 @@ fn debug_start() -> (Option<Show>, Option<table::Edit>) {
         "volume" => Some(Edit::Fixed(Fixed::Volume)),
         "anywhere" => Some(Edit::Fixed(Fixed::Anywhere)),
         "console-button" => Some(Edit::ConsoleButton),
+        "pad-open" => Some(Edit::PadOpen),
         "key-overlay" => Some(Edit::Key(Key::Overlay)),
         "key-shot" => Some(Edit::Key(Key::Shot)),
         "key-replay" => Some(Edit::Key(Key::Replay)),
@@ -110,24 +80,45 @@ fn debug_start() -> (Option<Show>, Option<table::Edit>) {
     (show, edit)
 }
 
-/// Where a shortcut works: the page's tabs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Show {
-    /// During a game, through the overlay.
     InGame,
-    /// Outside games, on this PC.
     Outside,
-    /// On the desktop, outside console mode.
     Desktop,
-    /// While the overlay is open.
     Overlay,
-    /// In console mode.
     Console,
 }
 
-/// The button(s) that stand for Guide on this system, as key caps (names:
-/// not translated).
-const GUIDE: &[&str] = if cfg!(windows) { &["Back", "Start"] } else { &["Guide"] };
+/// Where the overlay's controller button is on the pictured pad, and its
+/// other half.
+fn open_parts() -> (pad::Part, Option<pad::Part>) {
+    match crate::overlay::pad_open() {
+        PadOpen::Sticks => (pad::Part::LStick, Some(pad::Part::RStick)),
+        PadOpen::BackStart => (pad::Part::View, Some(pad::Part::Menu)),
+        PadOpen::Guide | PadOpen::GuideTwice => (pad::Part::Guide, None),
+        PadOpen::Custom => {
+            let mut parts = crate::overlay::pad_combo().keys().map(key_part);
+            let first = parts.next().unwrap_or(pad::Part::Guide);
+            (first, parts.find(|p| *p != first))
+        }
+    }
+}
+
+/// Where a button of a custom combination is on the pictured pad.
+fn key_part(key: PadKey) -> pad::Part {
+    match key {
+        PadKey::LB => pad::Part::LB,
+        PadKey::RB => pad::Part::RB,
+        PadKey::LT => pad::Part::LT,
+        PadKey::RT => pad::Part::RT,
+        PadKey::Back => pad::Part::View,
+        PadKey::Start => pad::Part::Menu,
+        PadKey::L3 => pad::Part::LStick,
+        PadKey::R3 => pad::Part::RStick,
+        PadKey::Guide => pad::Part::Guide,
+        PadKey::Left | PadKey::Right => pad::Part::DPad,
+    }
+}
 
 /// The page is hidden (Settings left for another page): it stops looking
 /// for controllers (`shown` starts again when it comes back).
@@ -135,9 +126,6 @@ pub(super) fn hidden(d: &mut SettingsPage) {
     d.controls.watch += 1;
 }
 
-/// Looks for the controllers, as the Overlay section does, and again every
-/// few seconds while the page shows: one plugged in (or its batteries put
-/// back) shows up, and the automatic choices follow it.
 pub(super) fn shown(d: &mut SettingsPage, cx: &mut Context<SettingsPage>) {
     overlay::shown(cx);
     d.controls.watch += 1;
@@ -187,22 +175,17 @@ fn change_console_theme(
     let prefs = crate::console::themes::update_for(&d.ctx.app, space, |p| change(&mut p.theme));
     if let Some(s) = d.console_mode.as_mut() {
         s.theme.prefs = prefs;
-        // Its Undo holds whole themes from before this change.
         s.theme.forget_steps();
     }
     cx.notify();
 }
 
-/// The overlay's button (Guide, Back + Start on Windows) is also the one
-/// held to enter console mode.
+/// The overlay's controller button is also the one held to enter console
+/// mode.
 fn shares_guide(d: &SettingsPage) -> bool {
-    let overlay_button = if cfg!(windows) { ConsoleButton::BackStart } else { ConsoleButton::Guide };
-    supported(Feature::Overlay) && console_button(d) == overlay_button
+    supported(Feature::Overlay) && crate::overlay::pad_as_console_button() == Some(console_button(d))
 }
 
-/// Outside games, a tap of that button opens the overlay and a hold enters
-/// console mode (the overlay opens without a game too): two gestures, one
-/// button, no clash.
 pub(super) fn tap_and_hold(d: &SettingsPage) -> bool {
     let p = &d.overlay.prefs;
     shares_guide(d) && p.enabled && p.without_game
@@ -237,7 +220,9 @@ fn button_name(style: Glyphs, name: &str) -> String {
         "Guide" => pick("Guide", "PS", "Home", "Steam"),
         "Back" => pick("Back", "Create", "−", "View"),
         "Start" => pick("Start", "Options", "+", "Menu"),
-        n if n == "View" || n == tr!("View") => pick(tr!("View"), "Create", "−", tr!("View")),
+        n if n == "View" || n == heronite_i18n::trc!("controller", "View") => {
+            pick(heronite_i18n::trc!("controller", "View"), "Create", "−", heronite_i18n::trc!("controller", "View"))
+        }
         n if n == "Menu" || n == tr!("Menu") => pick(tr!("Menu"), "Options", "+", tr!("Menu")),
         n => n.to_string(),
     }
@@ -299,10 +284,7 @@ pub(super) fn face(style: Glyphs, f: Face, size: f32, lit: bool) -> Div {
     }
 }
 
-/// A controller button as the controller has it (`look::pad_glyphs`): the
-/// face buttons round (A, B, X and Y name them by position), the others in
-/// a pill under their name for that controller ("LB + RB" names both).
-fn glyph(name: &str) -> Div {
+pub(super) fn glyph(name: &str) -> Div {
     let style = look::pad_glyphs();
     if let Some(f) = face_of(name) {
         return face(style, f, 22., true);
@@ -363,7 +345,6 @@ fn confirm_face() -> (Face, &'static str) {
     (face, name)
 }
 
-/// The id of the confirm button's chip at the top of the page.
 const CONFIRM_CHIP: &str = "controls-confirm";
 
 /// Changes the controller's options (console mode, the overlay and this
@@ -409,9 +390,6 @@ fn follow_search(d: &mut SettingsPage) {
     }
 }
 
-/// The controller found (from the overlay's detection), then how its
-/// buttons are drawn and which one confirms: a chip each, whose popover
-/// picks it.
 fn device_bar(d: &SettingsPage, cx: &mut Context<SettingsPage>) -> Div {
     let list = overlay::controllers(d);
     let (name, hint, found) = match list {
@@ -425,7 +403,7 @@ fn device_bar(d: &SettingsPage, cx: &mut Context<SettingsPage>) -> Div {
             let hint = if !rest.is_empty() {
                 Some(trn!(rest.len(), "And {n} more: Overlay lists them.", "And {n} more: Overlay lists them."))
             } else if cfg!(windows) && matches!(one.id, heronite_overlay::input::ControllerId::XInput(_)) {
-                Some(tr!("XInput controller. Back + Start replaces Guide.").to_string())
+                Some(tr!("XInput controller. {open} opens the overlay.", open = crate::overlay::labels::open_text()))
             } else {
                 Some(tr!("{family} layout", family = family_name(look::glyphs_for_controller(&one.name))))
             };
@@ -533,8 +511,7 @@ fn glyphs_popover(current: Glyphs, cx: &mut Context<SettingsPage>) -> Div {
 }
 
 /// A chip of the confirm button (its glyph; `words` adds what it is) whose
-/// popover picks it. `id` tells the chips apart: the page's and the rows'
-/// of Overlay open and Console mode.
+/// popover picks it.
 fn confirm_chip(d: &SettingsPage, id: &'static str, words: bool, cx: &mut Context<SettingsPage>) -> AnyElement {
     let edit = Edit::Confirm(id);
     let c = look::controls();
@@ -606,7 +583,7 @@ fn show_bar(d: &SettingsPage, cx: &mut Context<SettingsPage>) -> Div {
     });
     let hint = match d.controls.show {
         Show::InGame if cfg!(windows) => {
-            tr!("Hold Back + Start and press a button for a shortcut. Click a shortcut to change it.").to_string()
+            tr!("Hold {held} and press a button for a shortcut. Click a shortcut to change it.", held = crate::overlay::labels::held_text())
         }
         Show::InGame => tr!(
             "Hold {guide} and press a button for a shortcut. Click a shortcut to change it.",

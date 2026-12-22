@@ -34,8 +34,8 @@ pub fn pick_rom_path(meta: &LocalGameMeta, extra_args: &[String], probe: &dyn Pr
     meta.roms.as_ref()?.iter().find(|r| probe.exists(&r.path)).map(|r| r.path.clone())
 }
 
-/// `emulatorExecutablePath`: `flatpak` for flatpak emulators, else the
-/// emulator's executable, else the game's remapped executable.
+/// `emulatorExecutablePath`: `flatpak` for flatpak emulators, else the emulator's executable, else
+/// the game's remapped executable.
 pub fn emulator_executable(ctx: &PlanContext, meta: &LocalGameMeta) -> Option<String> {
     let emulator = meta.emulator_id.as_deref().and_then(|id| ctx.emulators.get(id));
     if let Some(e) = emulator {
@@ -49,10 +49,8 @@ pub fn emulator_executable(ctx: &PlanContext, meta: &LocalGameMeta) -> Option<St
     meta.remapped_executable.clone().filter(|s| !s.is_empty())
 }
 
-/// The emulator on its own, without a game (the Emulators page's "Open"):
-/// `flatpak run <id>`, on Linux the Windows executable in the default Wine
-/// prefix, or the executable from its folder. `settings` are the global
-/// defaults.
+/// The emulator on its own, without a game (the Emulators page's "Open"): `flatpak run <id>`, on
+/// Linux the Windows executable in the default Wine prefix, or the executable from its folder.
 pub fn open_emulator_command(ctx: &PlanContext, probe: &dyn Probe, settings: &GameSettings, e: &UserEmulator) -> Result<Command, String> {
     if e.launch_kind == "flatpak" {
         if cfg!(windows) {
@@ -70,10 +68,6 @@ pub fn open_emulator_command(ctx: &PlanContext, probe: &dyn Probe, settings: &Ga
     Ok(Command { program: e.executable.clone(), args: vec![], env: Env::new(), cwd: Some(e.folder()) })
 }
 
-/// Whether an emulator runs through Wine: one set up as a Windows program or
-/// an `.exe`, where Windows builds run through Wine (`crate::host`). Windows
-/// runs every emulator as it is (one set up for Wine comes from a Linux
-/// backup).
 fn runs_under_wine(wine_kind: bool, executable: &str) -> bool {
     (wine_kind || executable.to_lowercase().ends_with(".exe")) && run_mode(Os::Windows) == RunMode::Wine
 }
@@ -116,6 +110,24 @@ pub(super) fn emulator_plan(
         .filter(|s| !s.is_empty())
         .or_else(|| meta.launcher_args.clone().filter(|s| !s.is_empty()))
         .unwrap_or_else(|| "{ImagePath}".to_string());
+    let under_wine = runs_under_wine(emulator.is_some_and(|e| e.launch_kind == "wine"), &executable);
+    if argv_template.contains("{CorePath}") {
+        // Left unset, RetroArch gets `-L {CorePath}` and quits at once.
+        let profile = profile.map(|p| p.name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| meta.title.clone());
+        match core_path.as_deref().filter(|c| !c.trim().is_empty()) {
+            None => {
+                return unavailable(&tr!(
+                    "No RetroArch core is set for the {profile} profile. Choose its core on the Emulators page.",
+                    profile
+                ))
+            }
+            // A Flatpak or Wine path may only exist inside the emulator's own view of the disk.
+            Some(core) if !is_flatpak && !under_wine && !probe.exists(core) => {
+                return unavailable(&tr!("The RetroArch core of the {profile} profile was not found: {core}", profile, core))
+            }
+            Some(_) => {}
+        }
+    }
     let mut argv = expand_argv(&argv_template, &vars);
     if let Some(rom) = &rom_path {
         for r in meta.roms.iter().flatten() {
@@ -137,7 +149,7 @@ pub(super) fn emulator_plan(
         argv.splice(0..0, opts.state_args.iter().cloned());
     }
 
-    if runs_under_wine(emulator.is_some_and(|e| e.launch_kind == "wine"), &executable) {
+    if under_wine {
         return EmulatorOutcome::Wine { executable, args: argv };
     }
 

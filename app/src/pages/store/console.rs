@@ -1,8 +1,3 @@
-//! GOG / Amazon Games in console mode: the account and the library actions as
-//! console rows; logging out asks first. Logging in: the store's window
-//! (typing the password needs a keyboard), or the browser page plus the code
-//! typed on the on-screen keyboard.
-
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_i18n::{tr, trn};
@@ -50,7 +45,6 @@ impl<K: StoreKind> StorePage<K> {
             if updates > 0 {
                 rows.push(Row::action("update-all", tr!("Update all ({updates})", updates)).icon(Icon::Update));
             }
-            // butler cannot import a copy already on disk.
             if store != Store::Itch {
                 rows.push(
                     Row::action("import", tr!("Import an installed game"))
@@ -75,10 +69,10 @@ impl<K: StoreKind> StorePage<K> {
                         .icon(Icon::FolderOpen)
                         .enabled(!busy),
                 );
+                rows.push(Row::toggle("galaxy-launch", tr!("Start with GOG Galaxy"), self.galaxy_launch).desc(tr!("The games GOG Galaxy installed start through GOG Galaxy, as with its own Play button: some games start only this way. Off, Heronite starts them itself.")));
             }
             rows.push(Row::action("logout", tr!("Log out\u{2026}")).icon(Icon::Logout).danger());
         } else if store == Store::Itch {
-            // An API key made on itch.io's site, typed or pasted.
             rows.push(Row::action("browser", tr!("Open itch.io's API keys page")).icon(Icon::OpenInNew));
             rows.push(
                 Row::action("code", tr!("Enter the API key"))
@@ -150,6 +144,7 @@ impl<K: StoreKind> StorePage<K> {
             "import" => self.open_import(window, cx),
             "amazon-app" => self.import_app_games(cx),
             "galaxy" => self.import_galaxy_games(cx),
+            "galaxy-launch" => self.toggle_galaxy_launch(cx),
             "playtime-sync" => self.toggle_gog_playtime_sync(cx),
             "logout" => self.confirm_logout_sheet(cx),
             "login-window" => self.start_window_login(cx),

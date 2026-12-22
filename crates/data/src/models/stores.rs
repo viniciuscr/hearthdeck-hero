@@ -17,7 +17,6 @@ pub struct TimestampEntry {
     pub first_played: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_played: Option<String>,
-    /// Minutes.
     #[serde(default)]
     pub total_played: JsNum,
     #[serde(flatten)]
@@ -104,7 +103,6 @@ pub struct SideloadLibraryFile {
 pub struct StoreLibraryFile {
     #[serde(default)]
     pub library: Vec<GameInfo>,
-    /// gog_library.json uses `games`.
     #[serde(default)]
     pub games: Vec<GameInfo>,
     #[serde(flatten)]
@@ -140,6 +138,10 @@ pub struct GameInfo {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra: Option<Value>,
+    /// When the account got the game (bought or claimed), as an RFC 3339
+    /// instant, from the stores that tell it (Epic, GOG, itch.io).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acquired: Option<String>,
     #[serde(flatten)]
     pub rest: Extra,
 }
@@ -158,6 +160,16 @@ pub struct InstallInfo {
     pub install_size: Option<String>,
     #[serde(flatten)]
     pub rest: Extra,
+}
+
+/// `GameInfo::rest`: the folders of an itch.io game's other installed files (its `install` is the one Play starts).
+pub const OTHER_INSTALLS: &str = "heroniteOtherInstalls";
+
+impl GameInfo {
+    /// The folders of the game's other installs, see [`OTHER_INSTALLS`].
+    pub fn other_installs(&self) -> Vec<&str> {
+        self.rest.get(OTHER_INSTALLS).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect()
+    }
 }
 
 /// Collection's key for a game across overlay stores: `"runner:appName"`.
@@ -216,12 +228,10 @@ mod tests {
         assert_eq!(entry.away_minutes(), 30.5);
         assert_eq!(store_minutes_played(130, entry.away_minutes()), 99);
         assert_eq!(store_minutes_played(20, entry.away_minutes()), 0, "never below zero");
-        // A game that never ran in the background, or a value that is no number.
         assert_eq!(TimestampEntry::default().away_minutes(), 0.0);
         assert_eq!(away_minutes(Some(&serde_json::json!("soon"))), 0.0);
         assert_eq!(away_minutes(Some(&serde_json::json!(-5))), 0.0);
         assert_eq!(store_minutes_played(130, 0.0), 130);
-        // The field survives a rewrite of the entry.
         assert_eq!(serde_json::to_value(&entry).unwrap()["awaySeconds"], 1830);
     }
 }

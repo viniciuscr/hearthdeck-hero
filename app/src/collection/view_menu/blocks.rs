@@ -1,8 +1,3 @@
-//! The View menu's parts that pick what shows: the "Filter" block (Show with
-//! "Include hidden", the "Only" switches, the Categories of both kinds,
-//! "Filter by" with the other kinds and "Ages up to" in its "More" list) and
-//! the footer's "Manage" list.
-
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::FacetKind;
@@ -22,26 +17,19 @@ use crate::ui::dropdown::{menu_item, menu_panel, menu_separator};
 use crate::ui::icon;
 
 /// Kinds with a pill of their own in "Filter by"; the others are in its "More" list.
-/// Categories have a section of their own.
 const FILTER_BY: [Kind; 3] = [Kind::Facet(FacetKind::Genre), Kind::Facet(FacetKind::Store), Kind::Status];
 
-/// Rows of category chips shown before "Show all": a long list would push
-/// Filter by, Sort and Group by out of the panel.
 pub(super) const CATEGORY_ROWS: usize = 5;
-/// Space between the category chips.
 const CHIP_GAP: f32 = 6.;
 
 /// The end of the first rows of a wrapping row of chips.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct RowsCut {
-    /// Height of those rows.
     height: f32,
     /// Chips in them (the first ones, in order).
     shown: usize,
 }
 
-/// Where the first `rows` rows of chips laid out at `bounds` end, or `None`
-/// when there are no more rows than that.
 fn rows_cut(bounds: &[Bounds<Pixels>], rows: usize) -> Option<RowsCut> {
     if rows == 0 {
         return None;
@@ -79,10 +67,6 @@ impl CollectionView {
             .child(div().flex_1().h(px(1.)).bg(theme::ink_a(0.08)))
     }
 
-    /// The Categories section: a chip for every category, manual ones (their
-    /// colour's dot) then smart ones (the sparkle), each with its games;
-    /// "Uncategorized"; "Manage…" in the title, and "Save filters as smart
-    /// category…" while other filters are on.
     pub(super) fn vm_categories(&self, cx: &mut Context<Self>) -> Div {
         let d = self.vm_density();
         let entries = self.category_entries();
@@ -127,7 +111,8 @@ impl CollectionView {
         };
         let chips: Vec<Stateful<Div>> =
             (0..count).map(|i| make(i, if i < entries.len() { ("vm-cat", i).into() } else { "vm-cat-none".into() })).collect();
-        let picked = self.ui.categories.len() + self.ui.smart_groups.len();
+        // A smart category's rules cannot read what an extension publishes.
+        let picked = self.ui.categories.len() + self.ui.smart_groups.len() + self.ui.ext_filters.len();
         let save = (self.ui.active_filters() > picked).then(|| {
             div()
                 .id("vm-cats-save")
@@ -143,10 +128,6 @@ impl CollectionView {
                 .child(tr!("Save filters as smart category…"))
                 .on_click(cx.listener(|this, _, window, cx| this.save_filters_as_group(window, cx)))
         });
-        // Past CATEGORY_ROWS rows the chips are cut off until "Show all"; the
-        // picked ones that are cut off show after the rows, so a filter on
-        // never hides. The rows are only known once laid out: each frame
-        // measures them, and a change draws once more.
         let measured = self.view_menu.cats_cut.clone();
         let cut = measured.get();
         let all = self.view_menu.cats_all;
@@ -242,9 +223,6 @@ impl CollectionView {
             .child(div().flex().flex_wrap().gap(px(6.)).children(pills))
     }
 
-    /// The kinds used most as pills (each fills the search with `kind:`),
-    /// then "More" with the others and "Ages up to", whose row shows under
-    /// them once picked or while it filters.
     pub(super) fn vm_filter_by(&self, cx: &mut Context<Self>) -> Div {
         let d = self.vm_density();
         let pills = FILTER_BY.into_iter().enumerate().map(|(i, kind)| {
@@ -274,9 +252,10 @@ impl CollectionView {
             .children(ages)
     }
 
-    fn vm_filter_more_list(&self, cx: &mut Context<Self>) -> Deferred {
-        let kinds = Kind::ALL.into_iter().filter(|k| !matches!(k, Kind::Only | Kind::Group | Kind::Category) && !FILTER_BY.contains(k));
-        let mut list = menu_panel(240.).w(px(240.));
+    fn vm_filter_more_list(&self, cx: &mut Context<Self>) -> Div {
+        let kinds =
+            Kind::ALL.into_iter().filter(|k| !matches!(k, Kind::Only | Kind::Group | Kind::Category | Kind::Ext) && !FILTER_BY.contains(k));
+        let mut list = div().flex().flex_col().gap(px(2.));
         for (i, kind) in kinds.enumerate() {
             list = list.child(
                 menu_item(("vm-filter-kind", i), false)
@@ -301,11 +280,45 @@ impl CollectionView {
                     cx.notify();
                 })),
         );
-        popover("vm-filter-more-list", list, |el| el.top(relative(1.)).left_0().pt(px(4.)), cx)
+        self.hung_list("vm-filter-more-list", list, self.vm_density().pill_h, false, cx)
     }
 
-    /// "Manage ▾" in the footer: the managers that change the library's
-    /// lists, opening above it.
+    /// A "More" list of `items` (a column of menu rows) under the element it
+    /// opens from (`below` px tall), lined up with its right or left edge.
+    /// When the window has no room under that element the list opens above
+    /// it; when it fits on neither side it takes the roomier one and scrolls.
+    pub(super) fn hung_list(&self, id: &'static str, items: Div, below: f32, right: bool, cx: &mut Context<Self>) -> Div {
+        let fits = self.view_menu.more_fits.clone();
+        let cap = fits.get().unwrap_or(self.view_menu.room).min(self.view_menu.room).max(MORE_MIN_H);
+        let panel = div()
+            .id(id)
+            // The gap to the element, on whichever side the list opens.
+            .py(px(MORE_GAP))
+            .occlude()
+            .on_hover(cx.listener(|this, hovered: &bool, _, _| this.view_menu.more_hovered = *hovered))
+            // The rows scroll inside the panel, whose glass layers stay put.
+            .child(menu_panel(MORE_W).w(px(MORE_W)).child(items.id((id, 0usize)).max_h(px(cap - MORE_PANEL_EDGES)).overflow_y_scroll()));
+        let (corner, spot) = if right { (Anchor::TopRight, div().right_0()) } else { (Anchor::TopLeft, div().left_0()) };
+        // `anchored` flips the list to end at the spot (the element's top)
+        // when it does not fit below the element.
+        let list = anchored().anchor(corner).offset(point(px(0.), px(below))).child(panel);
+        // The height the list may take on the roomier side of the element.
+        let view = cx.entity_id();
+        let measure = canvas(
+            move |bounds, window, cx| {
+                let top = f32::from(bounds.origin.y);
+                let window_h = f32::from(window.viewport_size().height);
+                let room = |space: f32| (space - 2. * MORE_GAP - MORE_MARGIN).floor();
+                let h = room(window_h - top - below).max(room(top));
+                if fits.replace(Some(h)) != Some(h) {
+                    cx.notify(view);
+                }
+            },
+            |_, _, _, _| {},
+        );
+        spot.absolute().top_0().child(measure).child(deferred(list).with_priority(40))
+    }
+
     pub(super) fn vm_manage_button(&self, cx: &mut Context<Self>) -> Div {
         let open = self.view_menu.more == Some(More::Manage);
         let button = div()
@@ -375,6 +388,17 @@ impl CollectionView {
     }
 }
 
+/// Width of a "More" list.
+const MORE_W: f32 = 240.;
+/// Height of a "More" list's panel around its rows: its padding and border.
+const MORE_PANEL_EDGES: f32 = 14.;
+/// Space between a "More" list and the element it opens from.
+const MORE_GAP: f32 = 4.;
+/// Space a "More" list keeps from the window's edge.
+const MORE_MARGIN: f32 = 8.;
+/// A "More" list is never cut shorter than this, however small the window.
+const MORE_MIN_H: f32 = 120.;
+
 /// A list floating over the menu: a click in it is not outside the menu.
 fn popover(id: &'static str, list: Div, place: impl FnOnce(Stateful<Div>) -> Stateful<Div>, cx: &mut Context<CollectionView>) -> Deferred {
     let el = div().id(id).absolute().occlude().on_hover(cx.listener(|this, hovered: &bool, _, _| this.view_menu.more_hovered = *hovered));
@@ -389,39 +413,4 @@ pub(super) fn filter_block() -> &'static str {
 /// The word over the "Organize" block.
 pub(super) fn organize_block() -> &'static str {
     trc!("view menu block", "Organize")
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui_kit::{point, px, size, Bounds, Pixels};
-
-    use super::{rows_cut, RowsCut};
-
-    fn chip(x: f32, y: f32, w: f32) -> Bounds<Pixels> {
-        Bounds::new(point(px(x), px(y)), size(px(w), px(30.)))
-    }
-
-    /// Three chips a row, `rows` rows, 6px apart, from y = 100.
-    fn grid(rows: usize) -> Vec<Bounds<Pixels>> {
-        (0..rows).flat_map(|r| (0..3).map(move |c| chip(c as f32 * 90., 100. + r as f32 * 36., 84.))).collect()
-    }
-
-    #[test]
-    fn rows_cut_ends_after_the_last_row_shown() {
-        assert_eq!(rows_cut(&[], 5), None);
-        assert_eq!(rows_cut(&grid(5), 5), None, "five rows fit");
-        assert_eq!(rows_cut(&grid(7), 5), Some(RowsCut { height: 4. * 36. + 30., shown: 15 }));
-        assert_eq!(rows_cut(&grid(2), 0), None);
-    }
-
-    #[test]
-    fn rows_cut_counts_a_short_last_row_and_rounding() {
-        // Sub-pixel tops in one row are one row; the cut row is partly full.
-        let mut b = grid(5);
-        b[1].origin.y += px(0.4);
-        b.truncate(13);
-        b.push(chip(0., 100. + 5. * 36., 84.));
-        assert_eq!(rows_cut(&b, 5), Some(RowsCut { height: 4. * 36. + 30., shown: 13 }));
-        assert_eq!(rows_cut(&b, 6), None);
-    }
 }

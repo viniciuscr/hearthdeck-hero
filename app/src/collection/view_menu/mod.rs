@@ -1,12 +1,7 @@
-//! The View menu of the header's tune button: a search box that finds any
-//! filter value (the active ones sit in it as tokens), then Presets, Show,
-//! Group by, Sort, the "Only" switches and a shortcut to list each kind.
-//! The panel is drawn in `render.rs`, what the box finds is `choices.rs`
-//! and the presets (saved views) are `views.rs`.
-
 mod age;
 mod blocks;
 mod choices;
+mod ext;
 pub(super) mod organize;
 mod render;
 mod views;
@@ -31,10 +26,7 @@ use crate::theme;
 
 pub(super) struct ViewMenu {
     input: Entity<InputState>,
-    /// What the search box holds.
     query: String,
-    /// The search box has the keyboard (the menu then stays open when the
-    /// pointer leaves it).
     focused: bool,
     /// Results row picked by Enter (moved with ↑ ↓).
     highlight: usize,
@@ -44,17 +36,17 @@ pub(super) struct ViewMenu {
     naming: Option<(Entity<InputState>, Subscription)>,
     /// The name typed matches a saved view: the next Save replaces it.
     replacing: bool,
-    /// The Views select is open.
     select_open: bool,
     /// The Views section lists the views to rename, update, move or delete.
     editing: bool,
-    /// The "More" list of Group by, Sort or Filter by, or the "Manage" list
-    /// is open.
     more: Option<organize::More>,
     /// "Ages up to" was picked in Filter by's "More" (it also shows while it filters).
     ages_open: bool,
     /// The pointer is on that list (a click there is not outside the menu).
     more_hovered: bool,
+    /// Height that list may take on the roomier side of the element it opens
+    /// from, measured while it is open (`CollectionView::hung_list`).
+    more_fits: std::rc::Rc<std::cell::Cell<Option<f32>>>,
     /// Name box of the view being renamed (its index).
     renaming: Option<(usize, Entity<InputState>, Subscription)>,
     /// Height the menu may take below the header, in logical px.
@@ -63,11 +55,7 @@ pub(super) struct ViewMenu {
     compact: bool,
     /// `HERONITE_DEBUG_DROPDOWN=view:<text>`: typed on the next frame.
     pub debug_query: Option<String>,
-    /// The Categories section shows every row of chips, not only the first
-    /// [`blocks::CATEGORY_ROWS`].
     cats_all: bool,
-    /// Where the first [`blocks::CATEGORY_ROWS`] rows of category chips end,
-    /// as laid out on the last frame; `None` while every chip fits in them.
     cats_cut: std::rc::Rc<std::cell::Cell<Option<blocks::RowsCut>>>,
     _sub: Subscription,
 }
@@ -108,6 +96,7 @@ impl ViewMenu {
             more: None,
             ages_open: false,
             more_hovered: false,
+            more_fits: Default::default(),
             renaming: None,
             room: 600.,
             compact: false,
@@ -224,10 +213,43 @@ impl CollectionView {
                 Kind::Emulator => {
                     emulators.iter().map(|o| choice(Pick::Emulator(o.value.clone()), o, contains_name(&ui.emulators, &o.value))).collect()
                 }
-                Kind::Only | Kind::Status | Kind::Group | Kind::Category => continue,
+                Kind::Only | Kind::Status | Kind::Group | Kind::Category | Kind::Ext => continue,
             };
             choices.sort_by_key(|c| std::cmp::Reverse(c.count));
             out.push(Section { kind, choices });
+        }
+        let ext = self.ext_choices();
+        if !ext.is_empty() {
+            out.push(Section { kind: Kind::Ext, choices: ext });
+        }
+        out
+    }
+
+    /// What the running extensions offer, as the search finds it: their
+    /// collections, the switch of each filter and each choice of the others.
+    fn ext_choices(&self) -> Vec<Choice> {
+        let (views, ui) = (&self.ext_views, &self.ui);
+        let mut out: Vec<Choice> = views
+            .collections
+            .iter()
+            .filter(|c| c.offered)
+            .map(|c| Choice {
+                pick: Pick::Group(c.id.clone()),
+                label: c.label.clone(),
+                count: Some(c.count),
+                on: ui.smart_groups.contains(&c.id),
+                color: None,
+            })
+            .collect();
+        for f in views.filters.iter().filter(|f| f.offered) {
+            let picked = ui.ext_filters.get(&f.id);
+            out.extend(f.choices.iter().map(|c| Choice {
+                pick: Pick::ExtFilter(f.id.clone(), Some(c.value.clone())),
+                label: f.pick_label(&c.value),
+                count: Some(c.count),
+                on: picked == Some(&c.value),
+                color: None,
+            }));
         }
         out
     }
@@ -244,8 +266,6 @@ impl CollectionView {
         self.view_results().into_iter().flat_map(|f| f.rows).collect()
     }
 
-    /// The active filters, each with the name of its kind: the tokens of the
-    /// search box and the chips of the header.
     pub(super) fn view_tokens(&self) -> Vec<(Option<&'static str>, Choice)> {
         let ui = &self.ui;
         let token = |pick: Pick, label: String, color: Option<Rgba>| Choice { pick, label, count: None, on: true, color };
@@ -279,6 +299,13 @@ impl CollectionView {
                     Some(tr!("Category")),
                     token(Pick::Group(id.clone()), g.name.clone(), Some(super::smart_groups::group_colour(g))),
                 ));
+            } else if let Some(c) = self.ext_views.collection(id) {
+                out.push((Some(tr!("Extension")), token(Pick::Group(id.clone()), c.label.clone(), None)));
+            }
+        }
+        for (id, value) in &ui.ext_filters {
+            if let Some(f) = self.ext_views.filter(id) {
+                out.push((Some(tr!("Extension")), token(Pick::ExtFilter(id.clone(), None), f.pick_label(value), None)));
             }
         }
         for name in &ui.categories {
@@ -315,6 +342,7 @@ impl CollectionView {
             }
             Pick::Category(name) => self.toggle_category_filter(name, cx),
             Pick::Group(id) => self.toggle_smart_group_filter(id, cx),
+            Pick::ExtFilter(id, value) => self.toggle_ext_filter(id, value.as_deref(), cx),
             Pick::Facet(kind, value) => self.toggle_facet(kind.as_str(), value),
             Pick::System(name) => {
                 self.ui.toggle_system(name);
@@ -335,8 +363,6 @@ impl CollectionView {
         cx.notify();
     }
 
-    /// Enter or a click on a result: switches the value (and empties the
-    /// box for the next one), or narrows the search to a kind.
     fn activate_row(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
         match row {
             Row::Choice(c) => {
@@ -366,8 +392,6 @@ impl CollectionView {
         self.view_menu.input.update(cx, |s, cx| s.focus(window, cx));
     }
 
-    /// "Reset all": every filter off ("Show hidden games" too); the sort and
-    /// the grouping stay.
     pub(in crate::collection) fn reset_view_filters(&mut self, cx: &mut Context<Self>) {
         self.ui.clear_filters();
         self.save_ui();
@@ -392,8 +416,6 @@ impl CollectionView {
         }
     }
 
-    /// Per frame: a closed menu forgets what was typed; the placeholder
-    /// follows the tokens.
     pub(super) fn sync_view_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let viewport = crate::ui::content_size(window);
         self.view_menu.room = (f32::from(viewport.height) - f32::from(theme::HEADER_H) - 24.).max(240.);
@@ -414,7 +436,7 @@ impl CollectionView {
             self.view_menu.ages_open = false;
             self.view_menu.more_hovered = false;
         }
-        let with_tokens = self.ui.active_filters() > 0 || self.ui.show_hidden;
+        let with_tokens = self.filters_on() > 0 || self.ui.show_hidden;
         if with_tokens != self.view_menu.with_tokens {
             self.view_menu.with_tokens = with_tokens;
             let text = if with_tokens { tr!("Add a filter…") } else { tr!("Filter by genre, studio, store, status…") };
@@ -423,7 +445,6 @@ impl CollectionView {
     }
 
     /// Keys of the open View menu, before the focused input sees them.
-    /// Returns whether the key was taken.
     pub(super) fn view_menu_key(&mut self, ks: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.open_menu != Some(Menu::View) || ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
             return false;

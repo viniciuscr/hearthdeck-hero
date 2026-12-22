@@ -40,7 +40,7 @@ pub fn rail_marker(game: &CollectionGame) -> Option<&str> {
 /// The year the library knows ("1999", "2011–2019"), for a metadata source
 /// that has to search by name.
 pub fn year(game: &CollectionGame) -> Option<&str> {
-    game.details.release_date.as_deref().map(str::trim).filter(|date| !date.is_empty())
+    game.release_date().map(str::trim).filter(|date| !date.is_empty())
 }
 
 pub fn has_genre(game: &CollectionGame, value: &str) -> bool {

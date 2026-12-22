@@ -1,12 +1,10 @@
-//! Desktop layout of the install / import dialog.
-
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_epic::util::file_size_local;
 use heronite_i18n::tr;
 use serde_json::Value;
 
-use super::{language_name, platform_name, text_of, StoreInstallDialog};
+use super::{file_note, language_name, platform_name, text_of, StoreInstallDialog};
 use crate::dialogs::DialogEvent;
 use crate::icons::Icon;
 use crate::services::downloads::Store;
@@ -77,7 +75,6 @@ impl StoreInstallDialog {
         Some(line)
     }
 
-    /// Platform and language selects (GOG).
     fn choice_row(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         if self.store != Store::Gog {
             return None;
@@ -137,8 +134,6 @@ impl StoreInstallDialog {
         Some(div().flex().gap(px(12.)).child(platform.flex_1().min_w_0()).child(language.flex_1().min_w_0()))
     }
 
-    /// The GOG build to install: the latest, or an older one GOG still
-    /// serves. Hidden when GOG lists none (Linux installers).
     fn version_row(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         if self.store != Store::Gog || self.builds.is_empty() {
             return None;
@@ -183,6 +178,56 @@ impl StoreInstallDialog {
             col = col.child(meta_text(tr!(
                 "An older version is not updated automatically. To get the newest one later, choose \"Update to the latest version\" in the game's menu."
             )));
+        }
+        Some(col)
+    }
+
+    /// itch.io: which of the game's files to install, when it has several.
+    fn file_row(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.files.len() < 2 {
+            return None;
+        }
+        let picked = self.file_index();
+        let options: Vec<SelectOption> = self
+            .files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| SelectOption {
+                label: f.name.clone().into(),
+                selected: i == picked,
+                note: Some(file_note(f).into()),
+                ..Default::default()
+            })
+            .collect();
+        let current = self.files.get(picked).map(|f| f.name.clone()).unwrap_or_default();
+        let select = select_menu_field(
+            "store-file",
+            Some(tr!("File:")),
+            current,
+            false,
+            self.file_open,
+            options,
+            None,
+            cx,
+            |this: &mut Self, _, cx| {
+                this.file_open = !this.file_open;
+                this.wine_open = false;
+                cx.notify();
+            },
+            |this: &mut Self, i, _, cx| {
+                this.file_open = false;
+                this.set_file(i, cx);
+                cx.notify();
+            },
+        );
+        let mut col = div().flex().flex_col().gap(px(6.)).child(select);
+        if self.file_is_foreign() {
+            col = col.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(theme::caution_text())
+                    .child(tr!("This file is for ARM processors: it does not run on this PC.")),
+            );
         }
         Some(col)
     }
@@ -316,6 +361,7 @@ impl StoreInstallDialog {
         let mut body = div().flex().flex_col().gap(px(14.));
         body = body.children(self.choice_row(cx));
         body = body.children(self.version_row(cx));
+        body = body.children(self.file_row(cx));
         body = body.child(self.size_row());
         let has = !text_of(&self.path, cx).is_empty();
         body = body.child(path_field(

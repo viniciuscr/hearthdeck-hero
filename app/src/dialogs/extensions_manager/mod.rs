@@ -1,24 +1,10 @@
-//! Extensions management modal (opened from ☰ → Extensions):
-//!
-//! - **Face 1 — Manage** (`installed.rs`, `browse.rs`): two tabs (`Installed`
-//!   and `Browse`) for managing installed general extensions, toggling them on
-//!   or off, updating, removing (keeping or wiping settings & secrets),
-//!   installing from a `.heronite-ext` / `extension.toml` file, and browsing
-//!   extension index lists.
-//! - **Face 2 — Confirm Install & Update Permission Diff** (`confirm.rs`):
-//!   risk-tiered permissions (`High`, `Medium`, `Low`), explicit update diff
-//!   (`+ Added`, `- Removed`, `! Author changed`), and opt-in setting carry-over.
-//! - **Face 3 — Lists Manager** (`lists_manager.rs`): Heronite's official list
-//!   plus user-added HTTPS or local lists.
-//! - **Face 4 — Standardized Extension Settings**: embeds the exact same
-//!   [`ExtensionSettingsPanel`] used in Settings → Extensions.
-
 mod actions;
 mod browse;
 mod confirm;
 mod installed;
 mod lists_manager;
 mod permission_prompt;
+mod question;
 
 use std::sync::Arc;
 
@@ -29,6 +15,7 @@ use heronite_data::AppPaths;
 use heronite_i18n::tr;
 
 pub use permission_prompt::PermissionPromptDialog;
+pub use question::ExtQuestionDialog;
 
 use super::DialogEvent;
 use crate::pages::settings::extensions::{ExtensionSettingsPanel, PanelEvent};
@@ -361,7 +348,6 @@ impl Render for ExtensionsManagerDialog {
     }
 }
 
-/// The guide to making an extension, in the repository's docs.
 const EXTENSIONS_GUIDE: &str = "https://github.com/RafaelGoulartB/Heronite/blob/main/docs/extension/extensions.md";
 
 /// The one reminder of what extensions are, in the dialog's footer beside

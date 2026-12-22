@@ -135,7 +135,7 @@
   "Updating EOS Overlay": "Обновление оверлея EOS",
   "Updating {titles} in the background": "Фоновое обновление: {titles}",
   "Values new games start with": "Параметры по умолчанию",
-  "What new games start with. To change a game you already have, open its own settings.": "Настройки для новых игр (параметры уже добавленных игр меняются в их карточках).",
+  "What new games start with. To change a game you already have, open its own settings. Steam games start with their launch options in Steam, which their own settings change.": "Настройки для новых игр (параметры уже добавленных игр меняются в их карточках). Игры Steam запускаются с параметрами запуска из Steam, которые меняются в их собственных настройках.",
   "Verifying": "Проверка файлов",
   "Version, data folders, system": "Версия, папки данных и система",
   "What the Collection shows: hidden games, favourites and recent games.": "Отображение в коллекции: скрытые игры, избранное и недавние запуски.",
@@ -185,7 +185,7 @@
   "Restart": "Перезагрузка",
   "Shut down": "Выключение",
   "Quit Heronite": "Выйти из Heronite",
-  "Power": "Питание",
+  "Power & exit": "Питание и выход",
   "Restart the computer?": "Перезагрузить компьютер?",
   "Shut down the computer?": "Выключить компьютер?",
   "session|Log out": "Выйти из системы",
@@ -251,7 +251,7 @@
   "Start them here, without {launcher}": "Запускать напрямую без {launcher}",
   "Turned off, {launcher} starts them, as it does now.": "Если выключено, игры запускаются через {launcher}.",
   "Bring in the games that are not installed": "Добавлять неустановленные игры",
-  "They show as not installed, with their covers, play time and rating.": "Они отображаются как неустановленные, с обложками, временем и оценкой.",
+  "They show as not installed, with their details, covers, status, play time and rating.": "Они отображаются как неустановленные, с описанием, обложками, статусом, временем и оценкой.",
   "Bring in its Steam, Epic, GOG and other store games": "Добавлять игры Steam, Epic, GOG и других магазинов",
   "Their store's app starts them, or {launcher} when it is the only way. A game you also have from its store here shows twice.": "Их запускает приложение магазина, а {launcher} — только если иначе нельзя. Игра, которая есть здесь и из своего магазина, отображается дважды."
 }

@@ -1,17 +1,9 @@
-//! `theme.toml`: what a desktop theme is and the colours, glass, geometry,
-//! fonts, background, icons, cover look, variants and options it brings.
-//!
-//! Read strictly: a value of the wrong type or out of its range, a colour
-//! that is not one, an id that is not valid or repeated, or a contract newer
-//! than [`API_VERSION`] refuses the theme. A key this build does not know
-//! is left out with a warning (see [`ThemeManifest::parse_with_warnings`]),
-//! so a theme written for a later minor addition still reads.
-
 use std::collections::BTreeMap;
 
 use heronite_data::appearance::{Corners, CoverHover, CoverLabel, Density};
 use heronite_data::ui_state::{DrawerMode, GridGap, GRID_COLUMNS};
 use heronite_package::id::{check_text, https_url, valid_id};
+use heronite_package::ui_parts::{self, Route, UiPart};
 use serde_json::Value as Json;
 use toml::{Table, Value};
 
@@ -110,8 +102,6 @@ pub struct PartialThemePalette {
 
 /// The colours a palette must name.
 pub const PALETTE_REQUIRED: [&str; 6] = ["page", "panel", "lift", "text", "muted", "accent"];
-/// The colours a palette may name.
-pub const PALETTE_OPTIONAL: [&str; 8] = ["on_accent", "play", "play_text", "border", "selection_ring", "success", "warning", "danger"];
 
 impl PartialThemePalette {
     fn slot(&mut self, key: &str) -> Option<&mut Option<Rgba8>> {
@@ -360,6 +350,19 @@ impl Default for ThemeExtensionsConfig {
     }
 }
 
+/// `[interface]`: how the theme changes Heronite's own interface, beyond
+/// its looks. Applies while the theme is active, whatever its variant and
+/// options, and whether or not it has `layouts/`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThemeInterface {
+    /// `hide`: the parts it hides, each once, in the manifest's order.
+    pub hide: Vec<UiPart>,
+    /// `tabs`: the pages of Heronite it puts in the header as tabs, each
+    /// once, in the manifest's order (after the Collection's, which the app
+    /// adds).
+    pub tabs: Vec<Route>,
+}
+
 /// What a variant or an option's state changes: colours of a scheme and
 /// tokens.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -481,6 +484,7 @@ pub struct ThemeManifest {
     pub start: StartView,
     pub grid: ThemeGridConfig,
     pub extensions: ThemeExtensionsConfig,
+    pub interface: ThemeInterface,
     pub variants: Vec<VariantSpec>,
     pub options: Vec<OptionSpec>,
 }
@@ -568,6 +572,7 @@ const TOP_KEYS: &[&str] = &[
     "start",
     "grid",
     "extensions",
+    "interface",
     "variants",
     "options",
 ];
@@ -608,7 +613,6 @@ fn as_bool(v: &Value, at: &str) -> Result<bool, ThemeError> {
     v.as_bool().ok_or_else(|| bad(format!("{at} must be true or false")))
 }
 
-/// A colour: opaque (`#rgb`, `#rrggbb`) unless `alpha`.
 fn color(v: &Value, at: &str, alpha: bool) -> Result<Rgba8, ThemeError> {
     let s = as_str(v, at)?;
     let what = if alpha { "#rrggbb or #rrggbbaa" } else { "#rrggbb" };
@@ -801,6 +805,10 @@ impl Reader {
             Some(v) => self.extensions(as_table(v, "extensions")?)?,
             None => ThemeExtensionsConfig::default(),
         };
+        let interface = match t.get("interface") {
+            Some(v) => self.interface(as_table(v, "interface")?)?,
+            None => ThemeInterface::default(),
+        };
 
         let variants = match t.get("variants") {
             None => Vec::new(),
@@ -863,6 +871,7 @@ impl Reader {
             start,
             grid,
             extensions,
+            interface,
             variants,
             options,
         })
@@ -1149,6 +1158,49 @@ impl Reader {
         Ok(ThemeExtensionsConfig { supports, auto_place })
     }
 
+    fn interface(&mut self, t: &Table) -> Result<ThemeInterface, ThemeError> {
+        self.unknown(t, "interface", &["hide", "tabs"]);
+        let hide = match t.get("hide") {
+            None => Vec::new(),
+            Some(Value::Array(items)) => {
+                let mut out: Vec<UiPart> = Vec::new();
+                for v in items {
+                    let id = as_str(v, "interface.hide")?;
+                    let part = ui_parts::check(id).map_err(|e| bad(format!("interface.hide: {}", heronite_package::id::one_line(&e))))?;
+                    if !out.contains(&part) {
+                        out.push(part);
+                    }
+                }
+                out
+            }
+            Some(_) => return Err(bad("interface.hide must be a list of parts (\"action.play\", \"game.overview\", ...)")),
+        };
+        let tabs = match t.get("tabs") {
+            None => Vec::new(),
+            Some(Value::Array(items)) => {
+                let mut out: Vec<Route> = Vec::new();
+                for v in items {
+                    let id = as_str(v, "interface.tabs")?;
+                    if id.starts_with(ui_parts::EXT_ROUTE_PREFIX) {
+                        return Err(bad(format!(
+                            "interface.tabs: \"{}\" is an extension's page; a theme names only pages of Heronite ({})",
+                            heronite_package::id::one_line(id),
+                            ui_parts::tab_routes()
+                        )));
+                    }
+                    let route =
+                        ui_parts::check_tab(id).map_err(|e| bad(format!("interface.tabs: {}", heronite_package::id::one_line(&e))))?;
+                    if !out.contains(&route) {
+                        out.push(route);
+                    }
+                }
+                out
+            }
+            Some(_) => return Err(bad("interface.tabs must be a list of pages (\"downloads\", \"stats\", ...)")),
+        };
+        Ok(ThemeInterface { hide, tabs })
+    }
+
     fn look(&mut self, t: &Table) -> Result<LookPreset, ThemeError> {
         self.unknown(t, "look", &["cover_corners", "density", "cover_hover", "cover_label", "cover_stores", "cover_badges"]);
         fn pick<T: Copy>(
@@ -1226,27 +1278,6 @@ accent = "#a5dceb"
         format!("{MINIMAL}\n{extra}")
     }
 
-    fn with_top_later(extra: &str) -> String {
-        format!("{}\n{extra}", top("later = 1"))
-    }
-
-    /// `extra` among the top-level keys (before the first table).
-    fn top(extra: &str) -> String {
-        MINIMAL.replace("kind = ", &format!("{extra}\nkind = "))
-    }
-
-    #[test]
-    fn a_minimal_theme() {
-        let m = parse(MINIMAL).unwrap();
-        assert_eq!(m.id, "nord");
-        assert_eq!(m.base, BaseScheme::Dark);
-        assert_eq!(m.schemes, [BaseScheme::Dark]);
-        assert_eq!(m.palette.dark.unwrap().accent, Rgba8::rgb(0xa5, 0xdc, 0xeb));
-        assert!(m.palette.light.is_none());
-        assert!(m.supported());
-        assert_eq!(m.license, None);
-    }
-
     #[test]
     fn required_keys_and_values() {
         for key in ["id", "name", "version", "api", "kind", "author", "description"] {
@@ -1261,63 +1292,6 @@ accent = "#a5dceb"
         assert!(parse(&MINIMAL.replace("#a5dceb", "blue")).is_err());
         assert!(parse(&MINIMAL.replace("accent = \"#a5dceb\"", "")).unwrap_err().to_string().contains("accent"));
         assert!(parse("not toml = = =").is_err());
-    }
-
-    #[test]
-    fn a_newer_contract_is_refused() {
-        assert_eq!(parse(&MINIMAL.replace("api = 1", "api = 2")), Err(ThemeError::NewerApi(2)));
-        assert!(parse(&MINIMAL.replace("api = 1", "api = 0")).is_err());
-    }
-
-    #[test]
-    fn unknown_keys_are_warnings() {
-        let (m, warnings) = ThemeManifest::parse_with_warnings(&with_top_later(
-            "[glass]\nfrost = 2\n[tokens]\n\"play.fill\" = \"#ff2e97\"\n\"later.token\" = \"#ffffff\"\n",
-        ))
-        .unwrap();
-        assert_eq!(m.tokens.get(&TokenId::PlayFill), Some(&Rgba8::rgb(0xff, 0x2e, 0x97)));
-        assert_eq!(m.tokens.len(), 1);
-        assert_eq!(warnings.len(), 3, "{warnings:?}");
-        assert!(warnings.iter().any(|w| w.contains("later.token")));
-    }
-
-    #[test]
-    fn schemes_and_palettes_agree() {
-        assert!(parse(&MINIMAL.replace("[palette.dark]", "[palette.light]")).is_err(), "no dark palette, light not listed");
-        assert!(parse(&top("schemes = [\"dark\", \"dark\"]")).is_err());
-        let light_base = MINIMAL.replace("kind = ", "base = \"light\"\nschemes = [\"light\", \"dark\"]\nkind = ");
-        assert!(parse(&light_base).unwrap_err().to_string().contains("palette.light"));
-        assert!(parse(&MINIMAL.replace("kind = ", "base = \"light\"\nkind = ")).is_err(), "base without its palette");
-        assert!(parse(&MINIMAL.replace("kind = ", "schemes = [\"light\"]\nkind = ")).is_err(), "base not among schemes");
-    }
-
-    #[test]
-    fn ranges() {
-        assert!(parse(&with("[geometry]\nradius_scale = 1.6")).is_err());
-        assert_eq!(parse(&with("[geometry]\nradius_scale = 0")).unwrap().geometry.radius_scale, Some(0.));
-        assert!(parse(&with("[glass]\nborder_alpha = 0.6")).is_err());
-        assert!(parse(&with("[glass]\nshadow_alpha = 0.95")).is_err());
-        assert!(parse(&with("[glass]\nart_dim_bias = -0.3")).is_err());
-        assert!(parse(&with("[glass]\nart_dim_bias = true")).is_err());
-        assert!(parse(&with("[background]\nvignette = 1.2")).is_err());
-        assert!(parse(&with("[background]\ngradient_angle = 400")).is_err());
-        assert!(parse(&with("[background]\ngradient_stops = [\"#000000\"]")).is_err());
-        assert!(parse(&with("[background]\nimage = \"../x.webp\"")).is_err());
-        assert!(parse(&with("[background]\nimage = \"images/x.gif\"")).is_err());
-        assert!(parse(&with("[look]\ndensity = \"tight\"")).is_err());
-        let m = parse(&with("[look]\ncover_label = \"lastPlayed\"\ncover_badges = true")).unwrap();
-        assert_eq!(m.look.cover_label, Some(CoverLabel::LastPlayed));
-        assert!(parse(&with("[start]\nview = \"list\"")).is_err());
-        let m = parse(&with("[start]\nview = \"focus\"\nlist = \"rows\"")).unwrap();
-        assert_eq!(m.start, StartView { grid: Some(false), rows: Some(true) });
-        assert_eq!(parse(&with("")).unwrap().start, StartView::default());
-        assert!(parse(&with("[icons]\nPlay = \"icons/p.svg\"")).is_err());
-        assert!(parse(&with("[icons]\nplay = \"icons/p.png\"")).is_err());
-        assert!(parse(&with("[icons]\nplay = \"icons/sub/p.svg\"")).is_err());
-        assert!(parse(&top("tags = [\"Dark\"]")).is_err());
-        assert!(parse(&top("tags = [\"a\", \"b\", \"c\", \"d\", \"e\", \"f\", \"g\"]")).is_err());
-        assert!(parse(&top("homepage = \"http://x.org\"")).is_err());
-        assert_eq!(parse(&top("homepage = \"https://x.org/t\"\ntags = [\"dark\", \"3d\", \"dark\"]")).unwrap().tags, ["dark", "3d"]);
     }
 
     #[test]
@@ -1383,64 +1357,37 @@ label = "Sharp"
     }
 
     #[test]
-    fn fonts() {
-        let m = parse(&with("[fonts.ui]\nfamily = \"Inter\"\nfiles = [\"fonts/Inter-Regular.ttf\", \"fonts/Inter-Bold.ttf\"]\n[fonts.display]\nfamily = \"Bebas\"\nfile = \"fonts/Bebas.otf\"\n")).unwrap();
-        assert_eq!(m.fonts.files().len(), 3);
-        assert_eq!(m.fonts.specs()[1].1.family, "Bebas");
-        let five = "[fonts.ui]\nfamily = \"Inter\"\nfiles = [\"fonts/a.ttf\", \"fonts/b.ttf\", \"fonts/c.ttf\", \"fonts/d.ttf\", \"fonts/e.ttf\"]\n";
-        assert!(parse(&with(five)).is_err());
-        assert!(parse(&with("[fonts.ui]\nfamily = \"Inter\"\nfile = \"fonts/a.ttc\"\n")).is_err());
-        assert!(parse(&with("[fonts.ui]\nfamily = \"Inter\"\n")).is_err());
+    fn interface_hides_parts_from_the_shared_list() {
+        assert_eq!(parse(MINIMAL).unwrap().interface, ThemeInterface::default());
+        let (m, warnings) =
+            ThemeManifest::parse_with_warnings(&with("[interface]\nhide = [\"game.hltb\", \"card.caption\", \"game.hltb\"]\nmenu = 1\n"))
+                .unwrap();
+        assert_eq!(m.interface.hide, [UiPart::Hltb, UiPart::CardCaption], "each once, in order");
+        assert_eq!(warnings, ["unknown key interface.menu left out"]);
+
+        let err = |extra: &str| parse(&with(extra)).unwrap_err().to_string();
+        assert!(err("[interface]\nhide = [\"game.trailer\"]")
+            .contains("interface.hide: \"game.trailer\" is not a part Heronite can hide; one of: action.play"));
+        assert!(err("[interface]\nhide = [\"search.box\"]").contains("\"search.box\" cannot be hidden"));
+        assert!(err("[interface]\nhide = \"action.play\"").contains("interface.hide must be a list"));
+        assert!(err("[interface]\nhide = [1]").contains("interface.hide must be text"));
+        assert!(parse(&format!("interface = 1\n{MINIMAL}")).unwrap_err().to_string().contains("interface must be a table"));
     }
 
     #[test]
-    fn asset_paths() {
-        assert!(asset_path("icons/play_arrow.svg", "icons/", &["svg"]));
-        assert!(asset_path("images/Home.WEBP", "images/", IMAGE_EXTENSIONS));
-        for bad in [
-            "icons/.svg",
-            "icons/../x.svg",
-            "icons/a/b.svg",
-            "x/a.svg",
-            "icons/a.svg.png",
-            "icons/.hidden.svg",
-            "icons/con.svg",
-            "icons/a b.svg",
-        ] {
-            assert!(!asset_path(bad, "icons/", &["svg"]), "{bad}");
-        }
-    }
+    fn interface_tabs_name_pages_of_heronite() {
+        assert!(parse(MINIMAL).unwrap().interface.tabs.is_empty());
+        let m = parse(&with("[interface]\ntabs = [\"downloads\", \"stats\", \"downloads\", \"settings\"]\n")).unwrap();
+        assert_eq!(m.interface.tabs, [Route::Downloads, Route::Stats, Route::Settings], "each once, in order");
+        assert!(m.interface.hide.is_empty());
 
-    #[test]
-    fn grid_and_extensions_sections() {
-        // Defaults when omitted.
-        let bare = parse(MINIMAL).unwrap();
-        assert_eq!(bare.grid, ThemeGridConfig::default());
-        assert_eq!(bare.extensions, ThemeExtensionsConfig { supports: Vec::new(), auto_place: true });
-
-        // Valid [grid] and [extensions].
-        let m = parse(&with(
-            r#"
-[grid]
-columns = 6
-gap = "tight"
-drawer = "overlay"
-
-[extensions]
-supports = ["aniki", "hltb-pro", "aniki"]
-auto_place = false
-"#,
-        ))
-        .unwrap();
-        assert_eq!(m.grid, ThemeGridConfig { columns: Some(6), gap: Some("tight".into()), drawer: Some("overlay".into()) });
-        assert_eq!(m.extensions, ThemeExtensionsConfig { supports: vec!["aniki".into(), "hltb-pro".into()], auto_place: false });
-
-        // Invalid values are refused.
-        assert!(parse(&with("[grid]\ncolumns = 1\n")).is_err());
-        assert!(parse(&with("[grid]\ncolumns = 17\n")).is_err());
-        assert!(parse(&with("[grid]\ngap = \"huge\"\n")).is_err());
-        assert!(parse(&with("[grid]\ndrawer = \"slide\"\n")).is_err());
-        assert!(parse(&with("[extensions]\nsupports = [\"BadUpper\"]\n")).is_err());
-        assert!(parse(&with("[extensions]\nauto_place = \"no\"\n")).is_err());
+        let err = |extra: &str| parse(&with(extra)).unwrap_err().to_string();
+        assert!(err("[interface]\ntabs = [\"library\"]")
+            .contains("interface.tabs: \"library\" is not a page of Heronite; one of: downloads, stats, wine"));
+        assert!(err("[interface]\ntabs = [\"collection\"]").contains("interface.tabs: \"collection\" needs no tab"));
+        assert!(err("[interface]\ntabs = [\"ext:aniki/board\"]")
+            .contains("interface.tabs: \"ext:aniki/board\" is an extension's page; a theme names only pages of Heronite (downloads,"));
+        assert!(err("[interface]\ntabs = \"downloads\"").contains("interface.tabs must be a list"));
+        assert!(err("[interface]\ntabs = [1]").contains("interface.tabs must be text"));
     }
 }

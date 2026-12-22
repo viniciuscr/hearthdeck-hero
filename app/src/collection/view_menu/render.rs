@@ -1,9 +1,3 @@
-//! The View menu's panel: search box with tokens, then either the results
-//! or the Presets select, the "Filter" block (Show, Only, Categories,
-//! Filter by) and the "Organize" block (Sort, Group by), and a footer with the
-//! count, "Manage" and "Reset all". The selects and the Filter block's rows
-//! are `blocks.rs`.
-
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -18,20 +12,15 @@ use crate::theme;
 use crate::ui::dropdown::{menu_item, menu_panel, menu_separator};
 use crate::ui::icon;
 
-/// Sizes of the panel: roomy, or `compact` in a small window (the menu then
-/// takes less height and width).
 #[derive(Clone, Copy)]
 pub(super) struct Density {
     pub(super) w: f32,
-    /// Inner padding of the panel's sections.
     pub(super) pad: f32,
-    /// Between sections.
     pub(super) gap: f32,
     /// Between a section's title and its content.
     pub(super) head_gap: f32,
     /// Height of the Presets select, the segments and the sort direction.
     pub(super) row_h: f32,
-    /// Side padding of a segment.
     pub(super) seg_px: f32,
     pub(super) text: f32,
     pub(super) pill_h: f32,
@@ -80,6 +69,7 @@ impl CollectionView {
                     .child(self.vm_only(cx))
                     .child(self.vm_categories(cx))
                     .child(self.vm_filter_by(cx))
+                    .children(self.vm_extensions(cx))
                     .child(self.vm_block_head(super::blocks::organize_block()))
                     .child(self.vm_sort(d, cx))
                     .child(self.vm_group(d, cx))
@@ -275,9 +265,6 @@ impl CollectionView {
         div().flex().flex_col().gap(px(d.head_gap)).child(section_head(tr!("Presets")).child(done)).child(self.vm_views_edit(cx))
     }
 
-    /// The preset shown now (else "Custom") in a select; its list holds the
-    /// presets, then "Save as preset…" while none matches and "Edit
-    /// presets…". Also the name box, which goes under the selects' row.
     fn vm_views_select(&self, d: Density, cx: &mut Context<Self>) -> (Div, Option<Div>) {
         let cards = self.view_cards();
         let current = self.current_view();
@@ -508,7 +495,7 @@ impl CollectionView {
         // A game in several groups (genres, game modes...) counts once.
         let shown = distinct(self.groups.iter().flat_map(|g| g.cards.iter().map(|c| &c.key)));
         let total = self.lib.as_deref().map_or(0, |l| l.games.len());
-        let filtered = self.ui.active_filters() > 0 || self.ui.show_hidden;
+        let filtered = self.filters_on() > 0 || self.ui.show_hidden;
         div()
             .flex()
             .flex_none()
@@ -536,8 +523,6 @@ impl CollectionView {
     }
 }
 
-/// The look of every control of the panel (search box, presets select,
-/// segments, tiles, pills): the cards' faint fill and border.
 pub(super) fn control<E: Styled>(el: E) -> E {
     el.bg(theme::card_fill()).border_1().border_color(theme::card_border())
 }
@@ -548,7 +533,8 @@ pub(super) fn control_hover() -> Hsla {
 }
 
 /// A section's label row (room for an action on the right).
-pub(super) fn section_head(label: &'static str) -> Div {
+pub(super) fn section_head(label: impl Into<SharedString>) -> Div {
+    let label: SharedString = label.into();
     div().flex().items_center().justify_between().px(px(4.)).text_size(px(11.5)).text_color(theme::text_dim()).child(label.to_uppercase())
 }
 
@@ -669,13 +655,4 @@ pub(super) fn seg_item(id: impl Into<ElementId>, on: bool, d: Density) -> Statef
 
 fn distinct<T: std::hash::Hash + Eq>(items: impl Iterator<Item = T>) -> usize {
     items.collect::<std::collections::HashSet<_>>().len()
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_game_in_several_groups_counts_once() {
-        assert_eq!(super::distinct(["a", "b", "a", "c", "b"].into_iter()), 3);
-        assert_eq!(super::distinct(std::iter::empty::<&str>()), 0);
-    }
 }

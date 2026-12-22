@@ -1,6 +1,3 @@
-//! "General" tab of the global settings: the subset of Heroic's general and
-//! advanced settings that matter to this app.
-
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_platform::{supported, Feature};
@@ -18,12 +15,10 @@ use crate::ui::controls::{button_sm, row, with_sub_rows, ButtonKind};
 use crate::ui::fields::choose_path;
 use crate::ui::icon;
 use heronite_data::{AppPaths, DataPaths};
-use heronite_i18n::{tr, Lang, Preference};
+use heronite_i18n::{tr, Lang, Preference, TimeFormat};
 use heronite_launch::steam::{KEY_CLOSE_AFTER_GAME, KEY_START_SILENT};
 use heronite_launch::KEY_FOCUS_ONLY;
 
-/// The help under a store tool's row: where its own copy lives
-/// (`<data>/tools/bin/<name>`, with `.exe` on Windows).
 fn tool_help(name: &str, linux: &'static str) -> String {
     if cfg!(windows) {
         tr!("Leave it empty to use the one in the data folder ({path}).", path = format!(r"tools\bin\{name}.exe"))
@@ -68,7 +63,6 @@ impl SettingsPanel {
         }
     }
 
-    /// Store downloads (Epic, GOG, Amazon Games) and game updates.
     fn downloads_view(&mut self, cx: &mut Context<Self>) -> Div {
         let mut fields = rows().field_help(
             self.max_workers_field(cx),
@@ -124,7 +118,6 @@ impl SettingsPanel {
         column().child(heading(tr!("Downloads"))).child(fields.card()).child(heading(tr!("Updates"))).child(toggles.card())
     }
 
-    /// Logging and advanced switches (folders and cache live in the page).
     fn advanced_view(&mut self, cx: &mut Context<Self>) -> Div {
         let r = rows().child(self.toggle_row(
             "disable-logs",
@@ -196,8 +189,8 @@ impl SettingsPanel {
                 cx,
             ));
         column()
-            .child(heading(tr!("Language")))
-            .child(rows().field(self.language_field(cx)).card())
+            .child(heading(tr!("Language and region")))
+            .child(rows().field(self.language_field(cx)).field(self.time_format_field(cx)).card())
             .when(stores || wine, |c| c.child(heading(tr!("Folders"))).child(folders.card()))
             .when(supported(Feature::Autostart), |c| c.child(heading(tr!("Startup"))).child(self.startup_rows(cx).card()))
             .when(supported(Feature::Tray), |c| c.child(heading(tr!("System tray"))).child(self.tray_rows(cx).card()))
@@ -219,7 +212,6 @@ impl SettingsPanel {
             })
     }
 
-    /// Starting with the session and without the window (`system/`).
     fn startup_rows(&self, cx: &mut Context<Self>) -> Rows {
         let no_tray = self.flag("noTrayIcon", false);
         let with_system = self.flag("startWithSystem", false);
@@ -275,8 +267,6 @@ impl SettingsPanel {
         list
     }
 
-    /// The window and Steam around a game. Bringing the window back belongs
-    /// to minimizing it, so it shows under that switch, indented, while it is on.
     fn game_rows(&self, cx: &mut Context<Self>) -> Rows {
         let parent = self.toggle_row("minimize", "minimizeOnLaunch", false, tr!("Minimize when a game starts"), None, false, cx);
         let sub = self.flag("minimizeOnLaunch", false).then(|| {
@@ -332,6 +322,15 @@ impl SettingsPanel {
                 Some(tr!("Only when Steam was not running before Heronite started the game.")),
                 false,
                 cx,
+            ))
+            .field(self.text_row_restore(
+                "steamLaunchCommand",
+                tr!("Steam launch command"),
+                &tr!(
+                    "What Play runs for Steam games, to start them with another Steam client, such as Aurora. {token} is the game's Steam ID.",
+                    token = "{id}"
+                ),
+                cx,
             ));
         match focus_only {
             Some(row) => list.child(row),
@@ -339,7 +338,6 @@ impl SettingsPanel {
         }
     }
 
-    /// Shortcuts made when a game is added (`system/shortcuts.rs`).
     fn shortcut_rows(&self, cx: &mut Context<Self>) -> Rows {
         rows()
             .child(self.toggle_row(
@@ -363,8 +361,6 @@ impl SettingsPanel {
             .child(self.toggle_row("shortcuts-steam", "addSteamShortcuts", false, tr!("Add games to Steam automatically"), None, false, cx))
     }
 
-    /// Interface language: the system's (English when it is not one we
-    /// have) or a fixed one. Applies at once.
     fn language_field(&self, cx: &mut Context<Self>) -> Div {
         let app_paths = AppPaths::for_data(&self.paths);
         let (choices, names, selected) = language_options(&app_paths);
@@ -377,8 +373,18 @@ impl SettingsPanel {
         }))
     }
 
-    /// The screen the main window opens on (`system::screens`); `None` with
-    /// one screen or where the app cannot place its window.
+    fn time_format_field(&self, cx: &mut Context<Self>) -> Div {
+        let app_paths = AppPaths::for_data(&self.paths);
+        let (choices, names, selected) = time_format_options(&app_paths);
+        let items = names.iter().enumerate().map(|(i, n)| (n.clone(), i == selected)).collect();
+        let shown = names[selected].to_string();
+        div().child(self.select_row("time-format", Some(tr!("Time format")), shown, items, false, cx, move |_, i, _, cx| {
+            if let Some(&f) = choices.get(i) {
+                crate::time_format::choose(&app_paths, f, cx);
+            }
+        }))
+    }
+
     fn screen_field(&self, cx: &mut Context<Self>) -> Option<Div> {
         let menu = screens::Menu::new(cx, &self.text(screens::KEY_OPEN_ON_SCREEN))?;
         let items = menu.names.iter().enumerate().map(|(i, n)| (n.clone(), i == menu.selected)).collect();
@@ -475,7 +481,22 @@ pub(super) fn language_options(app_paths: &AppPaths) -> (Vec<Preference>, Vec<Sh
     (choices, names, selected)
 }
 
-/// The tray switches as the app started with them: it reads them only then.
+pub(super) fn time_format_options(app_paths: &AppPaths) -> (Vec<TimeFormat>, Vec<SharedString>, usize) {
+    let current = heronite_data::time_format::load(app_paths);
+    let system = heronite_platform::locale::clock_24h();
+    let example = |h24: bool| if h24 { "21:30" } else { "9:30 PM" };
+    let names = TimeFormat::ALL
+        .iter()
+        .map(|&f| match f {
+            TimeFormat::Auto => tr!("System default ({example})", example = example(f.is_24h(system))).into(),
+            TimeFormat::H24 => tr!("24-hour ({example})", example = example(true)).into(),
+            TimeFormat::H12 => tr!("12-hour ({example})", example = example(false)).into(),
+        })
+        .collect();
+    let selected = TimeFormat::ALL.iter().position(|&f| f == current).unwrap_or(0);
+    (TimeFormat::ALL.to_vec(), names, selected)
+}
+
 static TRAY_AT_START: OnceLock<(bool, bool)> = OnceLock::new();
 
 impl SettingsPanel {

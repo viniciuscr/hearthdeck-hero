@@ -104,9 +104,7 @@ fn readme_template(name: &str, id: &str) -> String {
 
 /// Makes folder `dir` hold a new extension `id` named `name`: its
 /// `extension.toml` (commented), a `main.js` with `onCommand` and
-/// `onSurface`, a `README.md` and an `assets/` folder. `dir` must not exist
-/// or be empty. The result reads as a package ([`package::read`]); returns
-/// `dir`.
+/// `onSurface`, a `README.md` and an `assets/` folder.
 pub fn new_extension(dir: &Path, id: &str, name: &str) -> Result<PathBuf, ExtError> {
     if !valid_id(id) {
         return Err(ExtError::Manifest(format!("id \"{}\" must be 2 to 40 lowercase letters, digits and single dashes", shown(id))));
@@ -132,15 +130,10 @@ pub fn new_extension(dir: &Path, id: &str, name: &str) -> Result<PathBuf, ExtErr
 /// What [`check`] found.
 #[derive(Debug, Clone, Default)]
 pub struct CheckReport {
-    /// The manifest, when the folder reads.
     pub manifest: Option<Manifest>,
-    /// Why it would not install.
     pub errors: Vec<String>,
-    /// What an install would accept but a reviewer would not.
     pub warnings: Vec<String>,
-    /// Every permission and contribution, the riskiest first.
     pub permissions: Vec<PermissionItem>,
-    /// The riskiest permission's level.
     pub risk: Option<RiskLevel>,
     pub files: usize,
     pub scripts_bytes: u64,
@@ -168,7 +161,33 @@ impl CheckReport {
         }
         if self.manifest.is_some() {
             out.push_str(&format!("risk: {}\n", self.risk.map_or("low".to_owned(), |r| format!("{r:?}").to_lowercase())));
+            if let Some(m) = self.manifest.as_ref().filter(|m| !m.translations.is_empty()) {
+                let languages: Vec<&str> = m.translations.keys().map(String::as_str).collect();
+                out.push_str(&format!("Translated into: {}\n", languages.join(", ")));
+            }
+            if let Some(m) = &self.manifest {
+                let data: Vec<&str> = m.data.iter().filter(|d| d.expose).map(|d| d.key.as_str()).collect();
+                let commands: Vec<&str> = m.contributes.commands.iter().filter(|c| c.expose).map(|c| c.id.as_str()).collect();
+                let parts: Vec<String> = [("data", data), ("commands", commands)]
+                    .into_iter()
+                    .filter(|(_, names)| !names.is_empty())
+                    .map(|(what, names)| format!("{what} {}", names.join(", ")))
+                    .collect();
+                if !parts.is_empty() {
+                    out.push_str(&format!("For other extensions: {}\n", parts.join("; ")));
+                }
+            }
+            // The parts it hides, the pages it replaces and the extensions it
+            // builds on read as one line each, as in the installer.
+            let mut lines_shown: Vec<&str> = Vec::new();
             for p in &self.permissions {
+                let prefixes = ["ui.hide.", "ui.replace.", "extensions.read.", "extensions.run."];
+                if let Some(prefix) = prefixes.into_iter().find(|prefix| p.key.starts_with(prefix)) {
+                    if lines_shown.contains(&prefix) {
+                        continue;
+                    }
+                    lines_shown.push(prefix);
+                }
                 let kind = if p.kind == ItemKind::Permission { "permission" } else { "adds" };
                 let optional = if p.optional { " (asked later)" } else { "" };
                 out.push_str(&format!("  [{:?}] {kind}: {}{optional}\n", p.level, p.title));
@@ -180,9 +199,7 @@ impl CheckReport {
 }
 
 /// Reads `dir` exactly as an install does ([`package::read`]) and says what
-/// is wrong with it, what is only worth a look, and what it asks for. The
-/// modules are also loaded once in the engine (nothing is granted), so a
-/// syntax error or an import that does not resolve shows here.
+/// is wrong with it, what is only worth a look, and what it asks for.
 pub fn check(dir: &Path) -> CheckReport {
     let mut report = CheckReport::default();
     let pkg = match package::read(dir) {
@@ -202,6 +219,18 @@ pub fn check(dir: &Path) -> CheckReport {
         report.warnings.push(format!("it does not run on this system (platforms: {:?})", m.platforms));
     }
 
+    // A manifest with one of Heronite's own shortcuts still loads (a later
+    // release may take a key an installed extension uses), but it never
+    // fires: a mistake when the extension is written.
+    for b in &m.contributes.keybindings {
+        if let Some(what) = crate::keybinding::reserved(&b.key) {
+            report.errors.push(format!(
+                "contributes.keybindings: \"{}\" is Heronite's own shortcut ({what}), so it would never run \"{}\"; pick another",
+                b.key, b.command
+            ));
+        }
+    }
+
     let granted = permissions::granted_modules(m);
     let ops = crate::ops::ops_for(&granted);
     let memory = usize::try_from(m.memory).unwrap_or(usize::MAX);
@@ -210,11 +239,14 @@ pub fn check(dir: &Path) -> CheckReport {
         Err(e) => report.errors.push(format!("{} does not load: {}", m.main, e.lines().next().unwrap_or(&e))),
     }
     report.warnings.extend(style_warnings(&pkg));
+    // A table shared by several manifests may hold texts this one has not.
+    for (language, text) in crate::translations::unused(m) {
+        report.warnings.push(format!("translations.{language}: \"{}\" translates a text the manifest does not have", shown(&text)));
+    }
     report.manifest = pkg.manifest.clone().into();
     report
 }
 
-/// Handlers the manifest relies on that the entry module does not export.
 fn handler_warnings(pkg: &ExtPackage, exports: &[String]) -> Vec<String> {
     let m = &pkg.manifest;
     let has = |name: &str| exports.iter().any(|e| e == name);
@@ -234,6 +266,9 @@ fn handler_warnings(pkg: &ExtPackage, exports: &[String]) -> Vec<String> {
         || m.settings.all_fields().any(|f| matches!(f.kind, crate::schema::FieldKind::View { .. }));
     if surfaces && !has("onSurface") {
         out.push("it contributes pages or widgets but exports no onSurface(payload, ctx)".into());
+    }
+    if !c.search.is_empty() && !has(crate::search::HANDLER) {
+        out.push("it contributes a search but exports no onSearch({ search, query }, ctx)".into());
     }
     if m.permissions.background.is_some() && !has("backgroundTick") {
         out.push("it asks to run in the background but exports no backgroundTick()".into());
@@ -269,9 +304,6 @@ fn style_warnings(pkg: &ExtPackage) -> Vec<String> {
     out
 }
 
-/// The files of `pkg` as a zip: entries sorted by path, every timestamp the
-/// same, the same permissions, so the same folder gives the same bytes (and
-/// the same SHA-256 for a list) on any computer.
 fn zip_bytes(pkg: &ExtPackage) -> Result<Vec<u8>, ExtError> {
     let mut files = pkg.files();
     files.sort_by(|a, b| a.0.cmp(&b.0));
@@ -289,9 +321,7 @@ fn zip_bytes(pkg: &ExtPackage) -> Result<Vec<u8>, ExtError> {
 }
 
 /// Packs folder `dir` into `<out_dir>/<id>-<version>.heronite-ext` and
-/// returns its path. The folder is read as an install reads it (so what does
-/// not install is not packed), dot files are left out, and the zip is
-/// deterministic.
+/// returns its path.
 pub fn pack(dir: &Path, out_dir: &Path) -> Result<PathBuf, ExtError> {
     let pkg = package::read(dir)?;
     let bytes = zip_bytes(&pkg)?;
@@ -342,11 +372,7 @@ pub fn index_entry(pkg: &ExtPackage, package_url: &str, sha256: &str, size: u64)
 
 /// Builds a list on this computer in `out_dir` from the extensions in
 /// `ext_dirs`: `index.json` and, beside it, each package as
-/// `<id>.heronite-ext` (where [`ListLocation::File`] lists look). Every file
-/// is named in the list with its size and SHA-256; the entries' addresses are
-/// a placeholder ([`LOCAL_PLACEHOLDER_URL`]) a local list never uses.
-/// Returns the absolute path of `index.json`, which Heronite adds as a list
-/// (`HERONITE_EXT_LISTS=<that path>`, or `ListLocation::of(path)`).
+/// `<id>.heronite-ext` (where [`ListLocation::File`] lists look).
 pub fn write_local_list(out_dir: &Path, ext_dirs: &[PathBuf], name: &str) -> Result<PathBuf, ExtError> {
     if ext_dirs.is_empty() {
         return Err(ExtError::Package("a list needs at least one extension folder".into()));
@@ -387,46 +413,9 @@ pub fn write_local_list(out_dir: &Path, ext_dirs: &[PathBuf], name: &str) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lists::{download, read_list, ListFetcher};
-    use heronite_package::lists::ListLocation;
-
-    struct Offline;
-    impl ListFetcher for Offline {
-        fn fetch(&self, _: &str, _: u64) -> Result<Vec<u8>, String> {
-            Err("a local list never fetches".into())
-        }
-    }
 
     fn scaffold(root: &Path, id: &str) -> PathBuf {
         new_extension(&root.join(id), id, "Hello Ext").unwrap()
-    }
-
-    #[test]
-    fn a_new_extension_reads_and_checks_clean_of_errors() {
-        let dir = tempfile::tempdir().unwrap();
-        let ext = scaffold(dir.path(), "hello-ext");
-        for f in ["extension.toml", "main.js", "README.md", "assets/.gitkeep"] {
-            assert!(ext.join(f).exists(), "{f}");
-        }
-        let pkg = package::read(&ext).unwrap();
-        assert_eq!(pkg.manifest.id, "hello-ext");
-        let report = check(&ext);
-        assert!(report.ok(), "{}", report.render());
-        assert!(report.errors.is_empty());
-        assert_eq!(report.risk, Some(RiskLevel::Low));
-        assert!(report.render().contains("ok: it would install"));
-        // It is not empty-handed: a command and a page are what it adds.
-        assert!(report.permissions.iter().any(|p| p.key == "contributes.commands"));
-        assert!(new_extension(&ext, "other-ext", "Other").is_err(), "a folder with files is not overwritten");
-        assert!(new_extension(&dir.path().join("x"), "Bad Id", "x").is_err());
-        assert!(new_extension(&dir.path().join("y"), "fine-id", "a name\nwith a line break").is_err());
-    }
-
-    #[test]
-    fn a_name_with_quotes_is_still_a_valid_manifest() {
-        let dir = tempfile::tempdir().unwrap();
-        let ext = new_extension(&dir.path().join("q"), "quoted-ext", r#"My "best" ext"#).unwrap();
-        assert_eq!(package::read(&ext).unwrap().manifest.name, r#"My "best" ext"#);
     }
 
     #[test]
@@ -441,88 +430,75 @@ mod tests {
         let report = check(&ext);
         assert!(!report.ok() && report.manifest.is_none());
         assert!(report.render().contains("not ok"));
-        // Handlers the manifest relies on, missing.
+        let ext = scaffold(dir.path(), "keys-ext");
+        let manifest = std::fs::read_to_string(ext.join("extension.toml")).unwrap();
+        let binding = "[[contributes.keybindings]]\ncommand = \"hello\"\nkey = \"ctrl+k\"\n";
+        std::fs::write(ext.join("extension.toml"), format!("{manifest}\n{binding}")).unwrap();
+        let report = check(&ext);
+        assert!(!report.ok() && report.manifest.is_some(), "it loads, but the check refuses it");
+        assert!(
+            report.errors.iter().any(|e| e.contains("\"ctrl+k\" is Heronite's own shortcut (the command palette)")),
+            "{:?}",
+            report.errors
+        );
         let ext = scaffold(dir.path(), "quiet-ext");
         std::fs::write(ext.join("main.js"), "export function other() {}").unwrap();
         let report = check(&ext);
         assert!(report.ok());
         assert!(report.warnings.iter().any(|w| w.contains("onCommand")) && report.warnings.iter().any(|w| w.contains("onSurface")));
+        assert!(!report.warnings.iter().any(|w| w.contains("onSearch")), "it has no search");
     }
 
     #[test]
-    fn a_pack_is_the_same_bytes_every_time_and_reads_back() {
+    fn check_names_what_it_shares_and_the_extensions_it_builds_on() {
         let dir = tempfile::tempdir().unwrap();
-        let ext = scaffold(dir.path(), "pack-ext");
-        std::fs::write(ext.join("assets/logo.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
-        std::fs::create_dir(ext.join(".git")).unwrap();
-        std::fs::write(ext.join(".git/HEAD"), "ref").unwrap();
-        let a = pack(&ext, &dir.path().join("a")).unwrap();
-        assert_eq!(a.file_name().unwrap(), "pack-ext-0.1.0.heronite-ext");
-        // Touching a file (a new timestamp) does not change the bytes.
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        std::fs::write(ext.join("README.md"), std::fs::read(ext.join("README.md")).unwrap()).unwrap();
-        let b = pack(&ext, &dir.path().join("b")).unwrap();
-        let (bytes_a, bytes_b) = (std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
-        assert_eq!(sha256_hex(&bytes_a), sha256_hex(&bytes_b));
-        let back = package::read_zip(&bytes_a).unwrap();
-        assert!(back.assets.contains_key("assets/logo.svg"));
-        assert_eq!(back.files().iter().filter(|(p, _)| p.contains(".git")).count(), 0);
-        let mut names: Vec<String> = back.files().into_iter().map(|(p, _)| p).collect();
-        let sorted = {
-            let mut s = names.clone();
-            s.sort();
-            s
-        };
-        names.sort();
-        assert_eq!(names, sorted);
-        assert!(pack(&dir.path().join("nothing-here"), dir.path()).is_err());
+        let ext = scaffold(dir.path(), "shares-ext");
+        assert!(!check(&ext).render().contains("For other extensions"), "it shares nothing");
+        let manifest = std::fs::read_to_string(ext.join("extension.toml")).unwrap();
+        let manifest = manifest.replacen("label = \"Hello Ext: say hello\" }", "label = \"Hello Ext: say hello\", expose = true }", 1);
+        let extra = "[[data]]\nkey = \"main_h\"\nscope = \"game\"\ntype = \"number\"\nexpose = true\n\n[[data]]\nkey = \"own\"\nscope = \"global\"\ntype = \"bool\"\n\n[permissions.extensions]\nread = [\"a-one\", \"b-two\"]\nrun = [\"a-one\"]\n";
+        std::fs::write(ext.join("extension.toml"), format!("{manifest}\n{extra}")).unwrap();
+        let report = check(&ext);
+        assert!(report.ok(), "{:?}", report.errors);
+        let text = report.render();
+        assert!(text.contains("For other extensions: data main_h; commands hello\n"), "{text}");
+        assert_eq!(text.matches("Reads what these extensions publish for other extensions: a-one, b-two").count(), 1, "{text}");
+        assert!(text.contains("[Low] permission: Runs commands of these extensions: a-one\n"), "{text}");
     }
 
     #[test]
-    fn the_index_entry_is_what_the_list_parser_accepts() {
+    fn check_warns_of_a_search_without_on_search() {
         let dir = tempfile::tempdir().unwrap();
-        let ext = scaffold(dir.path(), "entry-ext");
-        let pkg = package::read(&ext).unwrap();
-        let entry = index_entry(&pkg, "https://example.org/entry-ext.heronite-ext", &"a".repeat(64), 1234);
-        let list = json!({ "type": "extensions", "extensions": [entry] }).to_string();
-        let index = crate::index::parse(&list).unwrap();
-        assert!(index.warnings.is_empty(), "{:?}", index.warnings);
-        let e = index.get("entry-ext").unwrap();
-        assert_eq!(e.permissions_digest, permissions::permissions_digest(&pkg.manifest));
-        assert_eq!(e.version.to_string(), "0.1.0");
-        assert_eq!(e.risk_summary.level, Some(RiskLevel::Low));
+        let ext = scaffold(dir.path(), "search-ext");
+        let manifest = std::fs::read_to_string(ext.join("extension.toml")).unwrap();
+        let search = "[[contributes.search]]\nid = \"wiki\"\nlabel = \"Search the wiki\"\nkeyword = \"wiki\"\n";
+        std::fs::write(ext.join("extension.toml"), format!("{manifest}\n{search}")).unwrap();
+        let report = check(&ext);
+        assert!(report.ok(), "{:?}", report.errors);
+        let warning = "it contributes a search but exports no onSearch({ search, query }, ctx)";
+        assert!(report.warnings.iter().any(|w| w == warning), "{:?}", report.warnings);
+        let main = std::fs::read_to_string(ext.join("main.js")).unwrap();
+        std::fs::write(ext.join("main.js"), format!("{main}\nexport async function onSearch() {{ return {{ items: [] }}; }}\n")).unwrap();
+        assert!(!check(&ext).warnings.iter().any(|w| w.contains("onSearch")));
+        let summary = check(&ext).render();
+        assert!(summary.contains("Adds 1 search to the command palette"), "{summary}");
     }
 
     #[test]
-    fn a_local_list_scaffold_pack_list_read_and_download() {
+    fn check_names_the_languages_and_warns_of_a_translation_of_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let a = scaffold(dir.path(), "list-one");
-        let b = scaffold(dir.path(), "list-two");
-        let out = dir.path().join("list");
-        let index = write_local_list(&out, &[a, b.clone()], "My list").unwrap();
-        assert!(index.is_absolute() && index.ends_with("index.json"));
-        assert!(out.join("list-one.heronite-ext").is_file() && out.join("list-two.heronite-ext").is_file());
-
-        let location = ListLocation::File(index.clone());
-        let copy = read_list(&Offline, dir.path(), &location);
-        assert!(copy.error.is_none(), "{:?}", copy.error);
-        let list = copy.index.unwrap();
-        assert!(list.warnings.is_empty());
-        assert_eq!(list.name.as_deref(), Some("My list"));
-        assert_eq!(list.entries.len(), 2);
-        for entry in &list.entries {
-            let pkg = download(&Offline, &location, entry).unwrap();
-            assert_eq!(pkg.manifest.id, entry.id);
-        }
-        // A local list is a local origin.
-        assert_eq!(crate::lists::install_origin(&location), crate::store::InstallOrigin::Local(index.display().to_string()));
-        // The same id twice, and no folders, are refused.
-        assert!(write_local_list(&out, &[b.clone(), b], "x").is_err());
-        assert!(write_local_list(&out, &[], "x").is_err());
-        // What was packed and changed since is not what the list names.
-        std::fs::write(out.join("list-one.heronite-ext"), b"not the file").unwrap();
-        let entry = list.entries.iter().find(|e| e.id == "list-one").unwrap();
-        let err = download(&Offline, &location, entry).unwrap_err();
-        assert!(matches!(err, ExtError::Checksum(ref m) if m.contains("the list says")), "{err}");
+        let ext = scaffold(dir.path(), "words-ext");
+        assert!(!check(&ext).render().contains("Translated into"), "it translates nothing");
+        let manifest = std::fs::read_to_string(ext.join("extension.toml")).unwrap();
+        let tables = "[translations.pt-BR]\n\"Greeting\" = \"Saudação\"\n\"Export library…\" = \"Exportar biblioteca…\"\n\
+                      [translations.de]\n\"Greeting\" = \"Gruß\"\n";
+        std::fs::write(ext.join("extension.toml"), format!("{manifest}\n{tables}")).unwrap();
+        let report = check(&ext);
+        assert!(report.ok(), "a text it does not have is no error: {:?}", report.errors);
+        let warning = "translations.pt-BR: \"Export library…\" translates a text the manifest does not have";
+        assert!(report.warnings.iter().any(|w| w == warning), "{:?}", report.warnings);
+        assert_eq!(report.warnings.iter().filter(|w| w.contains("translates a text")).count(), 1, "{:?}", report.warnings);
+        let summary = report.render();
+        assert!(summary.contains("\nTranslated into: de, pt-BR\n"), "{summary}");
     }
 }

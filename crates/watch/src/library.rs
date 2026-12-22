@@ -263,7 +263,7 @@ pub fn title_of_game(game: &CollectionGame) -> Title {
         id: field("watchId").and_then(serde_json::Value::as_str).unwrap_or(&game.app_name).to_owned(),
         kind: field("stremioType").and_then(serde_json::Value::as_str).unwrap_or("movie").to_owned(),
         name: game.title.clone(),
-        year: game.details.release_date.clone(),
+        year: game.release_date().map(str::to_owned),
         poster: game.game.art_cover.clone(),
         background: game.game.art_background.clone(),
         logo: game.game.art_logo.clone(),

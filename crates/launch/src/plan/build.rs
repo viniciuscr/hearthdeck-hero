@@ -29,10 +29,15 @@ pub fn build_plan_with_settings(
     settings: &GameSettings,
     opts: &LaunchOptions,
 ) -> LaunchPlan {
+    // A software tool listed with the games: nothing of a game's launch is for it.
+    if let Some(m) = meta.filter(|m| game.runner == "sideload" && m.launch_kind == heronite_data::software::LAUNCH_KIND) {
+        return crate::software::plan(m);
+    }
     // A store client starts these games, with the client's settings (its
-    // sandbox and Wine), not the game's. Their umu id stays `umu-0`.
+    // sandbox and Wine) under what the game sets of the client's start
+    // (`client_game`). Their umu id stays `umu-0`.
     if let Some(m) = meta.filter(|m| game.runner == "sideload" && m.launch_kind == heronite_data::clients::LAUNCH_KIND) {
-        let mut plan = crate::clients::build(ctx, probe, game, m);
+        let mut plan = crate::clients::build(ctx, probe, game, m, opts.client_own.as_ref());
         crate::keep_awake::attach(&mut plan, probe, &game.title, settings);
         crate::scripts::attach(&mut plan, probe, game, settings);
         crate::clients::attach_companions(&mut plan, ctx, probe, game, settings);
@@ -46,10 +51,8 @@ pub fn build_plan_with_settings(
         "itch" => build_itch(ctx, probe, game, settings, opts),
         other => LaunchPlan::Unavailable(tr!("Launching {other} games is not supported yet", other)),
     };
-    // Every way to start a game puts it in the sandbox itself; one that does
-    // not (Steam, or a new one that forgot) never runs outside instead. Browser
-    // games only open a URL in the desktop's browser (and have no Sandbox tab).
-    // A system without the sandbox ignores the setting (a restored backup).
+    // Every way to start a game puts it in the sandbox itself; one that does not (Steam, or a new
+    // one that forgot) never runs outside instead.
     let outside = match &plan {
         LaunchPlan::SteamUri { .. } => true,
         p => p.process().is_some_and(|p| !p.sandboxed),
@@ -105,12 +108,15 @@ fn build_browser(game: &GameInfo) -> LaunchPlan {
     LaunchPlan::Browser { url }
 }
 
-/// An itch.io game: the program butler found in its folder (in
-/// `install.executable`, `heronite_itch::library`), started like a game
-/// added by hand: as it is, or a Windows one under Wine on Linux.
 fn build_itch(ctx: &PlanContext, probe: &dyn Probe, game: &GameInfo, settings: &GameSettings, opts: &LaunchOptions) -> LaunchPlan {
     if !game.is_installed {
         return LaunchPlan::Unavailable(tr!("This itch.io game is not installed").into());
+    }
+    // A program picked in the game settings is of one of the game's installed files: another one starts its own.
+    let picked = std::path::Path::new(&settings.target_exe);
+    if game.other_installs().iter().any(|folder| picked.starts_with(folder)) {
+        let own = GameSettings { target_exe: String::new(), ..settings.clone() };
+        return executable_plan(ctx, probe, game, None, &own, opts);
     }
     executable_plan(ctx, probe, game, None, settings, opts)
 }
@@ -149,6 +155,10 @@ fn build_sideload(
     // 2. Local executables (tryLaunchNativeLocalGame, else Heroic's launchGame).
     if is_executable_game(game, meta) {
         if is_browser_game(game) {
+            // A store extension's `steam` game keeps `steam://rungameid/<id>` as its address.
+            if let Some(app_id) = browser_url(game).and_then(steam_run_id) {
+                return steam_game_plan(ctx, probe, game, app_id);
+            }
             return build_browser(game);
         }
         return executable_plan(ctx, probe, game, meta, settings, opts);
@@ -157,22 +167,31 @@ fn build_sideload(
     // 3. Steam URI games.
     if let Some(m) = meta.filter(|m| m.launch_kind == "steam-uri") {
         if let Some(app_id) = m.steam_app_id.as_deref().filter(|s| !s.is_empty()) {
-            if steam::find_steam_binary(probe).is_none() {
-                return LaunchPlan::Unavailable(steam::not_found_message());
-            }
-            let uri = steam::steam_uri("rungameid", app_id);
-            return LaunchPlan::SteamUri { app_id: app_id.to_string(), uri, extras: Default::default() };
+            return steam_game_plan(ctx, probe, game, app_id);
         }
     }
     LaunchPlan::Unavailable(tr!("This game has no launch method").into())
 }
 
-/// Asks the launcher that has the game to start it (`launcherArgs`). The
-/// launcher sets the game up (Wine, wrappers); the session follows it, and
-/// the game itself when the launcher hands it to its open window: by the
-/// programs running from the game's folder (or from where its program is,
-/// a Playnite game's emulator) or in its Wine prefix. Playnite's link goes
-/// through the shell, which passes it on and returns at once.
+/// The Steam app id of a `steam://rungameid/<id>` address.
+fn steam_run_id(url: &str) -> Option<&str> {
+    let id = url.strip_prefix("steam://rungameid/")?.trim_end_matches('/');
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then_some(id)
+}
+
+/// Starts the Steam game `app_id` through the user's Steam command, else the Steam client.
+fn steam_game_plan(ctx: &PlanContext, probe: &dyn Probe, game: &GameInfo, app_id: &str) -> LaunchPlan {
+    if let Some(command) = crate::steam_command::of(&ctx.global) {
+        let folder = crate::steam_command::folder(&ctx.global, probe, game, app_id);
+        return crate::steam_command::plan(probe, &command, app_id, folder);
+    }
+    if steam::find_steam_binary(probe).is_none() {
+        return LaunchPlan::Unavailable(steam::not_found_message());
+    }
+    let uri = steam::steam_uri("rungameid", app_id);
+    LaunchPlan::SteamUri { app_id: app_id.to_string(), uri, extras: Default::default() }
+}
+
 fn launcher_plan(probe: &dyn Probe, game: &GameInfo, meta: &LocalGameMeta) -> LaunchPlan {
     use heronite_data::launchers::{Launcher, PREFIX_KEY, RUNS_FROM_KEY};
     let mut args = split_args(meta.launcher_args.as_deref().unwrap_or_default());
@@ -251,12 +270,8 @@ fn executable_plan(
     }
 }
 
-/// A Windows program on Windows: started as it is, from its folder (or the
-/// one the game names, [`heronite_data::sideload::WORKING_DIR_KEY`]). Linux's
-/// wrappers, runtimes and sandbox have no counterpart there, so settings
-/// brought from Linux (a restored backup) are left aside; the game's
-/// arguments and environment variables still apply. The session follows
-/// every process it starts (a job object, see `heronite_platform::process`).
+/// A Windows program on Windows: started as it is, from its folder (or the one the game names,
+/// [`heronite_data::sideload::WORKING_DIR_KEY`]).
 pub(crate) fn windows_plan(
     probe: &dyn Probe,
     game: &GameInfo,
@@ -293,9 +308,6 @@ pub(crate) fn windows_plan(
     })
 }
 
-/// A Linux game started by a shell command inside its folder: `sh -c` runs
-/// the command with the game's arguments appended (`"$@"`), under the same
-/// wrappers and environment as a native executable.
 fn command_plan(
     ctx: &PlanContext,
     probe: &dyn Probe,
@@ -343,8 +355,6 @@ fn command_plan(
     })
 }
 
-/// umu for a Linux game in the Steam runtime (`steamRuntime`); none in the
-/// sandbox (said in `notes`, see [`crate::sandbox::without_umu`]).
 fn native_runtime(ctx: &PlanContext, probe: &dyn Probe, settings: &GameSettings, notes: &mut Vec<String>) -> Option<String> {
     settings.steam_runtime.as_ref()?;
     if settings.sandbox.enabled {
@@ -354,7 +364,6 @@ fn native_runtime(ctx: &PlanContext, probe: &dyn Probe, settings: &GameSettings,
     Some(crate::wine::umu_path(ctx, probe))
 }
 
-/// The sandbox of a Linux game: its own private home, `folder` read-only.
 fn native_sandbox(
     ctx: &PlanContext,
     probe: &dyn Probe,
@@ -367,14 +376,11 @@ fn native_sandbox(
     crate::sandbox::prelude(ctx, probe, settings, crate::sandbox::Owner::Game(&game.app_name), &req)
 }
 
-/// The program a command starts, for stopping it: the first word that is not
-/// `env` or a `NAME=value` assignment, without its folder.
 fn command_program(command: &str) -> Option<String> {
     crate::native::command_program(command).map(|w| node_basename(&w)).filter(|w| !w.is_empty())
 }
 
-/// A Linux program started directly: Heroic's wrappers and environment, no
-/// Wine. `runner` is the store named in the `HEROIC_APP_*` variables.
+/// A Linux program started directly: Heroic's wrappers and environment, no Wine.
 pub(crate) fn native_plan(
     ctx: &PlanContext,
     probe: &dyn Probe,

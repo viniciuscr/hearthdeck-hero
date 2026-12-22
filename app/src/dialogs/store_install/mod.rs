@@ -1,7 +1,3 @@
-//! Install / import dialog of a GOG or Amazon Games game: install folder with
-//! free space, platform, language and version (GOG), DLCs, sizes from gogdl /
-//! nile, and the Wine settings on Linux. "Import game" adds a copy that is already on disk.
-
 mod console;
 mod render;
 
@@ -15,7 +11,8 @@ use heronite_epic::disk::{self, DiskSpace};
 use heronite_epic::util::{file_size, remove_special_characters};
 use heronite_gog::cmd::Gogdl;
 use heronite_gog::info::{Build, Dlc, InstallInfo as GogInfo};
-use heronite_i18n::Lang;
+use heronite_i18n::{tr, Lang};
+use heronite_itch::files::{GameFile, System};
 use heronite_wine::WineInstallation;
 use serde_json::Value;
 
@@ -30,10 +27,8 @@ pub enum StoreInstallMode {
     Import,
 }
 
-/// What the store's tool answered for the chosen platform.
 enum Loaded {
     Gog(GogInfo),
-    /// `(download, disk)` bytes.
     Amazon(heronite_amazon::info::InstallInfo),
     Itch(heronite_itch::ops::InstallInfo),
 }
@@ -45,28 +40,24 @@ pub struct StoreInstallDialog {
     app_name: String,
     title: String,
     mode: StoreInstallMode,
-    /// GOG: `windows` | `linux`; Amazon: `Windows`.
     platform: String,
     platforms: Vec<String>,
     platform_open: bool,
-    /// `None` while loading or after an error.
     info: Option<Loaded>,
     info_error: Option<String>,
-    /// Bumped by every load: an answer for an older platform is dropped.
     load_token: u64,
-    /// GOG language code (empty when the game lists none).
     language: String,
     language_open: bool,
-    /// GOG builds of the platform, newest first (kept while another one's
-    /// sizes load); empty for Linux installers.
     builds: Vec<Build>,
-    /// The older build to install; `None`: the latest.
     build: Option<String>,
     build_open: bool,
     dlcs: Vec<(Dlc, bool)>,
+    /// itch.io: the game's files that can be installed, and the chosen one.
+    files: Vec<GameFile>,
+    file: Option<i64>,
+    file_open: bool,
     path: Entity<InputState>,
     space: Option<DiskSpace>,
-    /// Bytes the downloads already queued will take on that filesystem.
     reserved: u64,
     wine_list: Vec<WineInstallation>,
     wine_loaded: bool,
@@ -75,19 +66,16 @@ pub struct StoreInstallDialog {
     wine_details: bool,
     shared_prefix: bool,
     prefix: Entity<InputState>,
-    /// `defaultWinePrefixDir/<title>` and the shared prefix of the settings.
     suggested_prefix: String,
     shared_prefix_path: String,
     default_wine: Option<Value>,
     import_path: Entity<InputState>,
-    /// Console mode: focused row and the folder picker.
     console_list: crate::console::list::ListNav,
     layer: crate::console::Layer,
 }
 
 impl EventEmitter<DialogEvent> for StoreInstallDialog {}
 
-/// Language codes of the UI language, as the stores name them.
 fn ui_language() -> &'static str {
     match heronite_i18n::current() {
         Lang::En => "en-US",
@@ -98,10 +86,10 @@ fn ui_language() -> &'static str {
         Lang::ZhCn => "zh-CN",
         Lang::Ru => "ru-RU",
         Lang::Tr => "tr-TR",
+        Lang::Pl => "pl-PL",
     }
 }
 
-/// Readable name of a store language code; unknown codes are shown as they are.
 fn language_name(code: &str) -> String {
     let name = match code {
         "en-US" => "English",
@@ -136,7 +124,25 @@ fn language_name(code: &str) -> String {
     name.to_string()
 }
 
-/// "Windows" / "Linux" for a platform value.
+/// What tells an itch.io file from the game's others: its version, system and size, and whether it runs here.
+pub fn file_note(file: &GameFile) -> String {
+    let system = match file.system {
+        Some(System::Linux) => "Linux",
+        Some(System::Windows) => "Windows",
+        None => tr!("System not given"),
+    };
+    let mut parts: Vec<String> = file.version.iter().cloned().collect();
+    parts.push(system.to_string());
+    if file.foreign {
+        parts.push("ARM".into());
+    }
+    if file.demo {
+        parts.push(tr!("Demo").into());
+    }
+    parts.push(heronite_epic::util::file_size_local(file.size as f64));
+    parts.join(" \u{b7} ")
+}
+
 fn platform_name(platform: &str) -> &'static str {
     if platform.eq_ignore_ascii_case("linux") {
         "Linux"
@@ -151,6 +157,7 @@ impl StoreInstallDialog {
         store: Store,
         game: Value,
         mode: StoreInstallMode,
+        file: Option<i64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -173,10 +180,14 @@ impl StoreInstallDialog {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| game_config::default_wine_prefix_dir(&home));
-        let suggested_prefix = format!("{prefix_dir}/{}", remove_special_characters(&title));
+        // Another file of an installed itch.io game: the game's own prefix and Wine stay.
+        let own = if store == Store::Itch { game_config::game_overrides(&data_paths, &app_name) } else { Default::default() };
+        let own_prefix =
+            own.get("winePrefix").and_then(Value::as_str).filter(|p| !p.is_empty()).map(|p| game_config::expand_tilde(p, &home));
+        let suggested_prefix = own_prefix.unwrap_or_else(|| format!("{prefix_dir}/{}", remove_special_characters(&title)));
         let shared_prefix_path =
             global.get("winePrefix").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| game_config::shared_wine_prefix(&home));
-        let default_wine = global.get("wineVersion").filter(|v| v.get("bin").is_some()).cloned();
+        let default_wine = own.get("wineVersion").or_else(|| global.get("wineVersion")).filter(|v| v.get("bin").is_some()).cloned();
 
         let path = new_input(window, cx, &default_install, &default_install);
         on_commit(&path, window, cx, |this: &mut Self, _, _, cx| this.check_space(cx));
@@ -202,6 +213,9 @@ impl StoreInstallDialog {
             build: None,
             build_open: false,
             dlcs: Vec::new(),
+            files: Vec::new(),
+            file,
+            file_open: crate::env::value("HERONITE_DEBUG_OPEN_SELECT").as_deref() == Some("store-file"),
             path,
             space: None,
             reserved: 0,
@@ -241,13 +255,10 @@ impl StoreInstallDialog {
         self.mode == StoreInstallMode::Import
     }
 
-    /// butler cannot import a copy already on disk.
     fn can_import(&self) -> bool {
         self.store != Store::Itch
     }
 
-    /// Wine settings apply to Windows builds on Linux; an imported copy's
-    /// platform is unknown, so they are offered too.
     fn wine_applies(&self) -> bool {
         cfg!(target_os = "linux") && (self.importing() || self.platform.eq_ignore_ascii_case("windows"))
     }
@@ -267,9 +278,6 @@ impl StoreInstallDialog {
         .detach();
     }
 
-    /// Asks the store's tool for the sizes (and GOG's languages, DLCs and
-    /// builds) of the chosen platform and build. The first use may download
-    /// the tool.
     fn load_info(&mut self, cx: &mut Context<Self>) {
         self.info = None;
         self.info_error = None;
@@ -277,7 +285,7 @@ impl StoreInstallDialog {
         self.load_token += 1;
         let token = self.load_token;
         let (data_paths, app, store, platform) = (self.data_paths.clone(), self.app_name.clone(), self.store, self.platform.clone());
-        let build = self.build.clone();
+        let (build, file) = (self.build.clone(), self.file);
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_spawn(async move {
@@ -290,7 +298,7 @@ impl StoreInstallDialog {
                             let nile = Nile::locate_or_install(&data_paths)?;
                             heronite_amazon::info::install_info(&data_paths, &nile, &app).map(Loaded::Amazon)
                         }
-                        Store::Itch => heronite_itch::ops::install_info(&data_paths, &app).map(Loaded::Itch),
+                        Store::Itch => heronite_itch::ops::install_info(&data_paths, &app, file).map(Loaded::Itch),
                     }
                 })
                 .await;
@@ -322,9 +330,15 @@ impl StoreInstallDialog {
             }
         }
         if let Loaded::Itch(i) = &loaded {
-            // butler picks the download: the Wine choices show for a Windows one.
+            // The file has a system: the Wine choices show for a Windows one.
             self.platform = if i.windows { "Windows" } else { "linux" }.into();
             self.platforms = vec![self.platform.clone()];
+            self.files = i.files.clone();
+            self.file = Some(i.file);
+            if i.problem.is_some() {
+                self.info_error = i.problem.clone();
+                return;
+            }
         }
         self.info = Some(loaded);
         self.info_error = None;
@@ -367,7 +381,6 @@ impl StoreInstallDialog {
         .detach();
     }
 
-    /// Picks a platform (GOG) and reloads what depends on it.
     fn set_platform(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(platform) = self.platforms.get(index).cloned() else { return };
         if platform == self.platform {
@@ -380,8 +393,6 @@ impl StoreInstallDialog {
         self.load_info(cx);
     }
 
-    /// Picks the build at `index` of [`Self::builds`] (0: the latest) and
-    /// loads its sizes.
     fn set_build(&mut self, index: usize, cx: &mut Context<Self>) {
         let build = if index == 0 { None } else { self.builds.get(index).map(|b| b.id.clone()) };
         if build == self.build {
@@ -391,7 +402,21 @@ impl StoreInstallDialog {
         self.load_info(cx);
     }
 
-    /// Index in [`Self::builds`] of the chosen build.
+    fn set_file(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(id) = self.files.get(index).map(|f| f.id).filter(|id| self.file != Some(*id)) else { return };
+        self.file = Some(id);
+        self.load_info(cx);
+    }
+
+    fn file_index(&self) -> usize {
+        self.files.iter().position(|f| Some(f.id) == self.file).unwrap_or(0)
+    }
+
+    /// The chosen itch.io file is for another processor.
+    fn file_is_foreign(&self) -> bool {
+        self.files.get(self.file_index()).is_some_and(|f| f.foreign)
+    }
+
     fn build_index(&self) -> usize {
         self.build.as_ref().and_then(|id| self.builds.iter().position(|b| b.id == *id)).unwrap_or(0)
     }
@@ -400,7 +425,6 @@ impl StoreInstallDialog {
         self.dlcs.iter().filter(|(_, on)| *on).map(|(d, _)| d.id.clone()).collect()
     }
 
-    /// `(download, disk)` bytes of the current choices; `None` until the info is in.
     fn sizes(&self) -> Option<(f64, f64)> {
         Some(match self.info.as_ref()? {
             Loaded::Gog(i) => {
@@ -420,9 +444,6 @@ impl StoreInstallDialog {
         self.sizes().map_or(0., |s| s.1)
     }
 
-    /// Free space left for this game once the downloads queued before it are
-    /// in. A shortage is only shown: gogdl and nile check the space
-    /// themselves and cannot be told to skip it (no "Force install" here).
     fn free_after_queue(&self) -> Option<f64> {
         self.space.as_ref().map(|s| s.free.saturating_sub(self.reserved) as f64)
     }
@@ -473,6 +494,7 @@ impl StoreInstallDialog {
             wine_version,
             ignore_free_space: false,
             build: self.build.clone(),
+            upload: self.file,
         };
         services::downloads(cx).update(cx, |s, cx| s.queue_install(req, cx));
         cx.emit(DialogEvent::Close);
@@ -489,7 +511,6 @@ impl StoreInstallDialog {
         cx.emit(DialogEvent::Close);
     }
 
-    /// Switches between installing and importing; the first install view loads its info.
     fn toggle_mode(&mut self, cx: &mut Context<Self>) {
         self.mode = if self.importing() { StoreInstallMode::Install } else { StoreInstallMode::Import };
         if self.mode == StoreInstallMode::Install && self.info.is_none() && self.info_error.is_none() && self.load_token == 0 {

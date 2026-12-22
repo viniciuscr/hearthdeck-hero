@@ -1,7 +1,3 @@
-//! Play of local (sideload) games, in the Actions tab: an executable and
-//! "run as", or a Linux game's folder and the command run in it. One line
-//! that opens into its editor (`HERONITE_DEBUG_PLAY_EDIT=1` opens it).
-
 use std::path::Path;
 
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -86,7 +82,6 @@ impl LaunchState {
         heronite_launch::native::check_command(&command, &folder, &SystemProbe).err()
     }
 
-    /// Ready to be saved.
     pub(super) fn can_save(&self, cx: &App) -> bool {
         if self.by_command {
             !Self::text(&self.folder, cx).is_empty() && !Self::text(&self.command, cx).is_empty() && self.command_problem(cx).is_none()
@@ -107,9 +102,6 @@ pub(super) fn linux_options() -> bool {
     !cfg!(windows)
 }
 
-/// The "Run as" the editor starts from. Windows has no "Run as": a game set
-/// to run as Linux (brought from Linux) goes back to what its file is, which
-/// leaves the editor ready to save it.
 fn editable_run_as(stored: &str) -> String {
     if !linux_options() && stored == "linux" { "auto" } else { stored }.to_string()
 }
@@ -140,6 +132,7 @@ impl GameSettingsDialog {
                         | heronite_data::launchers::LAUNCH_KIND
                         | heronite_data::clients::LAUNCH_KIND
                         | heronite_data::xbox::LAUNCH_KIND
+                        | heronite_data::software::LAUNCH_KIND
                 )
             );
         show_launch.then(|| {
@@ -354,7 +347,8 @@ impl GameSettingsDialog {
         let Some(l) = self.launch.as_ref() else { return div() };
         let dirty = l.dirty(cx);
         let can_save = l.can_save(cx);
-        let busy = self.busy.is_some();
+        let busy = self.busy.is_some() || self.actions.saving;
+        let renamed = self.own_name_changed(cx);
         let by_command = l.by_command;
         let weak = cx.entity().downgrade();
         let start = labeled(
@@ -369,7 +363,14 @@ impl GameSettingsDialog {
             ),
         );
         // Windows starts a game by its executable alone.
-        let mut col = div().flex().flex_col().gap(px(14.)).pt(px(2.)).pb(px(14.)).when(linux_options(), |d| d.child(start));
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .pt(px(2.))
+            .pb(px(14.))
+            .child(self.own_name_field())
+            .when(linux_options(), |d| d.child(start));
         if by_command {
             let problem = l.command_problem(cx);
             col = col
@@ -472,21 +473,22 @@ impl GameSettingsDialog {
                     ButtonKind::Ghost,
                     tr!("Cancel"),
                     !busy,
-                    cx.listener(|this, _, window, cx| this.close_play(window, cx)),
+                    cx.listener(|this, _, window, cx| {
+                        this.close_own(window, cx);
+                        cx.notify();
+                    }),
                 ))
                 .child(action_button(
                     "gs-launch-save",
                     ButtonKind::Primary,
                     if self.busy == Some(Busy::Launch) { tr!("Saving…") } else { tr!("Save") },
-                    !busy && dirty && can_save,
-                    cx.listener(|this, _, _, cx| this.save_launch(cx)),
+                    !busy && ((dirty && can_save) || (renamed && (!dirty || can_save))),
+                    cx.listener(|this, _, _, cx| this.save_own(cx)),
                 )),
         )
     }
 }
 
-/// A Linux game started by a command: the folder and command in the sideload
-/// entry (it becomes Linux native), the overlay meta an executable game.
 fn write_command_options(paths: &DataPaths, game: &heronite_data::CollectionGame, folder: &str, command: &str) -> anyhow::Result<()> {
     if let Err(why) = heronite_launch::native::check_command(command, folder, &SystemProbe) {
         anyhow::bail!(why);
@@ -513,15 +515,14 @@ fn write_command_options(paths: &DataPaths, game: &heronite_data::CollectionGame
             }
             g["install"]["install_path"] = serde_json::Value::String(folder.clone());
             g["install"]["platform"] = serde_json::Value::String("linux".into());
+            // `check_command` found the folder: installed, as for a program.
+            g["is_installed"] = serde_json::Value::Bool(true);
         }
         Ok(())
     })?;
     Ok(())
 }
 
-/// Port of `setLocalLaunchOptions`: overlay meta (`runAs`, executable) and the
-/// sideload entry (platform, executable, folder). A command the game was
-/// started by is dropped.
 fn write_launch_options(paths: &DataPaths, game: &heronite_data::CollectionGame, executable: &str, run_as: &str) -> anyhow::Result<()> {
     let exe = {
         let t = executable.trim();
@@ -584,6 +585,11 @@ fn write_launch_options(paths: &DataPaths, game: &heronite_data::CollectionGame,
                     g["install"] = serde_json::json!({});
                 }
                 g["install"]["executable"] = serde_json::Value::String(exe.clone());
+                // A game marked uninstalled because its program was gone plays
+                // again, as the next check of the install states would say.
+                if Path::new(&exe).exists() {
+                    g["is_installed"] = serde_json::Value::Bool(true);
+                }
             }
             if !g["install"].is_object() {
                 g["install"] = serde_json::json!({});
@@ -593,4 +599,51 @@ fn write_launch_options(paths: &DataPaths, game: &heronite_data::CollectionGame,
         Ok(())
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use heronite_data::sideload::{self, SideloadPlatform, SideloadSpec};
+    use heronite_data::Library;
+
+    use super::*;
+
+    #[test]
+    fn a_game_whose_program_was_gone_plays_again_once_it_starts_one_that_is_there() {
+        let (data, games) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let paths = DataPaths::at(data.path());
+        let exe = games.path().join("Game.exe").to_string_lossy().into_owned();
+        let spec = SideloadSpec {
+            app_name: "moved".into(),
+            title: "Moved".into(),
+            executable: exe.replace("Game.exe", "Old.exe"),
+            platform: SideloadPlatform::Windows,
+            art_cover: String::new(),
+            art_square: String::new(),
+            browser_url: String::new(),
+            custom_user_agent: String::new(),
+            launch_full_screen: false,
+            run_as: None,
+            install: false,
+            install_folder: String::new(),
+            command: String::new(),
+        };
+        sideload::save_games(&paths, &[spec]).unwrap();
+        // What the check of the install states writes once the program is gone.
+        json_store::update_value(&paths.sideload_library(), |doc| {
+            doc["games"][0]["is_installed"] = false.into();
+            Ok(())
+        })
+        .unwrap();
+        let game = || Library::load(&paths).unwrap().get("sideload_moved").unwrap().clone();
+        assert!(!game().installed);
+
+        write_launch_options(&paths, &game(), &exe, "windows").unwrap();
+        assert!(!game().installed, "a program that is not there either");
+        std::fs::write(&exe, b"MZ").unwrap();
+        write_launch_options(&paths, &game(), &exe, "windows").unwrap();
+        assert!(game().installed);
+    }
 }

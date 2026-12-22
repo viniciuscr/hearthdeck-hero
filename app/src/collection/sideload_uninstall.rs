@@ -1,8 +1,3 @@
-//! "Uninstall" of a game added by hand (sideload with an executable): asks
-//! which of its install folder and its own Wine/Proton prefix to delete, then
-//! does it off the UI thread. The game stays in the Collection, not
-//! installed. The checks live in `heronite_data::sideload_uninstall`.
-
 use std::path::{Path, PathBuf};
 
 use gpui_kit::prelude::*;
@@ -41,13 +36,13 @@ impl Job {
     }
 }
 
-/// A sideloaded program installed from files on this computer (not a Steam,
-/// emulated or browser entry, nor one another launcher has), or an installed
-/// game of a store client or of the Xbox app, whose uninstall is theirs
-/// ([`CollectionView::open_sideload_uninstall`] sends the user there).
-pub(super) fn can_uninstall_local(game: &CollectionGame) -> bool {
+pub(crate) fn can_uninstall_local(game: &CollectionGame) -> bool {
     if game.client().is_some() || game.is_xbox() {
         return game.installed;
+    }
+    // A store extension's ROM Heronite downloaded (it can download it again); one with no plan is not offered.
+    if crate::services::extensions::can_remove_rom(game) {
+        return true;
     }
     game.runner == "sideload"
         && game.installed
@@ -65,13 +60,11 @@ fn executable(game: &CollectionGame) -> Option<String> {
         .filter(|e| Path::new(e.trim()).is_absolute())
 }
 
-/// The folders and executables of every other game (a folder holding one of
-/// them is never deleted).
 fn other_paths(lib: &Library, app_name: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for g in lib.games.iter().filter(|g| g.app_name != app_name) {
         let raw = [
-            g.details.install_path.as_deref(),
+            g.install_path(),
             g.game.install.install_path.as_deref(),
             g.game.folder_name.as_deref(),
             g.game.install.executable.as_deref(),
@@ -158,6 +151,10 @@ impl CollectionView {
             self.ask_xbox_uninstall(&game.title, window, cx);
             return;
         }
+        if crate::services::extensions::can_remove_rom(&game) {
+            self.ask_store_rom_uninstall(&game, window, cx);
+            return;
+        }
         let job = job_for(&lib, &game);
         let paths = self.data_paths.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -214,6 +211,57 @@ impl CollectionView {
                         let text = tr!("Could not open the Xbox app: {error}", error = e);
                         weak.update(cx, |this, cx| this.show_toast(text, true, cx)).ok();
                     }
+                },
+                window,
+                cx,
+            )
+        });
+        self.open_dialog(view, cx);
+    }
+
+    /// A store extension's ROM: its file is deleted, the game stays listed (Install downloads it again).
+    fn ask_store_rom_uninstall(&mut self, game: &CollectionGame, window: &mut Window, cx: &mut Context<Self>) {
+        let rom = game.meta.as_deref().and_then(|m| m.roms.as_ref()?.first().map(|r| r.path.clone())).unwrap_or_default();
+        let mut spec = Confirm::new(
+            "store-rom-uninstall",
+            tr!("Uninstall"),
+            tr!(
+                "Do you want to uninstall \"{title}\"?\nIts ROM file is deleted. It stays in Collection with its playtime and status, and Install downloads it again.",
+                title = game.title
+            ),
+        );
+        spec.text = (!rom.is_empty()).then_some(rom);
+        spec.confirm = Some(tr!("Uninstall").into());
+        spec.danger = true;
+        let (paths, app_name, title, runner) = (self.data_paths.clone(), game.app_name.clone(), game.title.clone(), game.runner.clone());
+        let weak = cx.entity().downgrade();
+        let view = cx.new(|cx| {
+            EpicConfirmDialog::new(
+                spec,
+                move |_, cx| {
+                    let (paths, app_name, title, runner) = (paths.clone(), app_name.clone(), title.clone(), runner.clone());
+                    weak.update(cx, |_, cx| {
+                        cx.spawn(async move |this, cx| {
+                            let result = cx
+                                .background_spawn(async move {
+                                    crate::services::extensions::remove_rom(&paths, &app_name)?;
+                                    let shortcuts = crate::system::shortcuts::remove_shortcuts(&paths, &runner, &app_name);
+                                    log::info!("shortcuts of {app_name}: {shortcuts:?}");
+                                    Ok::<_, String>(())
+                                })
+                                .await;
+                            this.update(cx, |this, cx| {
+                                match result {
+                                    Ok(()) => this.show_toast(tr!("{title} was uninstalled", title), false, cx),
+                                    Err(err) => this.show_toast(tr!("Could not uninstall {title}: {err}", title, err), true, cx),
+                                }
+                                this.reload(cx);
+                            })
+                            .ok();
+                        })
+                        .detach();
+                    })
+                    .ok();
                 },
                 window,
                 cx,

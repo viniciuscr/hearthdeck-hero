@@ -1,13 +1,13 @@
 //! Interface language. The English text is the key: `tr!("Play")` is "Play"
 //! in English and its entry in `locales/<lang>/*.json` in the other languages
-//! (`pt-BR`, `es`, `de`, `fr`, `zh-CN`, `ru`, `tr`; English again when there is none, so nothing ever shows up
-//! empty).
+//! (`pt-BR`, `es`, `de`, `fr`, `zh-CN`, `ru`, `tr`, `pl`; English again when there is none, so nothing
+//! ever shows up empty).
 //!
 //! - `tr!("Play")` gives a `&'static str`;
 //! - `tr!("{n} of {total} games", n = done, total)` fills named placeholders
 //!   (`name` alone stands for `name = name`) and gives a `String`;
-//! - `trn!(count, "{n} game", "{n} games")` picks the singular or the plural
-//!   form, `{n}` being `count`;
+//! - `trn!(count, "{n} game", "{n} games")` picks the language-appropriate
+//!   plural form, `{n}` being `count` (Polish has four plural categories);
 //! - `trc!("verb", "Play")` is a key with a context, for the rare English text
 //!   that needs two translations (`"verb|Play"` in the JSON);
 //! - `n_!("Slate")` marks a literal translated later with [`tr()`] (constant
@@ -33,18 +33,18 @@ pub enum Lang {
     ZhCn,
     Ru,
     Tr,
+    Pl,
 }
 
 impl Lang {
-    pub const ALL: [Lang; 8] = [Lang::En, Lang::PtBr, Lang::Es, Lang::De, Lang::Fr, Lang::ZhCn, Lang::Ru, Lang::Tr];
+    pub const ALL: [Lang; 9] = [Lang::En, Lang::PtBr, Lang::Es, Lang::De, Lang::Fr, Lang::ZhCn, Lang::Ru, Lang::Tr, Lang::Pl];
     /// The languages with a `locales/` folder.
-    /// The languages with a `locales/` folder.
-    pub const TRANSLATED: [Lang; 7] = [Lang::PtBr, Lang::Es, Lang::De, Lang::Fr, Lang::ZhCn, Lang::Ru, Lang::Tr];
+    pub const TRANSLATED: [Lang; 8] = [Lang::PtBr, Lang::Es, Lang::De, Lang::Fr, Lang::ZhCn, Lang::Ru, Lang::Tr, Lang::Pl];
     /// The languages the completeness gate requires: every key translated.
-    /// zh-CN, ru and tr came from upstream with no translations of the fork's
-    /// own strings yet; they stay selectable and fall back to English
+    /// fr, zh-CN, ru, tr and pl are upstream's files as they are: the fork's own
+    /// strings are not translated into them and fall back to English
     /// (`docs/FORK.md` F-020).
-    pub const COMPLETE: [Lang; 4] = [Lang::PtBr, Lang::Es, Lang::De, Lang::Fr];
+    pub const COMPLETE: [Lang; 3] = [Lang::PtBr, Lang::Es, Lang::De];
 
     /// BCP 47 tag, also what the settings file stores.
     pub fn code(self) -> &'static str {
@@ -57,6 +57,7 @@ impl Lang {
             Lang::ZhCn => "zh-CN",
             Lang::Ru => "ru",
             Lang::Tr => "tr",
+            Lang::Pl => "pl",
         }
     }
 
@@ -71,13 +72,14 @@ impl Lang {
             Lang::ZhCn => "简体中文",
             Lang::Ru => "Русский",
             Lang::Tr => "Türkçe",
+            Lang::Pl => "Polski",
         }
     }
 
     /// A language or locale code (`pt-BR`, `pt_BR.UTF-8`, `en_US`, `es_MX`,
     /// `de_AT`...); any Portuguese is Brazilian Portuguese, any Spanish the
-    /// neutral `es`, any German `de`, any French `fr`, any Chinese `zh-CN` and
-    /// any Russian `ru` and any Turkish `tr`.
+    /// neutral `es`, any German `de`, any French `fr`, any Chinese `zh-CN`,
+    /// any Russian `ru`, any Turkish `tr` and any Polish `pl`.
     pub fn parse(code: &str) -> Option<Lang> {
         let base = code.trim().split(['.', '@']).next().unwrap_or("");
         let lang = base.split(['_', '-']).next().unwrap_or("").to_ascii_lowercase();
@@ -90,6 +92,7 @@ impl Lang {
             "zh" => Some(Lang::ZhCn),
             "ru" => Some(Lang::Ru),
             "tr" => Some(Lang::Tr),
+            "pl" => Some(Lang::Pl),
             _ => None,
         }
     }
@@ -103,6 +106,7 @@ impl Lang {
             5 => Lang::ZhCn,
             6 => Lang::Ru,
             7 => Lang::Tr,
+            8 => Lang::Pl,
             _ => Lang::En,
         }
     }
@@ -111,14 +115,14 @@ impl Lang {
     /// (German capitalizes them, like English).
     pub fn lowercase_names(self) -> bool {
         // Chinese has no letter case: either answer is a no-op there.
-        matches!(self, Lang::PtBr | Lang::Es | Lang::Fr | Lang::ZhCn | Lang::Ru)
+        matches!(self, Lang::PtBr | Lang::Es | Lang::Fr | Lang::ZhCn | Lang::Ru | Lang::Pl)
     }
 
     /// Decimal separator (`1.5` / `1,5`).
     pub fn decimal_separator(self) -> char {
         match self {
             Lang::En | Lang::ZhCn => '.',
-            Lang::PtBr | Lang::Es | Lang::De | Lang::Fr | Lang::Ru | Lang::Tr => ',',
+            Lang::PtBr | Lang::Es | Lang::De | Lang::Fr | Lang::Ru | Lang::Tr | Lang::Pl => ',',
         }
     }
 
@@ -160,6 +164,80 @@ impl Preference {
     }
 }
 
+/// How times of day are written: as the system writes them, or fixed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TimeFormat {
+    #[default]
+    Auto,
+    H24,
+    H12,
+}
+
+impl TimeFormat {
+    pub const ALL: [TimeFormat; 3] = [TimeFormat::Auto, TimeFormat::H24, TimeFormat::H12];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TimeFormat::Auto => "auto",
+            TimeFormat::H24 => "24h",
+            TimeFormat::H12 => "12h",
+        }
+    }
+
+    /// Lenient: anything unknown is [`TimeFormat::Auto`].
+    pub fn parse(s: &str) -> TimeFormat {
+        match s {
+            "24h" => TimeFormat::H24,
+            "12h" => TimeFormat::H12,
+            _ => TimeFormat::Auto,
+        }
+    }
+
+    /// Whether it is a 24-hour clock; `system` is what the system uses
+    /// (`None`: unknown, the interface language decides).
+    pub fn is_24h(self, system: Option<bool>) -> bool {
+        match self {
+            TimeFormat::H24 => true,
+            TimeFormat::H12 => false,
+            TimeFormat::Auto => system.unwrap_or_else(|| current().clock_24h()),
+        }
+    }
+}
+
+/// 0: the interface language decides; 1: 24-hour; 2: 12-hour.
+static CLOCK: AtomicU8 = AtomicU8::new(0);
+
+/// Sets the clock of every time written from now on (the caller redraws);
+/// `None` leaves it to the interface language.
+pub fn set_clock_24h(h24: Option<bool>) {
+    CLOCK.store(
+        match h24 {
+            None => 0,
+            Some(true) => 1,
+            Some(false) => 2,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+/// Times of day use a 24-hour clock.
+pub fn clock_24h() -> bool {
+    match CLOCK.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => current().clock_24h(),
+    }
+}
+
+/// The `strftime` pattern of a time of day: "21:04" or "9:04 PM".
+pub fn time_pattern() -> &'static str {
+    if clock_24h() {
+        "%H:%M"
+    } else {
+        "%-I:%M %p"
+    }
+}
+
 /// The language of the session (English when it is not one we have).
 pub fn system_lang() -> Lang {
     lang_from_env(|k| std::env::var(k).ok())
@@ -193,8 +271,6 @@ pub fn set(lang: Lang) {
     CURRENT.store(lang as u8, Ordering::Relaxed);
 }
 
-/// Every translation of `lang`, loaded the first time it is asked for
-/// (`None` for English, the keys themselves).
 fn translations(lang: Lang) -> Option<&'static HashMap<String, String>> {
     static PT_BR_MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
     static ES_MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
@@ -203,6 +279,7 @@ fn translations(lang: Lang) -> Option<&'static HashMap<String, String>> {
     static ZH_CN_MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
     static RU_MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
     static TR_MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
+    static PL_MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
     let cell = match lang {
         Lang::En => return None,
         Lang::PtBr => &PT_BR_MAP,
@@ -212,6 +289,7 @@ fn translations(lang: Lang) -> Option<&'static HashMap<String, String>> {
         Lang::ZhCn => &ZH_CN_MAP,
         Lang::Ru => &RU_MAP,
         Lang::Tr => &TR_MAP,
+        Lang::Pl => &PL_MAP,
     };
     Some(cell.get_or_init(|| {
         let mut map = HashMap::new();
@@ -269,6 +347,7 @@ pub fn embedded_files(lang: Lang) -> &'static [(&'static str, &'static str)] {
         Lang::ZhCn => ZH_CN,
         Lang::Ru => RU,
         Lang::Tr => TR,
+        Lang::Pl => PL,
     }
 }
 
@@ -326,7 +405,6 @@ pub fn fill(template: &str, args: &[(&str, &dyn Display)]) -> String {
 pub trait Count {
     fn is_one(&self) -> bool;
 
-    /// French uses the singular for non-negative counts below two.
     fn is_french_singular(&self) -> bool {
         self.is_one()
     }
@@ -383,6 +461,100 @@ pub fn plural<'a>(n: &dyn Count, one: &'a str, other: &'a str) -> &'a str {
     }
 }
 
+// Polish cardinal plural categories: one, few, many, other.
+// Classify the displayed number, including its decimal precision.
+fn polish_plural_index(displayed: &str) -> usize {
+    let digits = displayed.strip_prefix('-').or_else(|| displayed.strip_prefix('+')).unwrap_or(displayed);
+
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return 3;
+    }
+
+    let digits = digits.trim_start_matches('0');
+
+    if digits == "1" {
+        return 0;
+    }
+
+    let mut reversed = digits.bytes().rev();
+    let last = reversed.next().unwrap_or(b'0') - b'0';
+    let tens = reversed.next().unwrap_or(b'0') - b'0';
+
+    if (2..=4).contains(&last) && tens != 1 {
+        1
+    } else {
+        2
+    }
+}
+
+type PolishPluralCatalog = std::collections::HashMap<String, std::collections::HashMap<String, [String; 4]>>;
+
+static POLISH_PLURALS: std::sync::OnceLock<PolishPluralCatalog> = std::sync::OnceLock::new();
+
+fn polish_plural_catalog() -> &'static PolishPluralCatalog {
+    POLISH_PLURALS.get_or_init(|| serde_json::from_str(include_str!("../plurals/pl.json")).expect("valid embedded Polish plural catalog"))
+}
+
+#[doc(hidden)]
+pub fn plural_key<T: Count + std::fmt::Display>(n: &T, one: &'static str, other: &'static str) -> &'static str {
+    if current() == Lang::Pl {
+        if let Some(forms) = polish_plural_catalog().get(one).and_then(|pairs| pairs.get(other)) {
+            return &forms[polish_plural_index(&n.to_string())];
+        }
+    }
+
+    plural(n, tr(one), tr(other))
+}
+
+#[cfg(test)]
+mod polish_plural_tests {
+    use super::*;
+
+    #[test]
+    fn polish_integer_categories() {
+        for (number, expected) in [
+            ("0", 2),
+            ("1", 0),
+            ("2", 1),
+            ("3", 1),
+            ("4", 1),
+            ("5", 2),
+            ("11", 2),
+            ("12", 2),
+            ("13", 2),
+            ("14", 2),
+            ("21", 2),
+            ("22", 1),
+            ("23", 1),
+            ("24", 1),
+            ("25", 2),
+            ("101", 2),
+            ("102", 1),
+            ("112", 2),
+            ("122", 1),
+            ("-1", 0),
+            ("-22", 1),
+            ("-12", 2),
+            ("340282366920938463463374607431768211455", 2),
+        ] {
+            assert_eq!(polish_plural_index(number), expected, "{number}");
+        }
+    }
+
+    #[test]
+    fn polish_decimal_categories() {
+        for number in ["0.5", "1.0", "1.5", "2.0", "2.5", "1,0", "2,5", "NaN", "inf"] {
+            assert_eq!(polish_plural_index(number), 3, "{number}");
+        }
+    }
+
+    #[test]
+    fn polish_catalog_parses() {
+        // `tests/coverage.rs` checks it against the `trn!` pairs of the code.
+        assert!(!polish_plural_catalog().is_empty());
+    }
+}
+
 /// `v` with `digits` decimals and the language's decimal separator
 /// (`1.5` / `1,5`).
 pub fn decimal(v: f64, digits: usize) -> String {
@@ -395,14 +567,25 @@ pub fn decimal(v: f64, digits: usize) -> String {
 
 /// An integer with thousands separators (`12,345` / `12.345` / `12 345`).
 pub fn grouped(v: i64) -> String {
-    let sep = match current() {
+    grouped_text(&v.to_string(), current())
+}
+
+/// Localise the number as JSON represents it. In particular, do not round a
+/// wide integer through a float or pick a fixed precision for a fraction.
+pub fn grouped_number(v: &serde_json::Number) -> String {
+    grouped_text(&v.to_string(), current())
+}
+
+fn grouped_text(text: &str, lang: Lang) -> String {
+    let sep = match lang {
         Lang::En | Lang::ZhCn => ',',
         Lang::PtBr | Lang::Es | Lang::De | Lang::Tr => '.',
-        Lang::Fr | Lang::Ru => '\u{202f}',
+        Lang::Fr | Lang::Ru | Lang::Pl => '\u{202f}',
     };
-    let digits = v.unsigned_abs().to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
-    if v < 0 {
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    let (digits, rest) = unsigned.split_at(unsigned.find(['.', 'e', 'E']).unwrap_or(unsigned.len()));
+    let mut out = String::with_capacity(text.len() + digits.len() / 3 * sep.len_utf8());
+    if text.starts_with('-') {
         out.push('-');
     }
     for (i, c) in digits.chars().enumerate() {
@@ -410,6 +593,12 @@ pub fn grouped(v: i64) -> String {
             out.push(sep);
         }
         out.push(c);
+    }
+    if let Some(fraction) = rest.strip_prefix('.') {
+        out.push(lang.decimal_separator());
+        out.push_str(fraction);
+    } else {
+        out.push_str(rest);
     }
     out
 }
@@ -429,6 +618,29 @@ pub fn month_name(month: u32) -> &'static str {
         10 => tr!("October"),
         11 => tr!("November"),
         _ => tr!("December"),
+    }
+}
+
+/// Month name used within a calendar date.
+pub fn date_month_name(month: u32) -> &'static str {
+    if current() == Lang::Pl {
+        const MONTHS: [&str; 12] = [
+            "stycznia",
+            "lutego",
+            "marca",
+            "kwietnia",
+            "maja",
+            "czerwca",
+            "lipca",
+            "sierpnia",
+            "września",
+            "października",
+            "listopada",
+            "grudnia",
+        ];
+        MONTHS[(month.clamp(1, 12) - 1) as usize]
+    } else {
+        month_name(month)
     }
 }
 
@@ -487,7 +699,6 @@ macro_rules! __arg {
     };
 }
 
-/// See the crate docs.
 #[macro_export]
 macro_rules! tr {
     ($s:literal) => {
@@ -498,19 +709,17 @@ macro_rules! tr {
     };
 }
 
-/// See the crate docs.
 #[macro_export]
 macro_rules! trn {
     ($n:expr, $one:literal, $other:literal $(, $k:ident $(= $v:expr)?)* $(,)?) => {{
         let n = $n;
         $crate::fill(
-            $crate::plural(&n, $crate::tr($one), $crate::tr($other)),
+            $crate::plural_key(&n, $one, $other),
             &[("n", &n as &dyn ::std::fmt::Display) $(, (stringify!($k), &$crate::__arg!($k $(, $v)?) as &dyn ::std::fmt::Display))*],
         )
     }};
 }
 
-/// See the crate docs.
 #[macro_export]
 macro_rules! trc {
     ($ctx:literal, $s:literal) => {
@@ -521,7 +730,6 @@ macro_rules! trc {
     };
 }
 
-/// See the crate docs.
 #[macro_export]
 macro_rules! n_ {
     ($s:literal) => {
@@ -581,16 +789,19 @@ mod tests {
     }
 
     #[test]
-    fn fill_replaces_named_placeholders() {
-        assert_eq!(fill("{a} of {b}", &[("a", &1), ("b", &"two")]), "1 of two");
-        assert_eq!(fill("{{a}} {a} {missing}", &[("a", &3)]), "{a} 3 {missing}");
-        assert_eq!(fill("odd { brace } }", &[]), "odd { brace } }");
-        assert_eq!(fill("ünï {a}çõ", &[("a", &"ã")]), "ünï ãçõ");
+    fn grouped_numbers_keep_the_sign_fraction_and_exponent() {
+        assert_eq!(grouped_text("0", Lang::ZhCn), "0");
+        assert_eq!(grouped_text("-0.0", Lang::De), "-0,0");
+        assert_eq!(grouped_text("12345.670089", Lang::De), "12.345,670089");
+        assert_eq!(grouped_text("-12345.670089", Lang::Fr), "-12\u{202f}345,670089");
+        assert_eq!(grouped_text("1.2345678901234567e+120", Lang::Pl), "1,2345678901234567e+120");
+        assert_eq!(grouped_text("1e-308", Lang::En), "1e-308");
+        assert_eq!(grouped_text(&i64::MIN.to_string(), Lang::En), "-9,223,372,036,854,775,808");
+        assert_eq!(grouped_text(&u64::MAX.to_string(), Lang::En), "18,446,744,073,709,551,615");
     }
 
     #[test]
     fn macros_fall_back_to_english() {
-        // Only this test switches the language (tests share the process).
         set(Lang::En);
         let total = 3;
         assert_eq!(tr!("Some text no file has"), "Some text no file has");
@@ -640,5 +851,22 @@ mod tests {
         assert_eq!(grouped(12345), "12.345");
         assert!(Lang::Tr.clock_24h());
         set(Lang::En);
+    }
+
+    #[test]
+    fn time_format_round_trip_and_choice() {
+        for f in TimeFormat::ALL {
+            assert_eq!(TimeFormat::parse(f.as_str()), f);
+        }
+        assert_eq!(TimeFormat::parse("off"), TimeFormat::Auto);
+        assert!(TimeFormat::H24.is_24h(Some(false)));
+        assert!(!TimeFormat::H12.is_24h(Some(true)));
+        assert!(TimeFormat::Auto.is_24h(Some(true)));
+        assert!(!TimeFormat::Auto.is_24h(Some(false)));
+        set_clock_24h(Some(false));
+        assert_eq!(time_pattern(), "%-I:%M %p");
+        set_clock_24h(Some(true));
+        assert_eq!(time_pattern(), "%H:%M");
+        set_clock_24h(None);
     }
 }

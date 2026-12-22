@@ -2,6 +2,7 @@
 //! The Collection grid supplies the candidate items; this module owns the
 //! Watch rules.
 
+use heronite_data::organize::title_order;
 use heronite_data::CollectionGame;
 
 use super::sources;
@@ -36,9 +37,9 @@ pub fn retain_and_sort(
     // own, which a page only ever appends to — because re-sorting by title would
     // move every row whenever a page landed.
     match sort {
-        1 => games.sort_by(|a, b| a.title_lower.cmp(&b.title_lower)),
-        2 => games.sort_by(|a, b| release_key(b).cmp(release_key(a)).then_with(|| a.title_lower.cmp(&b.title_lower))),
-        3 => games.sort_by(|a, b| b.last_played.cmp(&a.last_played).then_with(|| a.title_lower.cmp(&b.title_lower))),
+        1 => games.sort_by(|a, b| title_order(a, b)),
+        2 => games.sort_by(|a, b| release_key(b).cmp(release_key(a)).then_with(|| title_order(a, b))),
+        3 => games.sort_by(|a, b| b.last_played.cmp(&a.last_played).then_with(|| title_order(a, b))),
         _ => {}
     }
 }

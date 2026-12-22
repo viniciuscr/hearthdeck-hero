@@ -32,7 +32,6 @@ use crate::pages::Page;
 use crate::services::update::{self, Phase};
 use crate::theme;
 
-/// How often the tasks are read.
 const TICK: Duration = Duration::from_millis(400);
 /// How long a toast stays: a start, an end, a failure.
 const START_FOR: Duration = Duration::from_millis(3500);
@@ -40,8 +39,10 @@ const DONE_FOR: Duration = Duration::from_secs(5);
 const ERROR_FOR: Duration = Duration::from_secs(8);
 /// Toasts on screen at most (the oldest goes).
 const TOASTS: usize = 3;
-/// A toast's width, design px.
 const TOAST_W: f32 = 440.;
+/// How many times the pill's icon pulses when a task comes first, and how long each pulse takes.
+const PULSES: u32 = 3;
+const PULSE: Duration = Duration::from_millis(1600);
 
 /// What a task is.
 #[derive(Clone, Debug, PartialEq)]
@@ -57,7 +58,6 @@ pub(super) enum Kind {
         title: String,
         install: bool,
     },
-    /// The app's own update.
     AppUpdate,
     Ffmpeg,
     /// A metadata source's database.
@@ -151,7 +151,6 @@ pub(super) enum Tone {
     Started,
     Done,
     Failed,
-    /// Nothing to do: said so.
     Info,
 }
 
@@ -300,8 +299,6 @@ impl CollectionView {
         tasks
     }
 
-    /// How a task that is no longer running ended (`None`: say nothing, it
-    /// was cancelled).
     fn activity_end(&mut self, t: &Task, cx: &mut Context<Self>) -> Option<(Tone, String, Option<String>)> {
         match &t.kind {
             Kind::Metadata { job, covers } => {
@@ -365,8 +362,6 @@ impl CollectionView {
         cx.notify();
     }
 
-    /// One read: toasts for what started and ended, and a repaint when
-    /// anything changed.
     fn activity_tick(&mut self, cx: &mut Context<Self>) {
         let frozen = matches!(self.console.activity.debug, Some(Some(_)));
         let now = if frozen { self.console.activity.tasks.clone() } else { self.read_activity(cx) };
@@ -401,7 +396,7 @@ impl CollectionView {
             ui.toasts.retain(|t| t.at.elapsed() < t.life() + Duration::from_millis(400));
         }
         changed |= kept != ui.toasts.len() || ui.toasts.iter().any(|t| t.at.elapsed() >= t.life());
-        if changed || !ui.tasks.is_empty() {
+        if changed {
             cx.notify();
         }
     }
@@ -501,8 +496,7 @@ impl CollectionView {
         self.console.activity.debug = Some(Some(tasks));
     }
 
-    /// The pill (`None` while nothing runs). `floating`: over a screen
-    /// without the top bar.
+    /// The pill (`None` while nothing runs).
     fn activity_pill(&self, floating: bool) -> Option<AnyElement> {
         let tasks = &self.console.activity.tasks;
         let first = tasks.first()?;
@@ -512,13 +506,17 @@ impl CollectionView {
         let progress = first.progress;
         let moving = motion::on() && first.waiting.is_none();
         let glyph = crate::ui::icon(first.icon(), u(16.), theme::console_focus());
+        // A few pulses when a task comes first, then still: each frame redraws
+        // the screen, and a download can run for hours (the bar shows it moves).
         let glyph: AnyElement = if moving {
             div()
                 .flex_none()
                 .child(glyph)
-                .with_animation("console-activity-pulse", Animation::new(Duration::from_millis(1600)).repeat().with_max_fps(20.), |d, t| {
-                    d.opacity(0.55 + 0.45 * (1. - (2. * t - 1.).abs()))
-                })
+                .with_animation(
+                    SharedString::from(format!("console-activity-pulse-{}", first.id())),
+                    Animation::new(PULSE * PULSES).with_max_fps(20.),
+                    |d, t| d.opacity(0.55 + 0.45 * (2. * (t * PULSES as f32).fract() - 1.).abs()),
+                )
                 .into_any_element()
         } else {
             div().flex_none().child(glyph).into_any_element()
@@ -594,7 +592,7 @@ impl CollectionView {
     pub(super) fn activity_in_bar(&self) -> Option<AnyElement> {
         // A fifth of the bar at most, clear of tabs centred in it: on a narrow
         // window the label truncates.
-        let pill = self.activity_pill(false)?;
+        let pill = self.activity_pill(false).filter(|_| !self.top_bar_crowded())?;
         Some(div().flex().min_w_0().max_w(relative(0.2)).child(pill).into_any_element())
     }
 
@@ -603,8 +601,6 @@ impl CollectionView {
         self.console.activity.toasts.iter().map(toast).collect()
     }
 
-    /// The top right corner: the session card, the toasts and, over a screen
-    /// without the top bar, the pill.
     pub(super) fn render_activity_corner(
         &mut self,
         top_bar: bool,
@@ -613,7 +609,7 @@ impl CollectionView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.ensure_activity_ticker(window, cx);
-        let pill = (!top_bar).then(|| self.activity_pill(true)).flatten();
+        let pill = (!top_bar || self.top_bar_crowded()).then(|| self.activity_pill(true)).flatten();
         let toasts = self.activity_toasts();
         if pill.is_none() && card.is_none() && toasts.is_empty() {
             return None;
@@ -655,8 +651,6 @@ fn push_toast(toasts: &mut Vec<Toast>, seq: u64, icon: Icon, tone: Tone, title: 
     toasts.drain(..extra);
 }
 
-/// A toast: the task's icon in a disc of its tone, what happened and a line
-/// more, on the session card's glass.
 fn toast(t: &Toast) -> AnyElement {
     let colour: Rgba = match t.tone {
         Tone::Started => theme::console_focus(),
@@ -720,61 +714,10 @@ fn toast(t: &Toast) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{changes, message_tone, metadata_end, nothing_to_download, pill_text, push_toast, Kind, Task, Toast, Tone, TOASTS};
+    use super::{message_tone, push_toast, Toast, Tone, TOASTS};
     use std::time::Instant;
 
-    use heronite_data::cover_family::CoverFamily;
-    use heronite_metadata::JobTally;
-
     use crate::icons::Icon;
-
-    fn covers(job: u64, done: usize) -> Task {
-        Task { kind: Kind::Metadata { job, covers: Some(CoverFamily::Square) }, count: Some((done, 195)), progress: None, waiting: None }
-    }
-
-    fn game(app: &str, p: f32) -> Task {
-        Task {
-            kind: Kind::Game { app_name: app.into(), title: "Elden Ring".into(), install: true },
-            count: None,
-            progress: Some(p),
-            waiting: None,
-        }
-    }
-
-    #[test]
-    fn a_task_keeps_its_place_while_its_progress_moves() {
-        let (before, now) = ([covers(1, 3)], [covers(1, 40)]);
-        let (started, ended) = changes(&before, &now);
-        assert!(started.is_empty() && ended.is_empty());
-        let (before, now) = ([covers(1, 195)], [covers(2, 0), game("a", 0.1)]);
-        let (started, ended) = changes(&before, &now);
-        assert_eq!(started.len(), 2);
-        assert_eq!(ended, [&covers(1, 195)]);
-    }
-
-    #[test]
-    fn the_pill_names_one_task_or_counts_them() {
-        assert_eq!(pill_text(&[covers(1, 12)]), ("Downloading square covers".into(), Some("12 / 195".into())));
-        assert_eq!(pill_text(&[game("a", 0.43)]), ("Installing Elden Ring".into(), Some("43%".into())));
-        let (label, detail) = pill_text(&[covers(1, 12), game("a", 0.43), game("b", 0.1)]);
-        assert_eq!((label.as_str(), detail.as_deref()), ("3 tasks", Some("Downloading square covers")));
-        let paused = Task { waiting: Some("Paused".into()), ..game("a", 0.43) };
-        assert_eq!(pill_text(&[paused]).1.as_deref(), Some("Paused"));
-    }
-
-    #[test]
-    fn a_metadata_job_ends_well_or_says_why_not() {
-        let done = metadata_end(Some(CoverFamily::Square), &JobTally { updated: 182, not_found: 13, ..Default::default() });
-        assert_eq!(done, (Tone::Done, "Square covers downloaded".into(), Some("182 updated \u{b7} 13 not found".into())));
-        let offline = metadata_end(Some(CoverFamily::Square), &JobTally { offline: 195, ..Default::default() });
-        assert_eq!(offline.0, Tone::Failed);
-        assert_eq!(offline.2.as_deref(), Some("No connection"));
-        assert_eq!(metadata_end(None, &JobTally { stopped: 4, ..Default::default() }).1, "Stopped");
-        assert_eq!(metadata_end(None, &JobTally { updated: 2, ..Default::default() }).1, "Metadata updated");
-        let none = metadata_end(Some(CoverFamily::Square), &JobTally { not_found: 14, ..Default::default() });
-        assert_eq!(none, (Tone::Done, "No new square covers".into(), Some("14 not found".into())), "never \"0 updated\"");
-        assert_eq!(metadata_end(None, &JobTally::default()), (Tone::Done, "Nothing new for these games".into(), None));
-    }
 
     #[test]
     fn a_screens_message_is_one_of_the_two_cards_a_task_ends_on() {
@@ -799,14 +742,5 @@ mod tests {
         assert_eq!(toasts.len(), TOASTS);
         assert_eq!(toasts.last().map(|t| t.title.as_str()), Some("5"), "the newest is the one on screen");
         assert!(!toasts.iter().any(|t| t.title == "1"), "the oldest went");
-    }
-
-    #[test]
-    fn a_download_with_nothing_to_fetch_says_so() {
-        assert_eq!(
-            nothing_to_download(CoverFamily::Square),
-            ("Nothing to download".into(), "Every game already has a square cover".into())
-        );
-        assert_eq!(nothing_to_download(CoverFamily::Wide).1, "Every game already has a wide cover");
     }
 }

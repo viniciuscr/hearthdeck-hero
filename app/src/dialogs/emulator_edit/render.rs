@@ -1,5 +1,3 @@
-//! Rendering of the emulator form pieces.
-
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_emulation::catalog::emulator_definition;
@@ -98,7 +96,7 @@ impl EmulatorEditDialog {
                             this.launch_kind = kind_of_pick(&p, &this.launch_kind);
                             if this.create {
                                 let (def, kind) = (this.definition_id.clone(), this.launch_kind.clone());
-                                if emulator_definition(&def).is_some_and(|d| d.profiles.iter().any(|p| p.core.is_some())) {
+                                if emulator_definition(&def).is_some_and(|d| d.profiles.iter().any(|p| !p.cores.is_empty())) {
                                     this.profiles = profiles_for_definition(&SystemEnv, &def, &p, &kind);
                                     this.open_profile = None;
                                     this.form = None;
@@ -355,8 +353,6 @@ impl EmulatorEditDialog {
         card
     }
 
-    /// The open profile's System: the searchable list of systems, and the
-    /// name of one of the user's own.
     fn render_profile_system(&self, f: &super::ProfileForm, cx: &mut Context<Self>) -> Div {
         let selection = f.system.named(&text_of(&f.system_custom, cx));
         let (label, options) = system_picker::build_select_options(&selection);

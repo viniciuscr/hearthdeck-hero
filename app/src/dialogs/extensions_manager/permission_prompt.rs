@@ -1,9 +1,3 @@
-//! The question an extension raises at run time for an optional permission
-//! (`ctx.requestPermission`): who asks (the host's "Extension · <name>"
-//! badge, which no script can draw), what it would allow and how risky that
-//! is, and Allow / Not now. The extension's worker thread waits for the
-//! answer; closing the dialog any other way is "not now".
-
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_ext::library_host::PermissionRequest;
@@ -17,7 +11,7 @@ use crate::theme;
 use crate::ui::controls::{button, ButtonKind};
 use crate::ui::dialog::{dialog, DialogProps};
 use crate::ui::fields::{meta_text, paragraph};
-use crate::ui::hui::host_badge;
+use crate::ui::hui::{ext_display_name, host_badge};
 
 pub struct PermissionPromptDialog {
     ext_name: String,
@@ -29,8 +23,11 @@ pub struct PermissionPromptDialog {
 impl EventEmitter<DialogEvent> for PermissionPromptDialog {}
 
 impl PermissionPromptDialog {
-    pub fn new(ext_name: String, req: PermissionRequest, reply: Reply<bool>) -> Self {
-        Self { ext_name, req, reply, console_list: Default::default() }
+    /// The prompt closes by itself (not allowed) once the extension that
+    /// asked stops: its call has already ended.
+    pub fn new(ext_id: &str, req: PermissionRequest, reply: Reply<bool>, cx: &mut Context<Self>) -> Self {
+        super::question::when_extension_gone(ext_id, cx, |this: &mut Self, cx| this.answer(false, cx));
+        Self { ext_name: ext_display_name(ext_id), req, reply, console_list: Default::default() }
     }
 
     fn answer(&mut self, allowed: bool, cx: &mut Context<Self>) {

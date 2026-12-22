@@ -1,9 +1,3 @@
-//! Settings → Cloud: what goes to the account (the library sync, backups,
-//! game saves, screenshots), each Off, Manual (only "Send now") or
-//! Automatic, with a dot for how much of it is up, what its mode does and
-//! the space it takes, under the bar of that space (`space.rs`); and the row
-//! the Backups, Saves and Screenshots sections show to link here.
-
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::maintenance::human_size;
@@ -29,7 +23,6 @@ pub(super) fn with_service(cx: &mut App, f: impl FnOnce(&mut LibrarySync, &mut C
     }
 }
 
-/// One line of the card: the library or one of the uploads.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Line {
     Library,
@@ -131,8 +124,7 @@ fn status_of(d: &SettingsPage, line: Line) -> Option<(Hsla, String)> {
 }
 
 /// How the line stands: its upload running or waiting for the account, how
-/// much is sent, and when it last went (or why it failed). `None` while it
-/// is off or nothing is known yet.
+/// much is sent, and when it last went (or why it failed).
 fn status_text(d: &SettingsPage, p: &SyncPrefs, line: Line, cx: &App) -> Option<String> {
     if !line.mode(p).is_on() {
         return None;
@@ -158,7 +150,10 @@ fn status_text(d: &SettingsPage, p: &SyncPrefs, line: Line, cx: &App) -> Option<
     }
     if let Some(at) = svc.and_then(|s| s.retry_at(upload)).filter(|at| *at > std::time::SystemTime::now()) {
         let at: chrono::DateTime<chrono::Local> = at.into();
-        return Some(tr!("The account is refusing requests for now: trying again at {time}.", time = at.format("%H:%M")));
+        return Some(tr!(
+            "The account is refusing requests for now: trying again at {time}.",
+            time = at.format(heronite_i18n::time_pattern())
+        ));
     }
     let last = p.uploads.get(upload.key());
     if let Some(error) = last.and_then(|l| l.error.clone()) {
@@ -194,7 +189,6 @@ fn set_mode(d: &mut SettingsPage, line: Line, mode: Mode, cx: &mut Context<Setti
         },
         cx,
     );
-    // Turned automatic: what is there already goes now.
     if mode == Mode::Auto {
         send_now(d, line, false, cx);
     }
@@ -303,7 +297,7 @@ pub(super) fn stays_note() -> Div {
         .mt(px(8.))
         .mx(px(6.))
         .child(div().flex_none().pt(px(1.)).child(icon(Icon::InfoOutlined, px(14.), theme::text_dim())))
-        .child(div().text_size(px(12.)).line_height(px(16.)).text_color(theme::text_dim()).child(if heronite_platform::supported(heronite_platform::Feature::Wine) {
+        .child(div().flex_1().min_w_0().text_size(px(12.)).line_height(px(16.)).text_color(theme::text_dim()).child(if heronite_platform::supported(heronite_platform::Feature::Wine) {
             tr!("Automatic never sends during a game. Installed games, Wine prefixes, game settings and store sign-ins always stay on each PC.")
         } else {
             tr!("Automatic never sends during a game. Installed games, game settings and store sign-ins always stay on each PC.")
@@ -346,7 +340,6 @@ fn captures_row(d: &SettingsPage, p: &SyncPrefs, cx: &mut Context<SettingsPage>)
         toggle_row("cloud-replays", tr!("Include replays (videos)"), Some(tr!("About 20 MB each: they fill the account quickly.")), replays)
             .on_click(cx.listener(move |d, _, _, cx| {
                 persist(d, move |p| p.replays = !replays, cx);
-                // The videos change what goes up.
                 super::space::measure(d, cx);
             }))
             .into_any_element()

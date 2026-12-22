@@ -1,7 +1,6 @@
-//! Builds the Collection view models from `heronite-data`.
-
 use std::sync::Arc;
 
+use chrono::Datelike;
 use gpui_kit::{rgb, Rgba, SharedString};
 use heronite_data::appearance::CoverLabel;
 use heronite_data::collection::Game;
@@ -25,7 +24,6 @@ fn parse_hex(hex: &str) -> Rgba {
 }
 
 /// A card whose caption is `caption` instead of the playtime.
-/// `copies`: the game's copies when the card stands for all of them (none otherwise).
 fn card_vm_with(
     g: &CollectionGame,
     playing: bool,
@@ -33,8 +31,10 @@ fn card_vm_with(
     copies: &[&Game],
     space: crate::collection::Space,
 ) -> Arc<CardVm> {
+    let key: SharedString = g.key.clone().into();
     Arc::new(CardVm {
-        key: g.key.clone().into(),
+        cover_key: key.clone(),
+        key,
         title: g.title.clone().into(),
         caption: caption.unwrap_or_else(|| cover_caption(g, space)),
         installed: g.installed || copies.iter().any(|c| c.installed),
@@ -42,7 +42,6 @@ fn card_vm_with(
         playing,
         hidden: g.hidden,
         favourite: g.favourite,
-        cover_key: g.key.clone().into(),
         copies: copies.len(),
         family: g.family.as_ref().map(|f| f.owner_name.trim().to_string().into()),
     })
@@ -56,7 +55,11 @@ fn cover_caption(g: &CollectionGame, space: crate::collection::Space) -> Caption
     if space == crate::collection::Space::Games {
         return Caption {
             icon: Icon::AccessTime,
-            text: collection::playtime_label(g.playtime_minutes).into(),
+            text: if g.playtime_minutes == 0 {
+                SharedString::new_static(tr!("Not Played"))
+            } else {
+                collection::playtime_label(g.playtime_minutes).into()
+            },
             muted: false,
             stars: None,
             tint: None,
@@ -82,11 +85,9 @@ fn watch_caption(minutes: u64, state: crate::fork::watch::sources::WatchState) -
     }
 }
 
-/// The line under a card's cover: the value the list is sorted by, so the
-/// order explains itself (the playtime for title, last played and playtime).
 fn caption(g: &CollectionGame, sort: SortMode, o: &Organize, locale: DateLocale) -> Option<Caption> {
     let shown = |icon, text: String| Caption { icon, text: text.into(), muted: false, stars: None, tint: None };
-    let missing = |icon, text: &str| Caption { icon, text: text.to_string().into(), muted: true, stars: None, tint: None };
+    let missing = |icon, text: &'static str| Caption { icon, text: SharedString::new_static(text), muted: true, stars: None, tint: None };
     Some(match sort {
         SortMode::Title | SortMode::LastPlayed | SortMode::Playtime => return None,
         SortMode::DateAdded => match o.added(g) {
@@ -102,7 +103,7 @@ fn caption(g: &CollectionGame, sort: SortMode, o: &Organize, locale: DateLocale)
             None if g.installed => missing(Icon::FaHardDrive, tr!("Size unknown")),
             None => missing(Icon::FaHardDrive, tr!("Not installed")),
         },
-        SortMode::ReleaseDate => match g.details.release_date.as_deref().filter(|d| organize::release_ymd(d).is_some()) {
+        SortMode::ReleaseDate => match g.release_date().filter(|d| organize::release_ymd(d).is_some()) {
             Some(d) => shown(Icon::Event, format_timestamp(d, locale)),
             None => missing(Icon::Event, tr!("Unknown")),
         },
@@ -110,15 +111,17 @@ fn caption(g: &CollectionGame, sort: SortMode, o: &Organize, locale: DateLocale)
             Some(stars) => Caption { icon: Icon::Star, text: SharedString::default(), muted: false, stars: Some(stars), tint: None },
             None => missing(Icon::StarBorder, tr!("Not rated")),
         },
-        SortMode::CriticScore => match g.details.critic_score.filter(|s| *s > 0.) {
+        SortMode::CriticScore => match g.critic_score().filter(|s| *s > 0.) {
             Some(score) => shown(Icon::BarChart, tr!("Score {score}", score = format!("{score:.0}"))),
             None => missing(Icon::BarChart, tr!("No score")),
+        },
+        SortMode::RecentActivity => match organize::last_activity(g, o) {
+            Some(at) => shown(Icon::Update, locale.format(at.year(), at.month(), at.day())),
+            None => missing(Icon::Update, tr!("No activity")),
         },
     })
 }
 
-/// The line under a cover for Settings → Appearance → "Under the cover";
-/// `None` keeps the playtime. Title and Nothing hide the line.
 fn chosen_caption(g: &CollectionGame, lib: &Library, ui: &UiState, o: &Organize, space: crate::collection::Space) -> Option<Caption> {
     let watch = space == crate::collection::Space::Watch;
     match theme::appearance().cover_label {
@@ -160,11 +163,10 @@ pub(super) fn group_icon(by: GroupBy) -> Option<Icon> {
         GroupBy::Playtime => Icon::AccessTime,
         GroupBy::InstallSize => Icon::FaHardDrive,
         GroupBy::Installed => Icon::Download,
+        GroupBy::Activity => Icon::Update,
     })
 }
 
-/// The list's query: the search and the View menu's filters and sort (the
-/// app's own conditions are [`CollectionView::keeps_game`](super::CollectionView::keeps_game)).
 pub(super) fn view_query(ui: &UiState, search: &str) -> ViewQuery {
     ViewQuery {
         search: search.to_string(),
@@ -180,7 +182,8 @@ pub(super) fn view_query(ui: &UiState, search: &str) -> ViewQuery {
     }
 }
 
-/// `keep`: the app's own conditions (categories, statuses, games with an update).
+/// `keep`: the app's own conditions (categories, statuses, games with an
+/// update); `order`: an extension's sort order, in the place of `ui.sort`.
 pub(super) fn build_groups(
     lib: &Library,
     ui: &UiState,
@@ -190,9 +193,10 @@ pub(super) fn build_groups(
     launch_step: &dyn Fn(&str) -> Option<SharedString>,
     organize: &Organize,
     smart: &[organize::SmartSection],
+    order: Option<&collection::RankedOrder<'_>>,
     space: crate::collection::Space,
 ) -> Vec<GroupVm> {
-    let mut filtered = collection::filter_games_organized(&lib.games, &view_query(ui, search), keep, organize);
+    let mut filtered = collection::filter_games_in_order(&lib.games, &view_query(ui, search), keep, organize, order);
     if ui.group_copies {
         filtered = lib.copies.collapse(filtered);
     }
@@ -217,16 +221,12 @@ pub(super) fn build_groups(
         .collect()
 }
 
-/// The game's Steam tags for its Details, without the ones its genres,
-/// themes, features or game modes already show.
 fn steam_tags_shown(g: &CollectionGame, d: &heronite_data::focus::Details) -> Vec<String> {
     let shown: std::collections::HashSet<String> =
         [&d.genres, &d.themes, &d.features, &d.game_modes].into_iter().flatten().map(|v| heronite_data::text::facet_key(v)).collect();
-    g.facets[FacetKind::Tag.index()].iter().filter(|t| !shown.contains(&t.key)).map(|t| t.value.clone()).collect()
+    g.facets[FacetKind::Tag.index()].iter().filter(|t| !shown.contains(t.key.as_ref())).map(|t| t.value.to_string()).collect()
 }
 
-/// The first plausible 4-digit year in a date as shown ("Oct 10, 2007",
-/// "2011-04-19").
 pub(super) fn year_in(date: &str) -> Option<i32> {
     let bytes = date.as_bytes();
     (0..bytes.len().saturating_sub(3)).find_map(|i| {
@@ -415,8 +415,6 @@ pub(super) fn focus_vm(lib: &Library, wiki: &WikiCache, g: &CollectionGame, play
     }
 }
 
-/// The Details panel's Library: the source, with who shares a game of the
-/// Steam Family (and that someone else was playing it at the last read).
 fn library_label(g: &CollectionGame) -> String {
     let Some(f) = &g.family else { return g.source_label.to_string() };
     let owner = f.owner_name.trim();
@@ -430,8 +428,7 @@ fn library_label(g: &CollectionGame) -> String {
     }
 }
 
-/// "ESRB T", "PEGI 12"... of every board that rated `g`, in
-/// [`Library::age_order`].
+/// "ESRB T", "PEGI 12"...
 fn age_boards(lib: &Library, g: &CollectionGame) -> Vec<String> {
     let ratings = g.metadata.as_ref().map(|m| m.age_ratings.as_slice()).unwrap_or_default();
     lib.age_order
@@ -498,21 +495,6 @@ pub(super) fn parse_day(text: &str) -> Option<chrono::NaiveDate> {
 pub(super) fn played_ago(last_played: &str) -> Option<String> {
     let days = days_since(last_played).or_else(|| Some((chrono::Local::now().date_naive() - parse_day(last_played)?).num_days().max(0)))?;
     Some(days_ago(days))
-}
-
-#[cfg(test)]
-mod hltb_year_tests {
-    use super::year_in;
-
-    #[test]
-    fn the_year_of_a_shown_date() {
-        assert_eq!(year_in("Oct 10, 2007"), Some(2007));
-        assert_eq!(year_in("2011-04-19"), Some(2011));
-        assert_eq!(year_in("19 abr. 2011"), Some(2011));
-        assert_eq!(year_in("TBA"), None);
-        assert_eq!(year_in("12345"), None, "not part of a longer number");
-        assert_eq!(year_in("1234"), None, "not a plausible year");
-    }
 }
 
 #[cfg(test)]

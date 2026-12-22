@@ -1,11 +1,3 @@
-//! The Steam pill of the Collection's header, next to the update pill
-//! (`services::steam_library`). It shows only while a restart of Steam is
-//! what brings in the rest of a library that was never read (Steam was
-//! open before Heronite turned on the access it needs), then while Steam
-//! restarts; it goes once the library comes in, and for good after
-//! "Ignore". Hovering it shows why and the restart. The Steam page has the
-//! full status. A Collection without games has the welcome instead.
-
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_i18n::tr;
@@ -45,8 +37,6 @@ impl CollectionView {
     }
 }
 
-/// A pill that warns (Steam's restart, ffmpeg missing): a faint wash of the
-/// warning colour (about half the update pill's), its border and text.
 pub(super) fn soft_pill(id: &'static str, open: bool) -> Stateful<Div> {
     let tint = |a: f32| Hsla { a, ..theme::warning().into() };
     div()
@@ -95,7 +85,8 @@ fn steam_popover(notice: SteamNotice, cx: &mut Context<CollectionView>) -> AnyEl
         button_sm("steam-page", ButtonKind::Glass, tr!("Steam page")).on_click(move |_, window, cx| {
             view.update(cx, |this, cx| {
                 this.open_menu = None;
-                this.navigate(Page::Steam, window, cx);
+                // Heronite's own page says what to change.
+                this.navigate_own(Page::Steam, window, cx);
             })
             .ok();
         })

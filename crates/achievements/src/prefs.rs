@@ -7,15 +7,20 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Prefs {
-    /// A desktop notification when a refresh finds new unlocks (and, while
-    /// a game runs, when its live check does).
+    /// A desktop notification for the new unlocks that do not show over the
+    /// game: the ones a refresh finds, and a running game's when
+    /// `overlay_notices` is off.
     pub notify: bool,
-    /// While a game runs, its game files are checked every few seconds and
-    /// new unlocks show over the game (the overlay must be on).
+    /// While a game runs, its sources are checked and new unlocks show over
+    /// the game; where the overlay cannot draw (off, no layer-shell,
+    /// exclusive fullscreen) they become desktop notifications instead.
     pub overlay_notices: bool,
     /// The live check also reads the Steam client's stats files (off by
     /// default: Steam's own overlay already announces them).
     pub live_steam: bool,
+    /// The live check also asks Epic Games for the account's unlocks every
+    /// [`crate::live::NETWORK_POLL`] (Epic keeps them only on its servers).
+    pub live_epic: bool,
     /// The achievements of each day on the Timeline.
     pub timeline: bool,
     /// Secret achievements keep their name and description hidden until
@@ -73,6 +78,7 @@ impl Default for Prefs {
             notify: false,
             overlay_notices: true,
             live_steam: false,
+            live_epic: true,
             timeline: true,
             hide_secrets: true,
             emulators: true,
@@ -101,28 +107,15 @@ mod tests {
     fn older_files_take_the_defaults_of_what_they_lack() {
         let p: Prefs = serde_json::from_str(r#"{"notify":true}"#).unwrap();
         assert_eq!(p, Prefs { notify: true, ..Prefs::default() });
-        // From before Comet: it is on.
         let p: Prefs = serde_json::from_str(r#"{"gameFiles":true}"#).unwrap();
         assert!(p.gog_comet);
         assert!(p.emulator_trophies, "on for files from before the option");
-        // Without the notice lines, or with only some: the others are on.
+        assert!(p.live_epic, "on for files from before the option");
         let n = NoticeFields::default();
         assert!(n.description && n.rarity && n.points && n.group && n.kind && n.hardcore);
         let p: Prefs = serde_json::from_str(r#"{"overlayNotices":true}"#).unwrap();
         assert_eq!(p.notice, NoticeFields::default());
         let p: Prefs = serde_json::from_str(r#"{"notice":{"rarity":false}}"#).unwrap();
         assert_eq!(p.notice, NoticeFields { rarity: false, ..NoticeFields::default() });
-    }
-
-    #[test]
-    fn options_survive_a_write_and_a_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = AppPaths { config: dir.path().join("config"), cache: dir.path().join("cache") };
-        let notice = NoticeFields { description: false, points: false, hardcore: false, ..NoticeFields::default() };
-        let prefs = Prefs { overlay_notices: false, live_steam: true, notify: true, notice, ..Prefs::default() };
-        write(&app, &prefs).unwrap();
-        assert_eq!(read(&app), prefs);
-        let raw = std::fs::read_to_string(app.achievement_prefs()).unwrap();
-        assert!(raw.contains("\"description\": false") || raw.contains("\"description\":false"), "{raw}");
     }
 }

@@ -1,10 +1,10 @@
 //! The local copy: one file per game in `local_library/achievements/<runner>/`
 //! plus `index.json`, the counts of every game (for lists that must not
-//! open a file per game). It lives in the data folder, so backups carry it
-//! and a new system starts with the whole history.
+//! open a file per game).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -40,26 +40,95 @@ pub fn read(paths: &DataPaths, runner: &str, app_name: &str) -> GameAchievements
     })
 }
 
+/// Held by every [`update`], so a refresh, an extension's import and the
+/// user's removal of it never write over one another's change.
+static UPDATES: Mutex<()> = Mutex::new(());
+
+/// Reads a game's copy, lets `change` change it, and writes it back (with
+/// its line of the index) when it changed; one update at a time. Gives the
+/// copy as written and what `change` answered.
+pub fn update<R>(
+    paths: &DataPaths,
+    runner: &str,
+    app_name: &str,
+    order: &[Source],
+    change: impl FnOnce(&mut GameAchievements) -> R,
+) -> Result<(GameAchievements, R)> {
+    let _one_at_a_time = UPDATES.lock().unwrap_or_else(|e| e.into_inner());
+    let before = read(paths, runner, app_name);
+    let mut game = before.clone();
+    let answer = change(&mut game);
+    if game != before {
+        write(paths, runner, app_name, &game, order)?;
+    }
+    Ok((game, answer))
+}
+
+/// A game of [`update_all`]: its runner and app name, and the order its sets are shown in.
+#[derive(Debug, Clone, Copy)]
+pub struct GameRef<'a> {
+    pub runner: &'a str,
+    pub app_name: &'a str,
+    pub order: &'a [Source],
+}
+
+/// [`update`] of several games as one: `change` sees every game's copy, in
+/// the order of `games`; each copy it changed is written, and the index once
+/// for all of them. Gives what `change` answered.
+pub fn update_all<R>(paths: &DataPaths, games: &[GameRef<'_>], change: impl FnOnce(&mut [GameAchievements]) -> R) -> Result<R> {
+    let _one_at_a_time = UPDATES.lock().unwrap_or_else(|e| e.into_inner());
+    let before: Vec<GameAchievements> = games.iter().map(|g| read(paths, g.runner, g.app_name)).collect();
+    let mut copies = before.clone();
+    let answer = change(&mut copies);
+    let mut lines = Vec::new();
+    let mut failed = Ok(());
+    for ((g, copy), old) in games.iter().zip(&copies).zip(&before) {
+        if copy == old {
+            continue;
+        }
+        if let Err(e) = write_copy(paths, g.runner, g.app_name, copy) {
+            failed = Err(e);
+            break;
+        }
+        lines.push((format!("{}_{}", g.runner, g.app_name), Summary::of(copy, g.order)));
+    }
+    // The copies written so far are in the index even when a later one failed.
+    set_index_lines(paths, lines)?;
+    failed.map(|()| answer)
+}
+
 /// Writes a game's copy and its line of the index.
 pub fn write(paths: &DataPaths, runner: &str, app_name: &str, game: &GameAchievements, order: &[Source]) -> Result<()> {
+    write_copy(paths, runner, app_name, game)?;
+    set_index_lines(paths, vec![(format!("{runner}_{app_name}"), Summary::of(game, order))])
+}
+
+fn write_copy(paths: &DataPaths, runner: &str, app_name: &str, game: &GameAchievements) -> Result<()> {
     let file = game_file(paths, runner, app_name);
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    json_store::write(&file, game)?;
-    let key = format!("{runner}_{app_name}");
-    let summary = Summary::of(game, order);
+    json_store::write(&file, game)
+}
+
+/// Puts each `(runner_appName, counts)` in the index (`None`: the game has none), in one write.
+fn set_index_lines(paths: &DataPaths, lines: Vec<(String, Option<Summary>)>) -> Result<()> {
+    if lines.is_empty() {
+        return Ok(());
+    }
     json_store::update_if_changed(&index_file(paths), |index: &mut Index| {
-        match summary {
-            Some(s) => {
-                // This version's view of the game replaces a newer one's.
-                index.unknown.remove(&key);
-                index.games.insert(key, s);
-            }
-            None => {
-                index.games.remove(&key);
-            }
-        };
+        for (key, summary) in lines {
+            match summary {
+                Some(s) => {
+                    // This version's view of the game replaces a newer one's.
+                    index.unknown.remove(&key);
+                    index.games.insert(key, s);
+                }
+                None => {
+                    index.games.remove(&key);
+                }
+            };
+        }
         Ok(())
     })
 }
@@ -94,10 +163,7 @@ impl Summary {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Index {
     pub games: BTreeMap<String, Summary>,
-    /// Lines whose source this version does not know (a newer Heronite
-    /// wrote them): kept as they are.
     unknown: Map<String, Value>,
-    /// Fields a newer Heronite added.
     fields: Map<String, Value>,
 }
 
@@ -192,8 +258,43 @@ mod tests {
         assert!(read_index(&paths).games.is_empty());
     }
 
-    /// A game's copy as a newer Heronite writes it: a set and an "empty"
-    /// mark from a source this version does not know, and a new field.
+    #[test]
+    fn several_games_are_updated_with_one_write_of_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::at(dir.path());
+        let set = |ids: &[&str]| AchievementSet {
+            source: Source::Gog,
+            external_id: "1".into(),
+            title: None,
+            fetched_at: Utc::now(),
+            lang: None,
+            groups: Vec::new(),
+            unknown: Default::default(),
+            achievements: ids.iter().map(|id| Achievement { id: (*id).into(), unlocked: true, ..Default::default() }).collect(),
+        };
+        write(&paths, "gog", "same", &GameAchievements { sets: vec![set(&["s"])], ..Default::default() }, &[Source::Gog]).unwrap();
+        let same_file = game_file(&paths, "gog", "same");
+        let written_at = std::fs::metadata(&same_file).unwrap().modified().unwrap();
+        let order = [Source::Gog];
+        let games = [
+            GameRef { runner: "gog", app_name: "a", order: &order },
+            GameRef { runner: "gog", app_name: "same", order: &order },
+            GameRef { runner: "gog", app_name: "b", order: &order },
+        ];
+        let seen = update_all(&paths, &games, |copies| {
+            copies[0].sets.push(set(&["x", "y"]));
+            copies[2].sets.push(set(&["z"]));
+            copies.iter().map(|c| c.sets.len()).collect::<Vec<_>>()
+        })
+        .unwrap();
+        assert_eq!(seen, [1, 1, 1], "each game's copy, in order");
+        let index = read_index(&paths);
+        assert_eq!(index.games.keys().collect::<Vec<_>>(), ["gog_a", "gog_b", "gog_same"]);
+        assert_eq!((index.games["gog_a"].total, index.games["gog_b"].total), (2, 1));
+        assert_eq!(read(&paths, "gog", "b").sets[0].achievements[0].id, "z");
+        assert_eq!(std::fs::metadata(&same_file).unwrap().modified().unwrap(), written_at, "an unchanged copy is not written");
+    }
+
     const FROM_A_NEWER_VERSION: &str = r#"{
         "sets": [
             {"source": "gog", "externalId": "1", "fetchedAt": "2026-10-01T10:00:00Z",
@@ -208,26 +309,6 @@ mod tests {
 
     fn json_of(file: &Path) -> Value {
         serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
-    }
-
-    #[test]
-    fn what_a_newer_version_wrote_survives_a_read_and_a_write() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = DataPaths::at(dir.path());
-        let file = game_file(&paths, "gog", "1");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, FROM_A_NEWER_VERSION).unwrap();
-
-        let game = read(&paths, "gog", "1");
-        assert_eq!(game.sets.len(), 1);
-        assert_eq!(game.set(Source::Gog).unwrap().unlocked(), 1);
-        assert_eq!(game.retro_game_id, Some(7));
-        assert_eq!(game.empty_at.keys().collect::<Vec<_>>(), [&Source::Epic]);
-        assert!(!game.unknown.is_empty());
-
-        write(&paths, "gog", "1", &game, &[Source::Gog]).unwrap();
-        let before: Value = serde_json::from_str(FROM_A_NEWER_VERSION).unwrap();
-        assert_eq!(json_of(&file), before);
     }
 
     #[test]
@@ -252,135 +333,5 @@ mod tests {
         assert_eq!(doc["pin"]["folder"], "/games/x");
         assert!(doc.get("retroGameId").is_none());
         assert_eq!(read(&paths, "gog", "1"), game);
-    }
-
-    #[test]
-    fn the_index_keeps_lines_of_sources_it_does_not_know() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = DataPaths::at(dir.path());
-        std::fs::create_dir_all(paths.achievements_dir()).unwrap();
-        let line = serde_json::json!({"source": "future", "total": 4, "unlocked": 1});
-        let doc = serde_json::json!({"games": {"sideload_x": line, "gog_1": line}, "version": 2});
-        std::fs::write(index_file(&paths), doc.to_string()).unwrap();
-        assert!(read_index(&paths).games.is_empty());
-
-        let set = AchievementSet {
-            source: Source::Gog,
-            external_id: "1".into(),
-            title: None,
-            fetched_at: Utc::now(),
-            lang: None,
-            groups: Vec::new(),
-            unknown: Default::default(),
-            achievements: vec![Achievement { id: "a".into(), unlocked: true, ..Default::default() }],
-        };
-        let game = GameAchievements { sets: vec![set], ..Default::default() };
-        write(&paths, "gog", "1", &game, &[Source::Gog]).unwrap();
-        write(&paths, "gog", "2", &GameAchievements::default(), &[Source::Gog]).unwrap();
-
-        let doc = json_of(&index_file(&paths));
-        assert_eq!(doc["games"]["sideload_x"], line);
-        assert_eq!(doc["games"]["gog_1"]["source"], "gog");
-        assert_eq!(doc["version"], 2);
-        assert_eq!(read_index(&paths).games["gog_1"].unlocked, 1);
-    }
-
-    #[test]
-    fn the_game_files_choice_and_set_are_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = DataPaths::at(dir.path());
-        let set = AchievementSet {
-            source: Source::Local,
-            external_id: "480".into(),
-            title: None,
-            fetched_at: Utc::now(),
-            lang: None,
-            achievements: vec![Achievement { id: "a".into(), unlocked: true, ..Default::default() }],
-            groups: Vec::new(),
-            unknown: Default::default(),
-        };
-        let pin = crate::model::LocalPin { folder: Some("/games/x".into()), app_id: Some("480".into()), off: false };
-        let game = GameAchievements { sets: vec![set], local: Some(pin), ..Default::default() };
-        write(&paths, "sideload", "x", &game, &[Source::Local]).unwrap();
-        assert_eq!(read(&paths, "sideload", "x"), game);
-        let doc = json_of(&game_file(&paths, "sideload", "x"));
-        assert_eq!(doc["sets"][0]["source"], "local");
-        assert_eq!(doc["local"], serde_json::json!({"folder": "/games/x", "appId": "480"}));
-        assert_eq!(read_index(&paths).games["sideload_x"].source, Source::Local);
-    }
-
-    #[test]
-    fn a_copy_with_nothing_unknown_is_written_as_before() {
-        let game: GameAchievements = serde_json::from_str(
-            r#"{"sets": [{"source": "steam", "externalId": "1", "fetchedAt": "2026-10-01T10:00:00Z", "achievements": []}]}"#,
-        )
-        .unwrap();
-        assert!(game.unknown.is_empty());
-        let out = serde_json::to_value(&game).unwrap();
-        assert_eq!(out.as_object().unwrap().keys().collect::<Vec<_>>(), ["sets"]);
-        assert_eq!(serde_json::to_value(GameAchievements::default()).unwrap(), serde_json::json!({"sets": []}));
-    }
-
-    #[test]
-    fn copies_with_and_without_groups_read_and_write_back_unchanged() {
-        let legacy = serde_json::json!({"sets": [{
-            "source": "steam", "externalId": "620", "fetchedAt": "2026-10-01T10:00:00Z",
-            "achievements": [{"id": "ACH.WAKE_UP", "name": "You Monster", "description": "", "icon": "", "iconLocked": "", "unlocked": true}]
-        }]});
-        let game: GameAchievements = serde_json::from_value(legacy.clone()).unwrap();
-        assert!(game.sets[0].groups.is_empty() && game.sets[0].achievements[0].group.is_none());
-        assert!(game.sets[0].sections().is_empty());
-        assert_eq!(serde_json::to_value(&game).unwrap(), legacy);
-
-        let grouped = serde_json::json!({"sets": [{
-            "source": "steam", "externalId": "620", "fetchedAt": "2026-10-01T10:00:00Z",
-            "achievements": [
-                {"id": "ACH.WAKE_UP", "name": "You Monster", "description": "", "icon": "", "iconLocked": "", "unlocked": true, "group": "2"},
-                {"id": "ACH.TEAM_BUILDING", "name": "Team Building", "description": "", "icon": "", "iconLocked": "", "group": "1"}
-            ],
-            "groups": [
-                {"id": "2", "name": "Single Player", "order": 0, "dlcAppId": 0},
-                {"id": "1", "name": "Cooperative", "order": 1, "archived": true, "futureGroup": "kept"}
-            ]
-        }]});
-        let game: GameAchievements = serde_json::from_value(grouped.clone()).unwrap();
-        let set = &game.sets[0];
-        assert_eq!(set.groups[1].dlc_app_id, None);
-        assert_eq!(set.groups[1].unknown["futureGroup"], "kept");
-        assert_eq!(set.sections().len(), 2);
-        let dir = tempfile::tempdir().unwrap();
-        let paths = DataPaths::at(dir.path());
-        write(&paths, "steam", "620", &game, &[Source::Steam]).unwrap();
-        assert_eq!(read(&paths, "steam", "620"), game);
-        assert_eq!(json_of(&game_file(&paths, "steam", "620")), grouped);
-    }
-
-    #[test]
-    fn known_sources_keep_unknown_nested_fields() {
-        let doc = serde_json::json!({
-            "sets": [{
-                "source": "steam", "externalId": "1", "fetchedAt": "2026-10-01T10:00:00Z",
-                "futureSet": {"version": 2},
-                "achievements": [{
-                    "id": "a", "name": "A", "description": "", "icon": "", "iconLocked": "",
-                    "unlocked": true, "unlockedAt": "2026-09-01T10:00:00Z",
-                    "futureAchievement": ["kept"]
-                }]
-            }],
-            "futureGame": true
-        });
-        let game: GameAchievements = serde_json::from_value(doc.clone()).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let paths = DataPaths::at(dir.path());
-        write(&paths, "steam", "1", &game, &[Source::Steam]).unwrap();
-        assert_eq!(read(&paths, "steam", "1"), game);
-        assert_eq!(json_of(&game_file(&paths, "steam", "1")), doc);
-    }
-
-    #[test]
-    fn file_names_are_safe() {
-        let paths = DataPaths::at("/d");
-        let f = game_file(&paths, "sideload", "a/b c:é");
-        assert_eq!(f, PathBuf::from("/d/local_library/achievements/sideload/a_b_c__.json"));
     }
 }

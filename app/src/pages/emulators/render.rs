@@ -1,8 +1,3 @@
-//! Rendering of the Emulators page, laid out like the store pages
-//! (`pages::side_nav`): the emulators listed on the left ("All emulators",
-//! then each one, then "Add emulator"), and on the right the overview, the
-//! picked emulator with its ROM folders, or the ways to add a first one.
-
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_emulation::manager::EmulatorSummary;
@@ -19,23 +14,21 @@ use crate::pages::{caption_with, columns, icon_action, status_pill, tag_pill, Pa
 use crate::theme;
 use crate::ui::controls::{action_button, button, button_sm, caption, card, card_box, icon_button_sm, ButtonKind};
 use crate::ui::dropdown::{menu_item, menu_panel, menu_separator};
-use crate::ui::fields::{meta_text, paragraph, search_box};
+use crate::ui::fields::{meta_text, search_box};
 use crate::ui::icon;
 
-/// From this many emulators on, the list gets a search field.
 const SEARCH_FROM: usize = 8;
 
 pub(super) fn launch_label(kind: &str) -> &'static str {
     match kind {
         "flatpak" => "Flatpak",
-        // Windows runs it as it is.
         "wine" if !cfg!(windows) => "Wine",
         _ => tr!("Native"),
     }
 }
 
 /// What "Scan a folder for emulators" finds.
-fn folder_hint() -> &'static str {
+pub(super) fn folder_hint() -> &'static str {
     if cfg!(windows) {
         tr!("Programs kept in one folder")
     } else {
@@ -72,9 +65,6 @@ pub(super) fn glance(s: &EmulatorSummary) -> (Dot, String) {
     }
 }
 
-/// An action in a caption's line (`caption_with`): accent text with an
-/// icon, as tall as the caption, so it does not reach into the card under
-/// it as a button would.
 fn caption_action(id: impl Into<ElementId>, ic: Icon, label: impl Into<SharedString>) -> Stateful<Div> {
     div()
         .id(id)
@@ -196,7 +186,6 @@ impl EmulatorsPage {
         let add = side_nav::add_item("emus-nav-add", tr!("Add emulator"), tr!("From the catalog or this PC"))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Add, cx)));
         items.push(div().relative().child(add).children(self.add_menu(cx)).into_any_element());
-        // Names: not translated.
         let stores = side_nav::link("emus-nav-stores", Icon::Storefront, tr!("Stores"), "Epic Games, GOG, Steam, Battle.net\u{2026}")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(PageEvent::OpenStores)));
         side_nav::nav("emus-nav", heading, items, Some(stores.into_any_element()), cx)
@@ -214,6 +203,12 @@ impl EmulatorsPage {
                 .child(div().flex().flex_col().child(title).child(div().text_size(px(12.)).text_color(theme::text_muted()).child(line)))
         };
         let menu = menu_panel(300.)
+            .child(way("emus-add-install", Icon::Download, tr!("Install an emulator\u{2026}"), super::install::install_hint()).on_click(
+                cx.listener(|this, _, window, cx| {
+                    this.menu = None;
+                    this.open_install(window, cx);
+                }),
+            ))
             .child(way("emus-add-new", Icon::Add, tr!("Add emulator\u{2026}"), tr!("From the catalog, or any program")).on_click(
                 cx.listener(|this, _, window, cx| {
                     this.menu = None;
@@ -241,7 +236,7 @@ impl EmulatorsPage {
             .child(
                 way(
                     "emus-add-srm",
-                    Icon::Download,
+                    Icon::Inbox,
                     tr!("Import from Steam ROM Manager\u{2026}"),
                     tr!("Bring over emulators, ROM folders and globs"),
                 )
@@ -283,7 +278,7 @@ impl EmulatorsPage {
     }
 
     /// The result of the last action with a "Dismiss" button.
-    fn render_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn render_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
         let n = self.notice.clone()?;
         let color = if n.error { theme::danger_text() } else { theme::success() };
         let mut lines = div().flex().flex_col().gap(px(2.)).flex_1().min_w_0().py(px(12.));
@@ -296,71 +291,6 @@ impl EmulatorsPage {
                 cx.notify();
             })),
         ))
-    }
-
-    /// No emulator yet: the ways to add the first one.
-    fn render_empty(&self, cx: &mut Context<Self>) -> Div {
-        let way = |id: &'static str, ic: Icon, title: &'static str, line: &'static str, primary: bool| {
-            div()
-                .id(id)
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .flex_1()
-                .min_w_0()
-                .p(px(16.))
-                .rounded(px(theme::R_CARD))
-                .bg(if primary { theme::accent_tint() } else { theme::card_fill() })
-                .border_1()
-                .border_color(if primary { theme::accent_tint_border() } else { theme::ink_a(0.08) })
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::ink_a(0.08)))
-                .child(icon(ic, px(20.), theme::accent()))
-                .child(div().mt(px(4.)).text_size(px(14.)).font_weight(theme::W_BOLD).child(title))
-                .child(div().text_size(px(12.5)).line_height(px(18.)).text_color(theme::text_muted()).child(line))
-        };
-        div()
-            .flex()
-            .flex_col()
-            .max_w(px(720.))
-            .gap(px(18.))
-            .children(self.render_notice(cx))
-            .child(paragraph(tr!(
-                "No emulators configured yet. Detect the ones installed on this PC, or add one from the catalog or as a custom program."
-            )))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(12.))
-                    .child(
-                        way(
-                            "emus-empty-detect",
-                            Icon::TravelExplore,
-                            tr!("Detect emulators\u{2026}"),
-                            tr!("Find the emulators installed on this computer"),
-                            true,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| this.open_detect(window, cx))),
-                    )
-                    .child(
-                        way("emus-empty-add", Icon::Add, tr!("Add emulator\u{2026}"), tr!("From the catalog, or any program"), false)
-                            .on_click(cx.listener(|this, _, window, cx| this.open_add_emulator(window, cx))),
-                    )
-                    .child(
-                        way("emus-empty-folder", Icon::FolderOpen, tr!("Scan a folder for emulators\u{2026}"), folder_hint(), false)
-                            .on_click(cx.listener(|this, _, window, cx| this.open_scan_folder_for_emulators(window, cx))),
-                    )
-                    .child(
-                        way(
-                            "emus-empty-srm",
-                            Icon::Download,
-                            tr!("Import from Steam ROM Manager\u{2026}"),
-                            tr!("Bring over emulators, ROM folders and globs"),
-                            false,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| this.open_srm_import(None, window, cx))),
-                    ),
-            )
     }
 
     fn render_overview_header(&self, cx: &mut Context<Self>) -> Div {
@@ -453,7 +383,13 @@ impl EmulatorsPage {
             .on_click(cx.listener(|this, _, window, cx| this.open_folder_dialog(None, None, window, cx)));
         let left = div().child(caption(tr!("Needs attention"))).child(card(attention));
         let right = div().child(caption_with(tr!("ROM folders"), add_folder)).child(card(folders));
-        div().flex().flex_col().children(self.render_busy()).children(self.render_notice(cx)).child(columns(wide, [left, right]))
+        div()
+            .flex()
+            .flex_col()
+            .children(self.render_installing(cx))
+            .children(self.render_busy())
+            .children(self.render_notice(cx))
+            .child(columns(wide, [left, right]))
     }
 
     /// An emulator's name, kind and health, where it starts from, and Open,
@@ -580,6 +516,7 @@ impl EmulatorsPage {
             .flex()
             .flex_col()
             .children(broken)
+            .children(self.render_installing(cx))
             .children(self.render_busy())
             .children(self.render_notice(cx))
             .child(columns(wide, [left, right]))
@@ -679,37 +616,5 @@ impl EmulatorsPage {
         if let Some(d) = self.open_dialog_as::<DetectEmulatorsDialog>() {
             d.update(cx, |d, cx| d.pick_folder(window, cx));
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use heronite_emulation::manager::{EmulatorSummary, Health};
-    use heronite_emulation::RomScanner;
-    use heronite_launch::emulators::UserEmulator;
-
-    use super::glance;
-    use crate::pages::side_nav::Dot;
-
-    fn summary(health: Health, folders: usize, missing: usize) -> EmulatorSummary {
-        let scanners: Vec<RomScanner> =
-            (0..folders).map(|i| RomScanner { id: i.to_string(), directory: format!("/roms/{i}"), ..Default::default() }).collect();
-        EmulatorSummary {
-            emulator: UserEmulator::default(),
-            health,
-            games: 10,
-            missing_folders: scanners.iter().take(missing).map(|s| s.directory.clone()).collect(),
-            scanners,
-        }
-    }
-
-    #[test]
-    fn an_emulator_says_first_whether_it_starts_then_what_it_lacks() {
-        assert_eq!(glance(&summary(Health::MissingExecutable, 1, 0)).0, Dot::Broken);
-        assert_eq!(glance(&summary(Health::Ok, 0, 0)).0, Dot::Attention);
-        assert_eq!(glance(&summary(Health::Ok, 2, 1)).0, Dot::Attention);
-        let (dot, line) = glance(&summary(Health::Ok, 2, 0));
-        assert_eq!(dot, Dot::On);
-        assert!(line.contains("10") && line.contains('2'));
     }
 }

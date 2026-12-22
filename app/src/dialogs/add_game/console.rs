@@ -1,13 +1,9 @@
-//! "Add game" / "Edit game" in console mode: the whole form as console rows
-//! (text fields through the on-screen keyboard, files and folders through
-//! the console browser, art through a sheet and the image grid), a preview
-//! of the cover on the right and the Add / Save button at the end.
-
 use std::path::{Path, PathBuf};
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::sideload::SideloadPlatform;
+use heronite_data::status::status_label;
 use heronite_i18n::tr;
 
 use super::logic::*;
@@ -27,7 +23,6 @@ use crate::theme;
 
 const IMAGE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "bmp", "gif"];
 
-/// A text field edited with the on-screen keyboard.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TextField {
     Title,
@@ -37,7 +32,6 @@ enum TextField {
     Art(Slot),
 }
 
-/// What a file or folder picked with the console browser is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pick {
     Executable,
@@ -47,7 +41,6 @@ enum Pick {
     Art(Slot),
 }
 
-/// `/a/b/c/game.exe` -> `…/c/game.exe`.
 fn short_path(p: &str) -> String {
     let parts: Vec<&str> = p.split('/').filter(|s| !s.is_empty()).collect();
     match parts.len() {
@@ -57,7 +50,6 @@ fn short_path(p: &str) -> String {
     }
 }
 
-/// Keeps the start and the end of a long address.
 fn ellipsize(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     if chars.len() <= 36 {
@@ -66,7 +58,6 @@ fn ellipsize(s: &str) -> String {
     format!("{}\u{2026}{}", chars[..16].iter().collect::<String>(), chars[chars.len() - 16..].iter().collect::<String>())
 }
 
-/// What a stored art value looks like in a row.
 fn art_label(value: &str) -> String {
     let v = value.trim();
     if let Some(rest) = v.strip_prefix("file://") {
@@ -77,6 +68,22 @@ fn art_label(value: &str) -> String {
 }
 
 impl AddGameDialog {
+    /// The Platform choices: the platforms, then "No files yet" where it is offered.
+    fn console_platforms(&self) -> Vec<SharedString> {
+        let mut out: Vec<SharedString> = platforms().iter().map(|p| SharedString::from(platform_label(*p))).collect();
+        if self.offers_name_only() {
+            out.push(tr!("No files yet").into());
+        }
+        out
+    }
+
+    fn console_platform_index(&self) -> usize {
+        if self.name_only {
+            return platforms().len();
+        }
+        platforms().iter().position(|p| *p == self.platform).unwrap_or(0)
+    }
+
     fn wine_choices(&self) -> Vec<heronite_wine::WineInstallation> {
         let current = self.wine.clone().unwrap_or_else(default_wine);
         wine_options(self.wine_list.as_deref().unwrap_or(&[]), &current)
@@ -109,15 +116,20 @@ impl AddGameDialog {
         let mut rows = vec![
             Row::header(tr!("Game")),
             Row::text("title", tr!("Title"), title.trim()).icon(Icon::Edit).desc(tr!("Letters and numbers only, up to 40 characters.")),
-            Row::choice(
-                "platform",
-                tr!("Platform"),
-                platforms().iter().map(|p| SharedString::from(platform_label(*p))).collect(),
-                platforms().iter().position(|p| *p == self.platform).unwrap_or(0),
-            )
-            .desc(tr!("What the game needs to run. Picking an executable chooses it for you.")),
+            Row::choice("platform", tr!("Platform"), self.console_platforms(), self.console_platform_index())
+                .desc(tr!("What the game needs to run. Picking an executable chooses it for you.")),
         ];
-        if self.platform == SideloadPlatform::Browser {
+        if self.name_only {
+            rows.push(Row::info("name-only", tr!("Not installed"), tr!("Install it later from its page")).desc(tr!(
+                "The game goes to your library as not installed: a way to keep the games you want to play. When you have it, Install on its page asks for its files."
+            )));
+            if !edit {
+                let labels = self.statuses.iter().map(|s| SharedString::from(status_label(&s.name).to_string())).collect();
+                let index = self.statuses.iter().position(|s| s.id == self.status_id).unwrap_or(0);
+                rows.push(Row::choice("status", tr!("Status"), labels, index));
+                rows.push(Row::toggle("favourite", tr!("Favourite"), self.favourite));
+            }
+        } else if self.platform == SideloadPlatform::Browser {
             rows.push(Row::text("url", tr!("Game URL"), text_of(&self.url, cx).trim()).icon(Icon::OpenInNew));
             rows.push(
                 Row::text("ua", tr!("Custom user agent"), text_of(&self.user_agent, cx).trim())
@@ -175,7 +187,7 @@ impl AddGameDialog {
                 .desc(tr!("Optional wide background. The cover is used when empty.")),
         );
 
-        if self.platform == SideloadPlatform::Windows && !edit && uses_wine() {
+        if self.platform == SideloadPlatform::Windows && !edit && !self.name_only && uses_wine() {
             rows.push(Row::header("Wine"));
             let mut share_label = tr!("Use shared Wine prefix").to_string();
             if self.global.get("wineVersion").is_some() {
@@ -222,7 +234,7 @@ impl AddGameDialog {
             );
         }
         rows.push(Row::header(if edit { tr!("Save") } else { tr!("Add") }));
-        if !edit && self.platform == SideloadPlatform::Windows && uses_wine() {
+        if !edit && !self.name_only && self.platform == SideloadPlatform::Windows && uses_wine() {
             rows.push(
                 Row::action("installer", if self.installer_running { tr!("Running setup\u{2026}") } else { tr!("Run installer first") })
                     .icon(Icon::PlayArrow)
@@ -246,7 +258,6 @@ impl AddGameDialog {
         rows
     }
 
-    /// The line under the list: what is wrong, what happened, what runs.
     fn console_status(&self, cx: &App) -> Option<(SharedString, Hsla)> {
         if !self.error.is_empty() {
             return Some((self.error.clone().into(), theme::danger_text().into()));
@@ -349,7 +360,7 @@ impl AddGameDialog {
                     .flex_col()
                     .gap(u(2.))
                     .child(kit::title(if title.trim().is_empty() { tr!("New game").to_string() } else { title.trim().to_string() }, 22.))
-                    .child(kit::body_text(platform_label(self.platform))),
+                    .child(kit::body_text(if self.name_only { tr!("No files yet") } else { platform_label(self.platform) })),
             );
 
         div()
@@ -469,7 +480,6 @@ impl AddGameDialog {
         self.layer.open(&view, sub);
     }
 
-    /// A on an art row: where the image comes from.
     fn open_art_sheet(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
         let has = !text_of(self.art_input(slot), cx).trim().is_empty();
         let mut rows = vec![
@@ -522,13 +532,22 @@ impl PadTarget for AddGameDialog {
         let rows = self.console_rows(cx);
         match self.console_list.on_pad(pad, &rows) {
             Outcome::Changed(id, value) => match (id.as_ref(), value) {
-                ("platform", Value::Choice { index, .. }) => self.set_platform(platforms()[index.min(platforms().len() - 1)], cx),
+                ("platform", Value::Choice { index, .. }) => match platforms().get(index) {
+                    Some(platform) => self.set_platform(*platform, cx),
+                    None => self.set_name_only(cx),
+                },
                 ("wine", Value::Choice { index, .. }) => self.wine = self.wine_choices().get(index).cloned().or_else(|| self.wine.clone()),
                 ("fullscreen", Value::Toggle(on)) => self.fullscreen = on,
                 ("start", Value::Choice { index, .. }) => self.by_command = index == 1,
                 ("shared", Value::Toggle(on)) => self.set_shared_prefix(on, window, cx),
                 ("remove-prefix", Value::Toggle(on)) => self.remove_prefix_too = on,
                 ("sandbox", Value::Toggle(on)) => self.sandbox = on,
+                ("status", Value::Choice { index, .. }) => {
+                    if let Some(st) = self.statuses.get(index) {
+                        self.status_id = st.id.clone();
+                    }
+                }
+                ("favourite", Value::Toggle(on)) => self.favourite = on,
                 _ => {}
             },
             Outcome::Activate(id) => match id.as_ref() {

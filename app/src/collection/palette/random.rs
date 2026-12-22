@@ -1,13 +1,3 @@
-//! "Pick a random game" in the palette: from the games on screen (the
-//! search, filters and categories in use), the whole Collection, the
-//! installed games, the ones never played, the favourites, or one category,
-//! manual or smart.
-//!
-//! The pick is focused in the Collection at once, and the palette stays open
-//! on it: "Pick another" first (Enter rolls again from the same games), then
-//! the game's own actions (Play, Install...). The last picks are not offered
-//! again while there are other games to pick.
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::BuildHasher;
 use std::sync::Arc;
@@ -28,15 +18,12 @@ const REMEMBERED: usize = 8;
 /// Which games a random pick is made from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RandomScope {
-    /// The cards on screen.
     OnScreen,
     All,
     Installed,
     NotPlayed,
     Favourites,
-    /// A manual category, by name.
     Category(String),
-    /// A smart category, by id.
     Smart(String),
 }
 
@@ -54,8 +41,6 @@ impl RandomScope {
     }
 }
 
-/// One of `pool`, at random, leaving out the `recent` picks while others
-/// remain. `roll` is any random number.
 pub(super) fn pick<'a>(pool: &'a [String], recent: &VecDeque<String>, roll: u64) -> Option<&'a String> {
     let fresh: Vec<&String> = pool.iter().filter(|k| !recent.contains(k)).collect();
     let from: Vec<&String> = if fresh.is_empty() { pool.iter().collect() } else { fresh };
@@ -84,15 +69,11 @@ fn keywords() -> &'static str {
 }
 
 impl CollectionView {
-    /// The keys `scope` picks from: one per card, hidden games only while
-    /// they are shown.
-    /// The cards of the Collection a pick can land on (hidden games only
-    /// while they are shown): each card's key and its copies, once.
     fn random_cards(&self) -> Vec<(String, Vec<Arc<CollectionGame>>)> {
         let Some(lib) = self.lib.as_ref() else { return Vec::new() };
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for g in lib.games.iter().filter(|g| self.ui.show_hidden || !g.hidden) {
+        for g in lib.games.iter().filter(|g| (self.ui.show_hidden || !g.hidden) && !g.is_software()) {
             // A card stands for all its copies: it counts once, by its first.
             let copies: Vec<Arc<CollectionGame>> =
                 if self.ui.group_copies { lib.copies_of(&g.key).into_iter().cloned().collect() } else { vec![g.clone()] };
@@ -104,8 +85,6 @@ impl CollectionView {
         out
     }
 
-    /// Whether a card of `copies` is among the games of `scope` (not
-    /// [`RandomScope::OnScreen`]); `smart`: the members of a smart scope.
     fn in_scope(&self, scope: &RandomScope, copies: &[Arc<CollectionGame>], smart: Option<&HashSet<String>>) -> bool {
         copies.iter().any(|g| match scope {
             RandomScope::OnScreen | RandomScope::All => true,
@@ -117,10 +96,17 @@ impl CollectionView {
         })
     }
 
+    /// The cards on screen, software tools left out.
+    fn shown_games(&self) -> Vec<String> {
+        let lib = self.lib.as_ref();
+        let game = |k: &SharedString| lib.and_then(|l| l.get(k)).is_none_or(|g| !g.is_software());
+        self.shown_keys().into_iter().filter(game).map(|k| k.to_string()).collect()
+    }
+
     /// The keys `scope` picks from.
     fn random_pool(&self, scope: &RandomScope) -> Vec<String> {
         if *scope == RandomScope::OnScreen {
-            return self.shown_keys().into_iter().map(|k| k.to_string()).collect();
+            return self.shown_games();
         }
         let smart = match scope {
             RandomScope::Smart(id) => match self.smart_groups.get(id) {
@@ -133,10 +119,6 @@ impl CollectionView {
         cards.into_iter().filter(|(_, copies)| self.in_scope(scope, copies, smart.as_deref())).map(|(k, _)| k).collect()
     }
 
-    /// The palette's "Pick a random game" entries: the games on screen and
-    /// the usual sets first, each category when something is typed. Their
-    /// counts come from one pass over the Collection (the palette opens
-    /// with them).
     pub(super) fn random_entries(&self) -> Vec<Entry> {
         let cards = self.random_cards();
         let mut by_category: HashMap<&str, usize> = HashMap::new();
@@ -149,7 +131,7 @@ impl CollectionView {
             }
         }
         let count = |scope: &RandomScope| match scope {
-            RandomScope::OnScreen => self.shown_keys().len(),
+            RandomScope::OnScreen => self.shown_games().len(),
             RandomScope::Category(name) => by_category.get(name.as_str()).copied().unwrap_or(0),
             RandomScope::Smart(id) => {
                 let members = self.smart_groups.get(id).map(|g| self.group_members(g));
@@ -190,8 +172,6 @@ impl CollectionView {
         v
     }
 
-    /// Picks a game of `scope`, focuses it and lists it in the palette with
-    /// "Pick another" and its actions.
     pub(super) fn palette_random(&mut self, scope: RandomScope, view: &Entity<PaletteView>, window: &mut Window, cx: &mut Context<Self>) {
         let pool = self.random_pool(&scope);
         let Some(key) = pick(&pool, &self.palette.random_recent, roll()).cloned() else {

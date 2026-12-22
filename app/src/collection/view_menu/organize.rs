@@ -1,19 +1,17 @@
-//! "Group by" and "Sort" of the View menu: the three fields used most as
-//! segments, then "More", which opens the other fields under the row and,
-//! once one is picked, shows its name. Also the names, icons and directions
-//! of the fields, shared with the command palette.
-
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::{GroupBy, SortMode};
 use heronite_i18n::tr;
 
+use heronite_data::ui_state::EXT_SORT_LISTED;
+
 use super::super::data::group_icon;
+use super::super::ext_views::ExtOrder;
 use super::super::CollectionView;
 use super::render::{control, control_hover, hint_text, section_head, seg_item, seg_track, Density};
 use crate::icons::Icon;
 use crate::theme;
-use crate::ui::dropdown::{menu_item, menu_panel};
+use crate::ui::dropdown::menu_item;
 use crate::ui::icon;
 
 /// Which row's "More" list is open.
@@ -21,13 +19,10 @@ use crate::ui::icon;
 pub(in crate::collection) enum More {
     Group,
     Sort,
-    /// The kinds after "Filter by"'s pills.
     Filters,
-    /// The footer's "Manage" list.
     Manage,
 }
 
-/// Segments before "More".
 const QUICK_GROUPS: [GroupBy; 3] = [GroupBy::None, GroupBy::Status, GroupBy::Store];
 const QUICK_SORTS: [SortMode; 3] = [SortMode::Title, SortMode::LastPlayed, SortMode::Playtime];
 
@@ -42,6 +37,7 @@ pub(in crate::collection) fn sort_label(mode: SortMode) -> &'static str {
         SortMode::ReleaseDate => tr!("Release date"),
         SortMode::Rating => tr!("Your rating"),
         SortMode::CriticScore => tr!("Critic score"),
+        SortMode::RecentActivity => tr!("Recent activity"),
     }
 }
 
@@ -55,6 +51,7 @@ fn sort_short(mode: SortMode) -> &'static str {
         SortMode::ReleaseDate => tr!("Release"),
         SortMode::Rating => tr!("Rating"),
         SortMode::CriticScore => tr!("Score"),
+        SortMode::RecentActivity => tr!("Activity"),
         other => sort_label(other),
     }
 }
@@ -70,15 +67,14 @@ pub(in crate::collection) fn sort_icon(mode: SortMode) -> Icon {
         SortMode::ReleaseDate => Icon::Event,
         SortMode::Rating => Icon::Star,
         SortMode::CriticScore => Icon::BarChart,
+        SortMode::RecentActivity => Icon::Update,
     }
 }
 
-/// What the order is in words ("A → Z", "Newest first"...): each field has
-/// its own first.
 pub(in crate::collection) fn sort_direction(mode: SortMode, descending: bool) -> &'static str {
     let (natural, turned) = match mode {
         SortMode::Title => (tr!("A → Z"), tr!("Z → A")),
-        SortMode::LastPlayed => (tr!("Recent first"), tr!("Oldest first")),
+        SortMode::LastPlayed | SortMode::RecentActivity => (tr!("Recent first"), tr!("Oldest first")),
         SortMode::Playtime | SortMode::TimesPlayed => (tr!("Most first"), tr!("Least first")),
         SortMode::DateAdded | SortMode::ReleaseDate => (tr!("Newest first"), tr!("Oldest first")),
         SortMode::InstallSize => (tr!("Largest first"), tr!("Smallest first")),
@@ -103,7 +99,7 @@ pub(in crate::collection) fn sort_direction_icon(mode: SortMode, descending: boo
 
 fn sort_section(mode: SortMode) -> &'static str {
     match mode {
-        SortMode::DateAdded | SortMode::TimesPlayed | SortMode::InstallSize => tr!("Library"),
+        SortMode::DateAdded | SortMode::TimesPlayed | SortMode::InstallSize | SortMode::RecentActivity => tr!("Library"),
         _ => tr!("Game info"),
     }
 }
@@ -124,6 +120,7 @@ pub(in crate::collection) fn group_label(by: GroupBy) -> &'static str {
         GroupBy::Playtime => tr!("Playtime"),
         GroupBy::InstallSize => tr!("Install size"),
         GroupBy::Installed => tr!("Installation"),
+        GroupBy::Activity => tr!("Recent activity"),
     }
 }
 
@@ -131,6 +128,7 @@ fn group_short(by: GroupBy) -> &'static str {
     match by {
         GroupBy::Year => tr!("Year"),
         GroupBy::InstallSize => tr!("Size"),
+        GroupBy::Activity => tr!("Activity"),
         other => group_label(other),
     }
 }
@@ -138,16 +136,31 @@ fn group_short(by: GroupBy) -> &'static str {
 fn group_section(by: GroupBy) -> &'static str {
     match by {
         GroupBy::Category | GroupBy::Platform | GroupBy::Emulator | GroupBy::Installed => tr!("Library"),
-        GroupBy::Playtime | GroupBy::InstallSize => tr!("Activity"),
+        GroupBy::Playtime | GroupBy::InstallSize | GroupBy::Activity => tr!("Activity"),
         _ => tr!("Game info"),
     }
 }
 
 impl CollectionView {
+    /// Sorts by a built-in field (an extension's sort order picked before
+    /// is dropped).
     pub(in crate::collection) fn set_sort(&mut self, mode: SortMode, cx: &mut Context<Self>) {
         self.view_menu.more = None;
-        if self.ui.sort != mode {
+        if self.ui.sort != mode || self.ui.ext_sort.is_some() {
             self.ui.sort = mode;
+            self.ui.set_ext_sort(None);
+            self.save_ui();
+            self.refresh_groups();
+        }
+        cx.notify();
+    }
+
+    /// Sorts by an extension's sort order (its id, or "As listed",
+    /// [`heronite_data::ui_state::EXT_SORT_LISTED`]).
+    pub(in crate::collection) fn set_ext_sort(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.view_menu.more = None;
+        if self.ui.ext_sort.as_deref() != Some(id) {
+            self.ui.set_ext_sort(Some(id));
             self.save_ui();
             self.refresh_groups();
         }
@@ -168,6 +181,7 @@ impl CollectionView {
         self.view_menu.more = if self.view_menu.more == Some(which) { None } else { Some(which) };
         self.view_menu.select_open = false;
         self.view_menu.more_hovered = false;
+        self.view_menu.more_fits.set(None);
         cx.notify();
     }
 
@@ -184,16 +198,16 @@ impl CollectionView {
         });
         let quick: Vec<_> = quick.collect();
         let extra = (!QUICK_GROUPS.contains(&current)).then_some(current);
-        let more = self.more_segment("vm-group-more", More::Group, extra.map(|by| (group_icon(by), group_short(by))), d, cx);
+        let more = self.more_segment("vm-group-more", More::Group, extra.map(|by| (group_icon(by), group_short(by).into())), d, cx);
         let options = GroupBy::ALL.into_iter().filter(|by| !QUICK_GROUPS.contains(by)).map(|by| MoreOption {
             id: by as usize,
-            label: group_label(by),
+            label: group_label(by).into(),
             icon: group_icon(by).unwrap_or(Icon::Flag),
-            section: group_section(by),
+            section: group_section(by).into(),
             on: current == by,
         });
         let list = (self.view_menu.more == Some(More::Group)).then(|| {
-            self.more_list("vm-group-list", options.collect(), cx, |this, id, cx| {
+            self.more_list("vm-group-list", options.collect(), d, cx, |this, id, cx| {
                 if let Some(by) = GroupBy::ALL.into_iter().find(|b| *b as usize == id) {
                     this.set_group_by(by, cx);
                 }
@@ -211,9 +225,11 @@ impl CollectionView {
 
     pub(super) fn vm_sort(&self, d: Density, cx: &mut Context<Self>) -> Div {
         let current = self.ui.sort;
+        let views = self.ext_views.clone();
+        let ext = views.order(&self.ui);
         let compact = self.view_menu.compact;
         let quick = QUICK_SORTS.into_iter().map(|mode| {
-            let on = current == mode;
+            let on = current == mode && ext.is_none();
             seg_item(("vm-sort", mode as usize), on, d)
                 .flex_auto()
                 .when(!compact, |s| s.child(icon(sort_icon(mode), px(15.), seg_color(on))))
@@ -221,23 +237,59 @@ impl CollectionView {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_sort(mode, cx)))
         });
         let quick: Vec<_> = quick.collect();
-        let extra = (!QUICK_SORTS.contains(&current)).then_some(current);
-        let more = self.more_segment("vm-sort-more", More::Sort, extra.map(|m| (Some(sort_icon(m)), sort_short(m))), d, cx);
-        let options = SortMode::ALL.into_iter().filter(|m| !QUICK_SORTS.contains(m)).map(|m| MoreOption {
-            id: m as usize,
-            label: sort_label(m),
-            icon: sort_icon(m),
-            section: sort_section(m),
-            on: current == m,
-        });
+        let extra = match &ext {
+            Some(_) => {
+                let (ic, label) = self.sort_shown();
+                Some((Some(ic), label))
+            }
+            None => (!QUICK_SORTS.contains(&current)).then(|| (Some(sort_icon(current)), sort_short(current).into())),
+        };
+        let more = self.more_segment("vm-sort-more", More::Sort, extra, d, cx);
+        let mut options: Vec<MoreOption> = SortMode::ALL
+            .into_iter()
+            .filter(|m| !QUICK_SORTS.contains(m))
+            .map(|m| MoreOption {
+                id: m as usize,
+                label: sort_label(m).into(),
+                icon: sort_icon(m),
+                section: sort_section(m).into(),
+                on: current == m && ext.is_none(),
+            })
+            .collect();
+        // The extensions' orders, under each extension's name: "As listed"
+        // while one collection is picked, then their sort orders.
+        let ext_id = self.ui.ext_sort.as_deref();
+        if let Some(c) = views.listed(&self.ui) {
+            options.push(MoreOption {
+                id: EXT_LISTED_OPTION,
+                label: tr!("As listed").into(),
+                icon: Icon::ViewList,
+                section: c.ext_name.clone().into(),
+                on: matches!(ext, Some(ExtOrder::Listed(_))),
+            });
+        }
+        for (i, s) in views.sorts.iter().enumerate().filter(|(_, s)| s.offered) {
+            options.push(MoreOption {
+                id: EXT_SORT_OPTIONS + i,
+                label: s.label.clone().into(),
+                icon: Icon::Extension,
+                section: s.ext_name.clone().into(),
+                on: ext_id == Some(s.id.as_str()) && ext.is_some(),
+            });
+        }
         let list = (self.view_menu.more == Some(More::Sort)).then(|| {
-            self.more_list("vm-sort-list", options.collect(), cx, |this, id, cx| {
-                if let Some(mode) = SortMode::ALL.into_iter().find(|m| *m as usize == id) {
+            self.more_list("vm-sort-list", options, d, cx, |this, id, cx| {
+                if id == EXT_LISTED_OPTION {
+                    this.set_ext_sort(EXT_SORT_LISTED, cx);
+                } else if let Some(sort) = id.checked_sub(EXT_SORT_OPTIONS).and_then(|i| this.ext_views.sorts.get(i)) {
+                    let sort = sort.id.clone();
+                    this.set_ext_sort(&sort, cx);
+                } else if let Some(mode) = SortMode::ALL.into_iter().find(|m| *m as usize == id) {
                     this.set_sort(mode, cx);
                 }
             })
         });
-        let descending = self.ui.sort_descending;
+        let (direction_icon, direction) = self.sort_direction_shown();
         let dir = div()
             .id("vm-sort-dir")
             .flex()
@@ -249,9 +301,9 @@ impl CollectionView {
             .map(control)
             .cursor_pointer()
             .hover(|s| s.bg(control_hover()))
-            .child(icon(sort_direction_icon(current, descending), px(16.), theme::text_primary()))
+            .child(icon(direction_icon, px(16.), theme::text_primary()))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sort_direction(cx)));
-        let head = section_head(tr!("Sort")).child(div().text_size(px(12.)).child(sort_direction(current, descending)));
+        let head = section_head(tr!("Sort")).child(div().text_size(px(12.)).child(direction));
         div().flex().flex_col().gap(px(d.head_gap)).child(head).child(
             div()
                 .relative()
@@ -269,7 +321,7 @@ impl CollectionView {
         &self,
         id: &'static str,
         which: More,
-        extra: Option<(Option<Icon>, &'static str)>,
+        extra: Option<(Option<Icon>, SharedString)>,
         d: Density,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -287,19 +339,21 @@ impl CollectionView {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_more(which, cx)))
     }
 
-    /// The fields after the segments, by section, under the row's right end.
+    /// The fields after the segments, by section, under the row's right end
+    /// (above it when the window has no room below).
     fn more_list(
         &self,
         id: &'static str,
         options: Vec<MoreOption>,
+        d: Density,
         cx: &mut Context<Self>,
         on_pick: impl Fn(&mut Self, usize, &mut Context<Self>) + Copy + 'static,
-    ) -> Deferred {
-        let mut list = menu_panel(240.).w(px(240.));
-        let mut section = None;
+    ) -> Div {
+        let mut list = div().flex().flex_col().gap(px(2.));
+        let mut section: Option<SharedString> = None;
         for o in options {
-            if section != Some(o.section) {
-                section = Some(o.section);
+            if section.as_ref() != Some(&o.section) {
+                section = Some(o.section.clone());
                 list = list.child(
                     div()
                         .px(px(10.))
@@ -320,31 +374,24 @@ impl CollectionView {
                     .on_click(cx.listener(move |this, _, _, cx| on_pick(this, pick, cx))),
             );
         }
-        deferred(
-            div()
-                .id(id)
-                .absolute()
-                .top(relative(1.))
-                .right_0()
-                .pt(px(4.))
-                .occlude()
-                .on_hover(cx.listener(|this, hovered: &bool, _, _| this.view_menu.more_hovered = *hovered))
-                .child(list),
-        )
-        .with_priority(40)
+        self.hung_list(id, list, d.row_h, true, cx)
     }
 }
 
 struct MoreOption {
     id: usize,
-    label: &'static str,
+    label: SharedString,
     icon: Icon,
-    section: &'static str,
+    /// The section's title: a group of fields, or an extension's name.
+    section: SharedString,
     on: bool,
 }
 
-/// Icon of a quick "Group by" segment: Status gets the flag of the Browse
-/// row (one colour, as the other segments).
+/// [`MoreOption::id`] of "As listed", past the built-in sorts' ids.
+const EXT_LISTED_OPTION: usize = 1000;
+/// [`MoreOption::id`] of the extensions' first sort order (the others follow).
+const EXT_SORT_OPTIONS: usize = 1001;
+
 fn quick_group_icon(by: GroupBy) -> Option<Icon> {
     match by {
         GroupBy::Status => Some(Icon::Flag),

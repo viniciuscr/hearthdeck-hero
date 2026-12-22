@@ -1,7 +1,3 @@
-//! `HERONITE_DEBUG_EMU_PAGE`: shows an emulator or a menu, opens a dialog or a notice for screenshots and
-//! tests (use a fixture dir). Dialogs need a `Window`, so the request waits
-//! for the next render.
-
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_emulation::AutoScanReport;
@@ -9,6 +5,7 @@ use heronite_emulation::AutoScanReport;
 use super::{scan_notice, EmulatorsPage, Menu};
 use crate::dialogs::emulator_confirm::EmulatorConfirmDialog;
 use crate::dialogs::emulator_edit::EmulatorEditDialog;
+use crate::dialogs::emulator_install::EmulatorInstallDialog;
 use crate::dialogs::rom_folder::RomFolderDialog;
 
 impl EmulatorsPage {
@@ -87,7 +84,6 @@ impl EmulatorsPage {
                 }
             }
             "pick-rom" => {
-                // Dialog of the Collection's launch flow with sample discs.
                 let roms = vec![
                     ("Disc 1".to_string(), "/tmp/roms/Final Fantasy X (Disc 1).iso".to_string()),
                     ("Disc 2".to_string(), "/tmp/roms/Final Fantasy X (Disc 2).iso".to_string()),
@@ -123,6 +119,21 @@ impl EmulatorsPage {
             }
             "add-menu" => self.menu = Some(Menu::Add),
             "detect" => self.open_detect(window, cx),
+            // `install` opens "Install emulators"; `install-menu:<id>` with that emulator's
+            // methods open, `install-search:<text>` searched, `install-run:<id>` installing `<id>`
+            // for real with its recommended method, `install-show:<id>` scrolled to that emulator.
+            "install" | "install-menu" | "install-search" | "install-run" | "install-show" => {
+                self.open_install(window, cx);
+                if let (Some(d), Some(arg)) = (self.open_dialog_as::<EmulatorInstallDialog>(), arg) {
+                    d.update(cx, |d, cx| match kind.as_str() {
+                        "install-menu" => d.debug_open_menu(&arg, cx),
+                        "install-search" => d.debug_search(&arg, window, cx),
+                        "install-run" => d.debug_install(&arg, cx),
+                        "install-show" => d.debug_show(&arg, cx),
+                        _ => {}
+                    });
+                }
+            }
             "srm-import" => self.open_srm_import(arg, window, cx),
             "folder" => self.open_folder_dialog(first, None, window, cx),
             "folder-edit" => {

@@ -1,6 +1,3 @@
-//! Store items of the focus panel footer and of the game actions (context
-//! menu, palette).
-
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::CollectionGame;
@@ -279,6 +276,15 @@ impl CollectionView {
                 ));
             }
         }
+        if itch {
+            v.push(item(
+                EpicAction::Files,
+                "files",
+                Icon::Folder,
+                tr!("Files and versions\u{2026}"),
+                "itch upload download version choose another arquivo versao escolher outro",
+            ));
+        }
         if has_dlcs && !third_party {
             v.push(item(EpicAction::Modify, "modify", Icon::Tune, tr!("Modify installation"), "dlc content modificar instalacao conteudo"));
         }
@@ -320,6 +326,7 @@ impl CollectionView {
             EpicAction::Import => Some(Request::Install { key: k, import: true }),
             EpicAction::Verify => Some(Request::Verify(k)),
             EpicAction::Move => Some(Request::Move(k)),
+            EpicAction::Files => Some(Request::Files(k)),
             EpicAction::Modify => Some(Request::Modify(k)),
             EpicAction::Eos => Some(Request::EosToggle(k)),
             EpicAction::Uninstall => Some(Request::Uninstall(k)),

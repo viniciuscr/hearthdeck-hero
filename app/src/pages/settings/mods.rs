@@ -1,10 +1,3 @@
-//! Settings → Mods: the Nexus Mods account (the personal API key), who opens
-//! the `nxm://` and `ror2mm://` links of the mod sites, and what applying
-//! mods needs (fuse-overlayfs and FUSE). The mods themselves are managed per
-//! game, from the game's Mods manager. The state lives in the mods service
-//! (`services::mods`); the process work (xdg-mime) starts when the section is
-//! shown, never when the page is created.
-
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -20,14 +13,11 @@ use crate::ui::controls::{action_button, button_sm, caption, card, card_box, ico
 use crate::ui::fields::{input_box, labeled, meta_text};
 use crate::ui::icon;
 
-/// Where Nexus Mods hands out the personal API key.
 const API_KEYS_URL: &str = "https://www.nexusmods.com/settings/api-keys";
 
 pub struct State {
     key: Entity<InputState>,
-    /// The key was sent; the answer has not come yet.
     connecting: bool,
-    /// The last thing the service said that is not about a game (connected, wrong key...).
     message: Option<(SharedString, bool)>,
 }
 
@@ -77,12 +67,10 @@ fn disconnect(d: &mut SettingsPage, cx: &mut Context<SettingsPage>) {
     cx.notify();
 }
 
-/// What the service knows, copied out so the page can draw and listen.
 struct Facts {
     account: Option<(String, bool)>,
     handlers: HandlerState,
     support: Option<Support>,
-    /// Progress of the fuse-overlayfs download, when it runs (0..=100; `None` = unknown size).
     fetching: Option<Option<u32>>,
 }
 
@@ -181,7 +169,10 @@ fn account_card(d: &SettingsPage, f: &Facts, cx: &mut Context<SettingsPage>) -> 
     let (pill, detail) = if premium {
         (status_pill(tr!("Premium"), theme::success()), tr!("Mods install straight from Heronite."))
     } else {
-        (tag_pill(tr!("Free")), tr!("Free accounts download from the \"Mod manager download\" button on a mod's page on the site."))
+        (
+            tag_pill(heronite_i18n::trc!("account plan", "Free")),
+            tr!("Free accounts download from the \"Mod manager download\" button on a mod's page on the site."),
+        )
     };
     card([row(
         name,
@@ -214,9 +205,6 @@ fn unpack_no_command() -> &'static str {
     tr!("Install the 7zip package (p7zip on some distributions) with your package manager.")
 }
 
-/// Shown once an account is connected and 7-Zip (or another program that
-/// unpacks every mod archive) is missing: the downloads would work, the
-/// installs would not.
 fn unpack_card(f: &Facts) -> Option<Div> {
     let support = f.support.as_ref().filter(|s| !s.unpack_missing.is_empty())?;
     let header = div()
@@ -393,7 +381,11 @@ pub(super) fn console_rows(d: &SettingsPage, cx: &App) -> Vec<crate::console::li
     match &f.account {
         Some((name, premium)) => {
             rows.push(Row::info("account", tr!("Connected as"), name.clone()));
-            rows.push(Row::info("plan", tr!("Account"), if *premium { tr!("Premium") } else { tr!("Free") }));
+            rows.push(Row::info(
+                "plan",
+                tr!("Account"),
+                if *premium { tr!("Premium") } else { heronite_i18n::trc!("account plan", "Free") },
+            ));
             rows.push(Row::action("disconnect", tr!("Disconnect")));
             if let Some(support) = f.support.as_ref().filter(|s| !s.unpack_missing.is_empty()) {
                 let how = support.seven_zip_command.unwrap_or(unpack_no_command());

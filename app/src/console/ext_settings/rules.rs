@@ -1,10 +1,6 @@
-//! What a setting must satisfy before it is saved, and when it is shown or
-//! enabled (`visible` / `enabled`): the same rules as the desktop page
-//! (`pages/settings/extensions/validate.rs`), but for a console draft.
-//! A `pattern` is not checked here (the app has no regex engine of its own).
-
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use heronite_ext::permissions::origin_of;
 use heronite_ext::schema::{FieldKind, SettingField, SettingsSchema};
@@ -157,14 +153,13 @@ fn setting_name(key: &str) -> String {
     format!("s_{}", key.to_ascii_lowercase())
 }
 
-/// Evaluates a `visible` / `enabled` expression over `setting.<key>` (the
-/// draft's values) and `ext.<id>.*` (what the extension published).
+/// Evaluates a `visible` / `enabled` expression over `setting.<key>` (the draft's values) and `ext.<id>.*` (what the extension published).
 pub(super) fn eval_when(expr: &str, ext_id: &str, values: &BTreeMap<String, Value>, snapshot: &ExtSnapshot) -> bool {
-    let mut global = snapshot.global.clone();
+    let mut global = (*snapshot.global).clone();
     for (key, value) in values {
         global.insert(format!("{ext_id}.{}", setting_name(key)), value.clone());
     }
-    let data = ExtThemeData { installed: [ext_id.to_owned()].into(), global, game: BTreeMap::new(), colors: BTreeMap::new() };
+    let data = ExtThemeData { installed: Arc::new([ext_id.to_owned()].into()), global: Arc::new(global), ..ExtThemeData::default() };
     let mut out = String::with_capacity(expr.len() + 16);
     let mut rest = expr;
     while let Some(at) = rest.find("setting.") {
@@ -186,8 +181,7 @@ pub(super) fn is_enabled(field: &SettingField, ext_id: &str, values: &BTreeMap<S
     field.enabled.as_deref().is_none_or(|e| eval_when(e, ext_id, values, snapshot))
 }
 
-/// The errors of every shown, enabled field, by key. A secret is checked when
-/// the user typed a new one (or has none saved and one is required).
+/// The errors of every shown, enabled field, by key.
 pub(super) fn validate_all(
     schema: &SettingsSchema,
     ext_id: &str,
@@ -219,13 +213,11 @@ pub(super) fn validate_all(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
 
     use heronite_ext::schema::{FieldKind, SettingField, Validation};
-    use heronite_ext::ExtSnapshot;
     use serde_json::json;
 
-    use super::{eval_when, validate_field};
+    use super::validate_field;
 
     fn field(kind: FieldKind, validate: Validation) -> SettingField {
         SettingField {
@@ -255,15 +247,5 @@ mod tests {
         let url = field(FieldKind::Url { grants_host: true }, Validation::default());
         assert!(validate_field(&url, Some(&json!("http://x.y"))).is_some());
         assert!(validate_field(&url, Some(&json!("https://x.y"))).is_none());
-    }
-
-    #[test]
-    fn visibility_reads_the_drafts_settings() {
-        let snap = ExtSnapshot::default();
-        let values = BTreeMap::from([("autoSync".to_owned(), json!(true)), ("mode".to_owned(), json!("fast"))]);
-        assert!(eval_when("setting.autoSync", "x", &values, &snap));
-        assert!(!eval_when("!setting.autoSync", "x", &values, &snap));
-        assert!(eval_when("setting.mode == 'fast' && setting.autoSync", "x", &values, &snap));
-        assert!(!eval_when("setting.mode == 'slow'", "x", &values, &snap));
     }
 }

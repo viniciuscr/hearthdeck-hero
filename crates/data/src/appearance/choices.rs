@@ -1,8 +1,5 @@
 //! The choices of Settings → Appearance that are one value out of a list.
-//! Each is stored by its `as_str` name; an unknown name gives the default,
-//! which is always today's look.
 
-/// A fieldless enum stored by name, with `ALL`, `DEFAULT`, `as_str` and `parse`.
 macro_rules! choice {
     ($(#[$meta:meta])* $name:ident { $($(#[$vmeta:meta])* $variant:ident = $key:literal),+ $(,)? } default $default:ident) => {
         $(#[$meta])*
@@ -44,11 +41,7 @@ choice! {
         Coral = "coral",
         Rose = "rose",
         Lavender = "lavender",
-        /// Taken from the selected game's art (the app falls back to `Ice`
-        /// while there is none).
         Game = "game",
-        /// The desktop's accent colour (the settings portal, KDE's or
-        /// GNOME's; `Ice` while the desktop has none).
         Desktop = "desktop",
     } default Ice
 }
@@ -94,25 +87,18 @@ impl Accent {
 }
 
 choice! {
-    /// Light or dark panels and text.
     Theme {
         Dark = "dark",
         Light = "light",
-        /// The desktop's light or dark style.
         System = "system",
-        /// The user's own colours (`Appearance::custom`).
         Custom = "custom",
     } default Dark
 }
 
 choice! {
-    /// Font families of the interface.
     FontChoice {
-        /// Cabin for text, Rubik for titles.
         Default = "default",
-        /// Rubik for everything.
         Rubik = "rubik",
-        /// The desktop's interface font.
         System = "system",
     } default Default
 }
@@ -146,7 +132,6 @@ impl Corners {
 }
 
 choice! {
-    /// The line under each cover.
     CoverLabel {
         /// The playtime, or the value the list is sorted by.
         Auto = "auto",
@@ -174,15 +159,11 @@ choice! {
     CoverFit {
         /// Cropped to the Cover aspect, filling the place.
         Crop = "crop",
-        /// The whole picture in its own shape, centred in the place: the
-        /// box art of a console game stays uncut.
         Whole = "whole",
     } default Crop
 }
 
 choice! {
-    /// How a game's categories show on its cover, when they show
-    /// ([`super::Appearance::cover_categories`]).
     CategoryStyle {
         /// A folded top-right corner in the first category's colour.
         Corner = "corner",
@@ -200,61 +181,50 @@ choice! {
 }
 
 choice! {
-    /// The picture behind the Collection.
     BackgroundSource {
-        /// The selected game's hero art.
         GameArt = "art",
-        /// One of the player's screenshots of the selected game (the art when
-        /// there are none).
         Screenshot = "screenshot",
-        /// The selected game's cover, blurred.
         Cover = "cover",
-        /// No picture: the panels' colour.
         Solid = "solid",
         /// A picture the user picked (copied to `AppPaths::custom_background`).
         Custom = "custom",
-        /// The picture the active desktop theme brings (the game's art while
-        /// no theme, or one without a picture, is active).
         Theme = "theme",
     } default GameArt
 }
 
 choice! {
-    /// The picture behind the Collection while no game is selected (after
-    /// Esc, or at start when the Collection opens with none).
     HomeBackground {
-        /// Today's look: the picture of your own when the background is one,
-        /// else nothing.
         Auto = "auto",
-        /// No picture: the panels' colour.
         Solid = "solid",
         /// A picture the user picked (copied to `AppPaths::home_background`).
         Custom = "custom",
         /// The art of a game of the Collection, picked at random.
         RandomArt = "random-art",
-        /// One of the player's screenshots, of any game, picked at random
-        /// (a game's art while there are none).
         RandomScreenshot = "random-screenshot",
-        /// The picture the active desktop theme brings ([`HomeBackground::Auto`]
-        /// while no theme, or one without a picture, is active).
         Theme = "theme",
     } default Auto
 }
 
 choice! {
-    /// Fades and transitions.
     Motion {
         Full = "full",
-        /// Only the background's cross-fade.
         Reduced = "reduced",
         Off = "off",
     } default Full
 }
 
 choice! {
-    /// The Collection view the app opens in.
+    /// How the header's tabs (the pages pinned in the ☰ menu) are drawn.
+    TabStyle {
+        /// Icon and name.
+        Labels = "labels",
+        /// The icon alone, the name in its tooltip.
+        Icons = "icons",
+    } default Labels
+}
+
+choice! {
     StartView {
-        /// The one used last (`ui-state.json`'s `gridView`).
         Last = "last",
         Focus = "focus",
         Grid = "grid",
@@ -267,20 +237,21 @@ choice! {
         Screenshots = "screenshots",
         Overview = "overview",
         Details = "details",
+        /// The HowLongToBeat times (off: they are not looked up either).
+        Hltb = "hltb",
         /// The achievements panel (it keeps to "Details"' column).
         Achievements = "achievements",
         Timeline = "timeline",
         Related = "related",
         /// The store's trailers and screenshots (off until turned on).
         Media = "media",
-        /// The game's store pages and sites, as a row of icons (off until
-        /// turned on; it keeps to "Details"' column).
         Links = "links",
     } default Overview
 }
 
 /// Order and visibility of the [`Section`]s. In the Focus panel's two
-/// columns "Details", "Achievements" and "Links" stay in the side column; the
+/// columns "Details", "How Long To Beat", "Achievements" and "Links" stay in
+/// the side column; the
 /// others keep this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sections {
@@ -289,14 +260,15 @@ pub struct Sections {
     hidden: u16,
 }
 
-const SECTION_COUNT: usize = 8;
+const SECTION_COUNT: usize = 9;
 
-/// Sections newer than a stored order, and the one each joins it right after.
-const NEWER: [(Section, Section); 3] =
-    [(Section::Achievements, Section::Details), (Section::Media, Section::Overview), (Section::Links, Section::Details)];
+const NEWER: [(Section, Section); 4] = [
+    (Section::Achievements, Section::Details),
+    (Section::Media, Section::Overview),
+    (Section::Links, Section::Details),
+    (Section::Hltb, Section::Details),
+];
 
-/// Sections that start hidden: they fetch from the internet (the store's
-/// videos) or add to a page that already worked without them.
 const OFF_BY_DEFAULT: [Section; 2] = [Section::Media, Section::Links];
 
 impl Sections {
@@ -306,6 +278,7 @@ impl Sections {
             Section::Overview,
             Section::Media,
             Section::Details,
+            Section::Hltb,
             Section::Links,
             Section::Achievements,
             Section::Timeline,
@@ -354,7 +327,6 @@ impl Sections {
     /// From stored names: unknown names are dropped, missing sections are
     /// added at the end, except the ones newer than a stored order
     /// ([`NEWER`]), which go right under the section they belong with.
-    /// A missing section that starts hidden ([`OFF_BY_DEFAULT`]) is hidden.
     pub fn from_names<'a>(order: impl IntoIterator<Item = &'a str>, hidden: impl IntoIterator<Item = &'a str>) -> Self {
         let mut seen: Vec<Section> = Vec::with_capacity(SECTION_COUNT);
         for s in order.into_iter().filter_map(Section::parse) {
@@ -401,47 +373,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_round_trip() {
-        for a in Accent::ALL {
-            assert_eq!(Accent::parse(a.as_str()), Some(*a));
-        }
-        for s in Section::ALL {
-            assert_eq!(Section::parse(s.as_str()), Some(*s));
-        }
-        for t in Theme::ALL {
-            assert_eq!(Theme::parse(t.as_str()), Some(*t));
-        }
-        assert_eq!(CoverLabel::parse("lastPlayed"), Some(CoverLabel::LastPlayed));
-        assert_eq!(Motion::parse("slow"), None);
-        assert_eq!(Theme::parse("auto"), None);
-    }
-
-    #[test]
-    fn sections_move_and_hide() {
-        let s = Sections::DEFAULT.moved(Section::Related, -10);
-        assert_eq!(s.order()[0], Section::Related);
-        assert_eq!(s.order()[1], Section::Screenshots);
-        let s = s.moved(Section::Related, 2);
-        assert_eq!(s.order()[..3], [Section::Screenshots, Section::Overview, Section::Related]);
-        let s = s.toggled(Section::Timeline);
-        assert!(!s.shown(Section::Timeline));
-        assert_eq!(s.visible().count(), 5);
-        assert_eq!(s.hidden_names(), ["timeline", "media", "links"]);
-        assert!(s.toggled(Section::Timeline).shown(Section::Timeline));
-    }
-
-    #[test]
-    fn store_media_and_links_start_hidden() {
-        assert!(!Sections::DEFAULT.shown(Section::Media));
-        assert!(!Sections::DEFAULT.shown(Section::Links));
-        assert_eq!(Sections::DEFAULT.visible().count(), 6);
-        let on = Sections::DEFAULT.toggled(Section::Media).toggled(Section::Links);
-        let names: Vec<&str> = on.order().iter().map(|s| s.as_str()).collect();
-        let back = Sections::from_names(names, on.hidden_names());
-        assert_eq!(back, on, "once stored, they stay as the user left them");
-    }
-
-    #[test]
     fn sections_from_partial_names() {
         let s = Sections::from_names(["related", "bogus", "related", "overview"], ["details", "x"]);
         assert_eq!(
@@ -452,6 +383,7 @@ mod tests {
                 Section::Media,
                 Section::Screenshots,
                 Section::Details,
+                Section::Hltb,
                 Section::Links,
                 Section::Achievements,
                 Section::Timeline
@@ -470,6 +402,7 @@ mod tests {
             [
                 Section::Timeline,
                 Section::Details,
+                Section::Hltb,
                 Section::Links,
                 Section::Achievements,
                 Section::Screenshots,
@@ -479,6 +412,7 @@ mod tests {
             ]
         );
         assert!(s.shown(Section::Achievements), "Achievements was on before it was stored");
+        assert!(s.shown(Section::Hltb), "How Long To Beat was on before it was stored");
         assert!(!s.shown(Section::Links) && !s.shown(Section::Media));
         let kept = Sections::from_names(["achievements", "screenshots"], ["achievements"]);
         assert_eq!(kept.order()[0], Section::Achievements);

@@ -1,13 +1,9 @@
-//! Settings → Appearance: colour, reading, the cover options, the picture
-//! behind the Collection, motion and layout. All of it lives in
-//! `appearance.json` and applies at once.
-
 use gpui_kit::component::slider::Slider;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::appearance::{
     Accent, Appearance, BackgroundSource, Block, CategoryStyle, Corners, CoverFit, CoverHover, CoverLabel, Density, ExtSections,
-    FontChoice, HomeBackground, Motion, Section, StartView, Theme,
+    FontChoice, HomeBackground, Motion, Section, StartView, TabStyle, Theme,
 };
 use heronite_i18n::tr;
 
@@ -22,9 +18,6 @@ use crate::ui::colour_picker::{ColourPicker, PickerEvent};
 use crate::ui::controls::{button, card, icon_button, row, tabs, toggle, toggle_row, with_sub_rows, ButtonKind};
 use crate::ui::fields::select_field;
 
-/// The extensions' sections a game's page can show (their widgets for the
-/// page or the grid's panel): `(id, label, extension's name)`, by id, as
-/// the page orders those never placed.
 fn ext_section_labels() -> Vec<(String, String, String)> {
     use heronite_ext::manifest::WidgetTarget;
     let mut out: Vec<(String, String, String)> = Vec::new();
@@ -121,6 +114,10 @@ pub(super) fn motion_items() -> [(Motion, &'static str); 3] {
     [(Motion::Full, tr!("Full")), (Motion::Reduced, tr!("Reduced")), (Motion::Off, tr!("Off"))]
 }
 
+pub(super) fn tab_style_items() -> [(TabStyle, &'static str); 2] {
+    [(TabStyle::Labels, tr!("Icon and name")), (TabStyle::Icons, tr!("Icons only"))]
+}
+
 pub(super) fn start_items() -> [(StartView, &'static str); 3] {
     [(StartView::Last, tr!("Last used")), (StartView::Focus, tr!("Focus")), (StartView::Grid, tr!("Grid"))]
 }
@@ -196,6 +193,7 @@ pub(super) fn section_label(s: Section) -> &'static str {
         Section::Screenshots => tr!("Screenshots"),
         Section::Overview => tr!("Overview"),
         Section::Details => tr!("Details"),
+        Section::Hltb => tr!("How Long To Beat"),
         Section::Achievements => tr!("Achievements"),
         Section::Timeline => tr!("Timeline"),
         Section::Related => tr!("Related games"),
@@ -204,7 +202,6 @@ pub(super) fn section_label(s: Section) -> &'static str {
     }
 }
 
-/// Sizes offered for the store videos kept on this PC, in MB (0 = none).
 const VIDEO_CACHE_SIZES: [u32; 5] = [0, 25, 50, 100, 250];
 
 /// Under "Store media": videos, screenshots or both.
@@ -271,16 +268,12 @@ fn video_cache_row(d: &SettingsPage, cx: &mut Context<SettingsPage>) -> AnyEleme
         .into_any_element()
 }
 
-/// The Colour card, each choice followed by what depends on it: the theme
-/// (and the custom theme's colours), the panels (their glass or their
-/// colour), the accent (and its own colour) and high contrast.
 pub(super) fn colour_group(d: &mut SettingsPage, cx: &mut Context<SettingsPage>) -> Div {
     let a = d.appearance.ui;
     let contrast = a.high_contrast;
     let theme_row = super::scheme::theme_row(d, cx);
     let custom_rows = super::custom::rows(d, cx);
     let (panels, panel_rows) = super::panel_rows(&d.appearance, cx);
-    // The custom theme has an accent of its own.
     let accent = (a.theme != Theme::Custom).then(|| with_sub_rows(accent_row(d, cx), accent_picker_rows(d)));
     let high_contrast = toggle_row(
         "high-contrast",
@@ -437,7 +430,6 @@ fn scale_system_row(d: &SettingsPage, cx: &mut Context<SettingsPage>) -> AnyElem
     let source = ui_scale::system().label();
     toggle_row("ui-scale-system", tr!("Follow the system"), Some(&source), follows)
         .on_click(cx.listener(move |d, _, window, cx| {
-            // Off keeps the size in use, now picked here.
             let percent = follows.then(|| ui_scale::percent_of(&theme::appearance()));
             set_scale(d, percent, cx);
             set_sliders(&d.appearance, &[(Field::InterfaceScale, ui_scale::percent_of(&theme::appearance()))], window, cx);
@@ -471,7 +463,6 @@ pub(super) fn cover_rows(d: &SettingsPage, cx: &mut Context<SettingsPage>) -> Ve
     let badges = a.cover_badges;
     let stores = a.cover_stores;
     let (stores_all, hide_grouped) = (a.cover_stores_all, a.cover_stores_hide_grouped);
-    // Its options show while it is on.
     let store_options = if stores {
         vec![
             toggle_row(
@@ -537,13 +528,11 @@ pub(super) fn category_style_items() -> [(CategoryStyle, &'static str); 6] {
     ]
 }
 
-/// Size of a cover in the style picker: about a cover of the list (125px).
 const SAMPLE_W: f32 = 104.;
 const SAMPLE_H: f32 = 156.;
 
 /// The "Categories on covers" card: the switch and, while it is on, every
-/// style drawn on a sample cover. Clicking one picks it, so the choice is
-/// made by looking, not by name. `scale`: the window's.
+/// style drawn on a sample cover.
 pub(super) fn categories_group(d: &SettingsPage, scale: f32, cx: &mut Context<SettingsPage>) -> Div {
     let a = d.appearance.ui;
     let on = a.cover_categories;
@@ -802,12 +791,9 @@ pub(super) fn home_row(d: &SettingsPage, cx: &mut Context<SettingsPage>) -> AnyE
     with_sub_rows(home, rows)
 }
 
-/// Which picture of your own [`pick_picture`] sets.
 #[derive(Clone, Copy)]
 enum PictureFor {
-    /// The Collection background's (`AppPaths::custom_background`).
     Background,
-    /// The one with no game selected (`AppPaths::home_background`).
     Home,
 }
 
@@ -851,7 +837,7 @@ fn pick_picture(target: PictureFor, cx: &mut Context<SettingsPage>) {
 }
 
 /// Start view, the switch by the window's width, panel widths and the
-/// sections of a game's details. `window_w`: this window's width (px).
+/// sections of a game's details.
 pub(super) fn layout_group(d: &SettingsPage, window_w: f32, cx: &mut Context<SettingsPage>) -> Div {
     let a = d.appearance.ui;
     let auto = a.auto_view;
@@ -862,6 +848,12 @@ pub(super) fn layout_group(d: &SettingsPage, window_w: f32, cx: &mut Context<Set
         a.quick_toolbar_controls,
     )
     .on_click(cx.listener(move |d, _, _, cx| set_look(d, cx, |a| a.quick_toolbar_controls = !a.quick_toolbar_controls)))
+    .into_any_element();
+    let tab_style = row(
+        tr!("Top bar tabs"),
+        Some(tr!("The pages you pin in the ☰ menu, beside its button.")),
+        choice("tab-style", &tab_style_items(), a.tab_style, cx, |a, v| a.tab_style = v),
+    )
     .into_any_element();
     let start = row(tr!("Open the Collection in"), None, choice("start-view", &start_items(), a.start_view, cx, |a, v| a.start_view = v))
         .into_any_element();
@@ -950,7 +942,6 @@ pub(super) fn layout_group(d: &SettingsPage, window_w: f32, cx: &mut Context<Set
                         .text_size(px(14.))
                         .text_color(if shown { theme::text_primary().into() } else { theme::ink_a(0.4) })
                         .child(label)
-                        // An extension's: whose it is, quietly.
                         .children(from.map(|name| {
                             div()
                                 .flex()
@@ -987,5 +978,5 @@ pub(super) fn layout_group(d: &SettingsPage, window_w: f32, cx: &mut Context<Set
             }
         }
     }
-    card([toolbar, start, with_game, with_sub_rows(switch, width), widths, with_sub_rows(sections_row, rows)])
+    card([toolbar, tab_style, start, with_game, with_sub_rows(switch, width), widths, with_sub_rows(sections_row, rows)])
 }

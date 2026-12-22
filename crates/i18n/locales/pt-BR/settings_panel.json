@@ -445,7 +445,6 @@
   "Experimental": "Experimental",
   "Extra gamescope options": "Opções extras do gamescope",
   "FPS counter": "Contador de FPS",
-  "FPS, frame times, temperatures and load (needs MangoHud)": "FPS, tempo de quadro, temperaturas e uso (precisa do MangoHud)",
   "On, starts hidden": "Ligado, começa escondido",
   "Shown": "Visível",
   "Shows when the game starts. Click to start it hidden.": "Aparece quando o jogo começa. Clique para começar escondido.",
@@ -466,7 +465,7 @@
   "Integer scaling": "Escala inteira",
   "Keep the computer awake": "Manter o computador acordado",
   "Keep the mouse in the game": "Prender o mouse no jogo",
-  "Less CPU overhead in busy games. Fsync is the fastest where the kernel has it.": "Menos uso de CPU em jogos pesados. Fsync é o mais rápido quando o kernel tem.",
+  "Auto lets the runner choose. NTSync needs kernel and runner support.": "No modo automático, o executor escolhe. O NTSync requer suporte do kernel e do executor.",
   "Like --backend sdl": "Como --backend sdl",
   "More detail in the game's log, for troubleshooting": "Mais detalhes no log do jogo, para investigar problemas",
   "On screen": "Na tela",
@@ -599,5 +598,8 @@
   "Screen {n} (main)": "Tela {n} (principal)",
   "Applies the next time the window opens. Screens are numbered from left to right. If the screen is not connected, the window opens where it was left.": "Vale a partir da próxima vez que a janela abrir. As telas são numeradas da esquerda para a direita. Se a tela não estiver conectada, a janela abre onde ficou da última vez.",
   "Applies the next time the window opens.": "Vale a partir da próxima vez que a janela abrir.",
-  "A screen that is not connected": "Uma tela que não está conectada"
+  "A screen that is not connected": "Uma tela que não está conectada",
+  "Restore default": "Restaurar padrão",
+  "Steam launch command": "Comando para iniciar jogos da Steam",
+  "What Play runs for Steam games, to start them with another Steam client, such as Aurora. {token} is the game's Steam ID.": "O que o Jogar executa nos jogos da Steam, para iniciá-los com outro cliente da Steam, como o Aurora. {token} é o ID do jogo na Steam."
 }

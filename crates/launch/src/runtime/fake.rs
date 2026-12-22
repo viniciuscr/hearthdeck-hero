@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use super::{ExitInfo, ProcessHandle, Spawner};
 use crate::plan::Command;
 
-/// Records everything instead of running it. Handles finish when told to.
+/// Records everything instead of running it.
 #[derive(Default)]
 pub struct FakeSpawner {
     state: Arc<Mutex<FakeState>>,
@@ -17,6 +17,7 @@ pub struct FakeSpawner {
 struct FakeState {
     spawned: Vec<Command>,
     uris: Vec<String>,
+    software: Vec<heronite_data::software::Launch>,
     steam_uris: Vec<String>,
     silent_steam_uris: Vec<String>,
     silent_steam_roots: Vec<Option<PathBuf>>,
@@ -39,7 +40,6 @@ pub struct FakeHandleState {
 struct FakeHandle {
     pid: u32,
     state: Arc<Mutex<FakeHandleState>>,
-    /// Exits by itself when terminated, like a well-behaved process.
     exit_on_terminate: bool,
 }
 
@@ -81,6 +81,10 @@ impl FakeSpawner {
     pub fn uris(&self) -> Vec<String> {
         self.state.lock().unwrap().uris.clone()
     }
+    /// The software tools opened ([`Spawner::open_software`]).
+    pub fn software(&self) -> Vec<heronite_data::software::Launch> {
+        self.state.lock().unwrap().software.clone()
+    }
     /// The URIs handed to the Steam client directly ([`Spawner::open_with_steam`]).
     pub fn steam_uris(&self) -> Vec<String> {
         self.state.lock().unwrap().steam_uris.clone()
@@ -103,12 +107,6 @@ impl FakeSpawner {
     pub fn finish(&self, index: usize, code: i32) {
         if let Some(h) = self.handle(index) {
             h.lock().unwrap().exit = Some(ExitInfo { code: Some(code), signal: None });
-        }
-    }
-    /// Makes the `index`-th spawned process die of `signal`, like a crash.
-    pub fn crash(&self, index: usize, signal: i32) {
-        if let Some(h) = self.handle(index) {
-            h.lock().unwrap().exit = Some(ExitInfo { code: None, signal: Some(signal) });
         }
     }
     pub fn fail_next_spawn(&self, message: &str) {
@@ -138,6 +136,14 @@ impl Spawner for FakeSpawner {
             return Err(io::Error::new(io::ErrorKind::NotFound, msg));
         }
         s.uris.push(uri.to_string());
+        Ok(())
+    }
+    fn open_software(&self, launch: &heronite_data::software::Launch) -> io::Result<()> {
+        let mut s = self.state.lock().unwrap();
+        if let Some(msg) = s.fail_uri.take() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, msg));
+        }
+        s.software.push(launch.clone());
         Ok(())
     }
     fn open_with_steam(&self, uri: &str, _asked_at: std::time::Instant) -> io::Result<()> {

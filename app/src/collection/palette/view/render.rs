@@ -1,6 +1,3 @@
-//! Drawing the palette: rows, filter pills, the crumb of a game's actions,
-//! the footer and the panel over its backdrop.
-
 use std::time::Duration;
 
 use gpui_kit::component::input::Input;
@@ -20,8 +17,6 @@ use crate::ui::glass::glass_panel;
 use crate::ui::icon;
 
 impl PaletteView {
-    /// Whether the preview pane fits beside the list (a narrow window keeps
-    /// the list alone).
     fn shows_pane(&self, window: &Window) -> bool {
         self.mode == Mode::Launcher || f32::from(crate::ui::content_bounds(window).size.width) >= PANEL_W + PANE_W + 48.
     }
@@ -147,7 +142,7 @@ impl PaletteView {
                     .child(e.disabled.clone().unwrap_or_else(|| e.subtitle.clone())),
             )
             .when(self.mode == Mode::Launcher && !launcher::runs_alone(e), |d| d.child(icon(Icon::OpenInNew, px(13.), theme::text_dim())))
-            .children(e.shortcut.map(kbd))
+            .children(e.shortcut.clone().map(kbd))
             .children(chevron)
     }
 
@@ -222,15 +217,21 @@ impl Render for PaletteView {
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
         if self.results.count() == 0 {
+            let (text, why) = self.empty_text();
             list = list.child(
                 div()
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
+                    .gap(px(2.))
                     .h(px(64.))
+                    .px(px(24.))
                     .text_size(px(13.))
                     .text_color(theme::text_dim())
-                    .child(if self.query.trim().is_empty() { tr!("Nothing to show here") } else { tr!("No results") }),
+                    .child(div().max_w_full().truncate().child(text))
+                    // Why a search gave nothing, on one line.
+                    .children(why.map(|why| div().max_w_full().truncate().text_size(px(12.)).text_color(theme::text_muted()).child(why))),
             );
         }
         let mut n = 0;
@@ -324,9 +325,7 @@ impl Render for PaletteView {
             )
             .child(input_row)
             // The list's height is its row's, which gives way first when the
-            // window is short: the input and the footer always show. Beside
-            // the pane it keeps its height, so the panel does not change size
-            // as the results do.
+            // window is short: the input and the footer always show.
             .child(
                 div()
                     .flex()

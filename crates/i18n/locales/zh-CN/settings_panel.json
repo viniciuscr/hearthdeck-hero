@@ -445,7 +445,6 @@
   "Experimental": "实验性",
   "Extra gamescope options": "额外的 gamescope 选项",
   "FPS counter": "FPS 计数器",
-  "FPS, frame times, temperatures and load (needs MangoHud)": "FPS、帧时间、温度和负载（需要 MangoHud）",
   "On, starts hidden": "开启，启动时隐藏",
   "Shown": "显示",
   "Shows when the game starts. Click to start it hidden.": "游戏启动时显示。点击可改为隐藏启动。",
@@ -466,7 +465,7 @@
   "Integer scaling": "整数缩放",
   "Keep the computer awake": "保持电脑唤醒",
   "Keep the mouse in the game": "将鼠标限制在游戏内",
-  "Less CPU overhead in busy games. Fsync is the fastest where the kernel has it.": "在负载高的游戏中减少 CPU 开销。在内核支持的地方 Fsync 最快。",
+  "Auto lets the runner choose. NTSync needs kernel and runner support.": "自动模式由运行器选择。NTSync 需要内核和运行器支持。",
   "Like --backend sdl": "例如 --backend sdl",
   "More detail in the game's log, for troubleshooting": "在游戏日志中记录更多细节，便于排查",
   "On screen": "屏幕上",
@@ -599,5 +598,8 @@
   "Screen {n} (main)": "屏幕 {n}（主屏）",
   "Applies the next time the window opens. Screens are numbered from left to right. If the screen is not connected, the window opens where it was left.": "窗口下次打开时生效。屏幕从左到右编号。如果该屏幕未连接，窗口会在上次的位置打开。",
   "Applies the next time the window opens.": "窗口下次打开时生效。",
-  "A screen that is not connected": "未连接的屏幕"
+  "A screen that is not connected": "未连接的屏幕",
+  "Restore default": "恢复默认",
+  "Steam launch command": "Steam 游戏启动命令",
+  "What Play runs for Steam games, to start them with another Steam client, such as Aurora. {token} is the game's Steam ID.": "“开始游戏”为 Steam 游戏运行的命令，用于通过其他 Steam 客户端（例如 Aurora）启动。{token} 是游戏的 Steam ID。"
 }

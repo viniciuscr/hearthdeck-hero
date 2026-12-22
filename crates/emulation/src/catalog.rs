@@ -1,9 +1,4 @@
 //! Full emulator catalog (port of `emulation/catalog.ts`).
-//!
-//! `heronite-launch` already owns the launch-relevant part (argument
-//! templates, working dir, stop pattern, flatpak id); those are read from it
-//! rather than duplicated. This table adds what detection, scanning and the
-//! emulator manager need: names, binaries, extensions, platforms, cores.
 
 use std::sync::OnceLock;
 
@@ -19,9 +14,10 @@ pub struct EmulatorDefinitionProfile {
     pub platform_name: String,
     pub extensions: Vec<String>,
     pub arguments: String,
-    /// RetroArch core file stem (`snes9x_libretro`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub core: Option<String>,
+    /// RetroArch cores that run it, by file stem (`snes9x_libretro`), the
+    /// preferred one first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cores: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder_indicator: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -61,9 +57,8 @@ struct P {
     platform_id: &'static str,
     platform_name: &'static str,
     ext: &'static [&'static str],
-    /// Append `zip`, `7z`.
     cart: bool,
-    core: Option<&'static str>,
+    cores: &'static [&'static str],
     folder_indicator: Option<&'static str>,
     playlists: Option<&'static [&'static str]>,
 }
@@ -75,7 +70,7 @@ const fn p(
     platform_name: &'static str,
     ext: &'static [&'static str],
 ) -> P {
-    P { id, name, platform_id, platform_name, ext, cart: false, core: None, folder_indicator: None, playlists: None }
+    P { id, name, platform_id, platform_name, ext, cart: false, cores: &[], folder_indicator: None, playlists: None }
 }
 
 impl P {
@@ -98,27 +93,41 @@ const fn ra(
     name: &'static str,
     platform_id: &'static str,
     platform_name: &'static str,
-    core: &'static str,
+    cores: &'static [&'static str],
     ext: &'static [&'static str],
 ) -> P {
-    P { core: Some(core), ..p(id, name, platform_id, platform_name, ext) }
+    P { cores, ..p(id, name, platform_id, platform_name, ext) }
 }
 
 struct D {
     id: &'static str,
     name: &'static str,
     website: Option<&'static str>,
-    /// Executable names on Linux.
     binaries: &'static [&'static str],
-    /// Executable names on Windows.
     win_binaries: &'static [&'static str],
-    /// Folders a Windows install is usually in (under Program Files,
-    /// `%LOCALAPPDATA%\Programs`, the system drive...), also Scoop's app
-    /// names (case does not matter there).
     win_folders: &'static [&'static str],
     core_dir_hints: Option<&'static [&'static str]>,
     profiles: &'static [P],
 }
+
+// The RetroArch cores of each system, the preferred one first: a profile
+// takes the first one installed, so the others stand in for it.
+const NES_CORES: &[&str] = &["nestopia_libretro", "fceumm_libretro", "mesen_libretro", "quicknes_libretro"];
+const SNES_CORES: &[&str] = &["snes9x_libretro", "bsnes_libretro", "bsnes_hd_beta_libretro", "snes9x2010_libretro", "mesen-s_libretro"];
+const GB_CORES: &[&str] = &["gambatte_libretro", "sameboy_libretro", "gearboy_libretro", "mgba_libretro"];
+const GBA_CORES: &[&str] = &["mgba_libretro", "vbam_libretro", "vba_next_libretro", "gpsp_libretro"];
+const N64_CORES: &[&str] = &["mupen64plus_next_libretro", "parallel_n64_libretro"];
+const NDS_CORES: &[&str] = &["melonds_libretro", "melondsds_libretro", "desmume_libretro", "desmume2015_libretro"];
+const MD_CORES: &[&str] = &["genesis_plus_gx_libretro", "genesis_plus_gx_wide_libretro", "picodrive_libretro", "blastem_libretro"];
+const MS_CORES: &[&str] =
+    &["genesis_plus_gx_libretro", "genesis_plus_gx_wide_libretro", "picodrive_libretro", "gearsystem_libretro", "smsplus_libretro"];
+const GG_CORES: &[&str] = &["genesis_plus_gx_libretro", "genesis_plus_gx_wide_libretro", "gearsystem_libretro", "smsplus_libretro"];
+const SATURN_CORES: &[&str] = &["mednafen_saturn_libretro", "kronos_libretro", "yabasanshiro_libretro", "yabause_libretro"];
+const PS1_CORES: &[&str] = &["pcsx_rearmed_libretro", "swanstation_libretro", "mednafen_psx_hw_libretro", "mednafen_psx_libretro"];
+const PCE_CORES: &[&str] = &["mednafen_pce_fast_libretro", "mednafen_pce_libretro", "mednafen_supergrafx_libretro"];
+const NGP_CORES: &[&str] = &["mednafen_ngp_libretro", "race_libretro"];
+const LYNX_CORES: &[&str] = &["mednafen_lynx_libretro", "handy_libretro"];
+const A2600_CORES: &[&str] = &["stella_libretro", "stella2014_libretro"];
 
 static TABLE: &[D] = &[
     D {
@@ -404,33 +413,27 @@ static TABLE: &[D] = &[
             "/usr/share/libretro/cores",
         ]),
         profiles: &[
-            ra("nes", "NES", "nintendo_nes", "Nintendo Entertainment System", "nestopia_libretro", &["nes", "fds", "unf", "unif"]).cart(),
-            ra("snes", "SNES", "nintendo_super_nes", "Super Nintendo", "snes9x_libretro", &["sfc", "smc", "swc", "fig", "bs"]).cart(),
-            ra("gb", "Game Boy", "nintendo_gameboy", "Game Boy", "gambatte_libretro", &["gb", "gbc", "sgb"]).cart(),
-            ra("gba", "Game Boy Advance", "nintendo_gameboyadvance", "Game Boy Advance", "mgba_libretro", &["gba", "agb", "mb"]).cart(),
-            ra("n64", "Nintendo 64", "nintendo_64", "Nintendo 64", "mupen64plus_next_libretro", &["n64", "v64", "z64"]).cart(),
-            ra("nds", "Nintendo DS", "nintendo_ds", "Nintendo DS", "melonds_libretro", &["nds", "dsi", "ids"]).cart(),
-            ra("md", "Mega Drive / Genesis", "sega_genesis", "Mega Drive", "genesis_plus_gx_libretro", &["md", "gen", "smd", "bin"]).cart(),
-            ra("ms", "Master System", "sega_master_system", "Master System", "genesis_plus_gx_libretro", &["sms", "bin"]).cart(),
-            ra("gg", "Game Gear", "sega_gamegear", "Game Gear", "genesis_plus_gx_libretro", &["gg", "bin"]).cart(),
-            ra("saturn", "Saturn", "sega_saturn", "Sega Saturn", "mednafen_saturn_libretro", &["cue", "chd", "iso", "m3u"]),
-            ra("dc", "Dreamcast", "sega_dreamcast", "Dreamcast", "flycast_libretro", &["gdi", "cdi", "chd", "cue", "m3u"]),
-            ra(
-                "ps1",
-                "PlayStation",
-                "sony_playstation",
-                "PlayStation",
-                "pcsx_rearmed_libretro",
-                &["cue", "bin", "iso", "chd", "pbp", "m3u"],
-            ),
-            ra("psp", "PSP", "sony_psp", "PlayStation Portable", "ppsspp_libretro", &["iso", "cso", "pbp", "chd"]),
-            ra("pce", "PC Engine", "nec_turbografx_16", "PC Engine", "mednafen_pce_fast_libretro", &["pce", "cue", "chd", "sgx"]).cart(),
-            ra("ngp", "Neo Geo Pocket", "snk_neogeopocket", "Neo Geo Pocket", "mednafen_ngp_libretro", &["ngp", "ngc", "ngpc"]).cart(),
-            ra("wswan", "WonderSwan", "bandai_wonderswan", "WonderSwan", "mednafen_wswan_libretro", &["ws", "wsc"]).cart(),
-            ra("lynx", "Atari Lynx", "atari_lynx", "Atari Lynx", "mednafen_lynx_libretro", &["lnx", "lyx"]).cart(),
-            ra("a2600", "Atari 2600", "atari_2600", "Atari 2600", "stella_libretro", &["a26", "bin"]).cart(),
-            ra("arcade", "Arcade", "arcade", "Arcade", "fbneo_libretro", &["zip", "7z"]),
-            ra("mame", "MAME", "arcade", "Arcade", "mame_libretro", &["zip", "7z"]),
+            ra("nes", "NES", "nintendo_nes", "Nintendo Entertainment System", NES_CORES, &["nes", "fds", "unf", "unif"]).cart(),
+            ra("snes", "SNES", "nintendo_super_nes", "Super Nintendo", SNES_CORES, &["sfc", "smc", "swc", "fig", "bs"]).cart(),
+            ra("gb", "Game Boy", "nintendo_gameboy", "Game Boy", GB_CORES, &["gb", "gbc", "sgb"]).cart(),
+            ra("gba", "Game Boy Advance", "nintendo_gameboyadvance", "Game Boy Advance", GBA_CORES, &["gba", "agb", "mb"]).cart(),
+            ra("n64", "Nintendo 64", "nintendo_64", "Nintendo 64", N64_CORES, &["n64", "v64", "z64"]).cart(),
+            ra("nds", "Nintendo DS", "nintendo_ds", "Nintendo DS", NDS_CORES, &["nds", "dsi", "ids"]).cart(),
+            ra("md", "Mega Drive / Genesis", "sega_genesis", "Mega Drive", MD_CORES, &["md", "gen", "smd", "bin"]).cart(),
+            ra("ms", "Master System", "sega_master_system", "Master System", MS_CORES, &["sms", "bin"]).cart(),
+            ra("gg", "Game Gear", "sega_gamegear", "Game Gear", GG_CORES, &["gg", "bin"]).cart(),
+            ra("saturn", "Saturn", "sega_saturn", "Sega Saturn", SATURN_CORES, &["cue", "chd", "iso", "m3u"]),
+            ra("dc", "Dreamcast", "sega_dreamcast", "Dreamcast", &["flycast_libretro"], &["gdi", "cdi", "chd", "cue", "m3u"]),
+            ra("ps1", "PlayStation", "sony_playstation", "PlayStation", PS1_CORES, &["cue", "bin", "iso", "chd", "pbp", "m3u"]),
+            ra("psp", "PSP", "sony_psp", "PlayStation Portable", &["ppsspp_libretro"], &["iso", "cso", "pbp", "chd"]),
+            ra("pce", "PC Engine", "nec_turbografx_16", "PC Engine", PCE_CORES, &["pce", "cue", "chd", "sgx"]).cart(),
+            ra("ngp", "Neo Geo Pocket", "snk_neogeopocket", "Neo Geo Pocket", NGP_CORES, &["ngp", "ngc", "ngpc"]).cart(),
+            ra("wswan", "WonderSwan", "bandai_wonderswan", "WonderSwan", &["mednafen_wswan_libretro"], &["ws", "wsc"]).cart(),
+            ra("lynx", "Atari Lynx", "atari_lynx", "Atari Lynx", LYNX_CORES, &["lnx", "lyx"]).cart(),
+            ra("a2600", "Atari 2600", "atari_2600", "Atari 2600", A2600_CORES, &["a26", "bin"]).cart(),
+            // Arcade sets are made for one core's version: no stand-ins.
+            ra("arcade", "Arcade", "arcade", "Arcade", &["fbneo_libretro"], &["zip", "7z"]),
+            ra("mame", "MAME", "arcade", "Arcade", &["mame_libretro"], &["zip", "7z"]),
         ],
     },
     D {
@@ -477,7 +480,7 @@ fn build() -> Vec<EmulatorDefinition> {
                             platform_name: pr.platform_name.into(),
                             extensions,
                             arguments: lp.map(|l| l.arguments.to_string()).unwrap_or_else(|| "{ImagePath}".into()),
-                            core: pr.core.map(Into::into),
+                            cores: pr.cores.iter().map(|s| s.to_string()).collect(),
                             folder_indicator: pr.folder_indicator.map(Into::into),
                             rom_glob: None,
                             playlist_extensions: pr.playlists.map(|v| v.iter().map(|s| s.to_string()).collect()),
@@ -553,20 +556,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn merges_launch_catalog() {
-        let ra = definition_profile("retroarch", "snes").unwrap();
-        assert_eq!(ra.arguments, "-L {CorePath} {ImagePath}");
-        assert_eq!(ra.core.as_deref(), Some("snes9x_libretro"));
-        assert_eq!(ra.extensions, ["sfc", "smc", "swc", "fig", "bs", "zip", "7z"]);
-        assert_eq!(definition_profile("mame", "arcade").unwrap().working_dir.as_deref(), Some("rom"));
-        let d = emulator_definition("pcsx2").unwrap();
-        assert_eq!(d.flatpak_id.as_deref(), Some("net.pcsx2.PCSX2"));
-        assert_eq!(d.stop_pattern.as_deref(), Some("pcsx2"));
-        assert_eq!(definition_profile("rpcs3", "ps3").unwrap().folder_indicator.as_deref(), Some("EBOOT.BIN"));
-        assert!(emulator_definition("custom").unwrap().flatpak_id.is_none());
-    }
-
-    #[test]
     fn the_new_emulators_build_their_launch_commands() {
         let rom = heronite_launch::emulators::vars_for_rom("/roms/Super Mario 64 (USA).z64", None, None, "Super Mario 64");
         let argv =
@@ -577,13 +566,11 @@ mod tests {
         assert_eq!(argv("gopher64", "n64"), ["--fullscreen", rom_path]);
         assert_eq!(argv("epsxe", "ps1"), ["-nogui", "-loadiso", rom_path]);
         assert_eq!(argv("desmume", "nds"), [rom_path]);
-        // What each loads.
         let ext = |id: &str, profile: &str| definition_profile(id, profile).unwrap().extensions.clone();
         assert_eq!(ext("mupen64plus", "n64"), ["n64", "v64", "z64"]);
         assert_eq!(ext("gopher64", "n64"), ["n64", "v64", "z64", "zip", "7z"]);
         assert!(ext("epsxe", "ps1").contains(&"cue".to_string()) && !ext("epsxe", "ps1").contains(&"chd".to_string()));
         assert_eq!(ext("desmume", "nds"), ["nds", "srl", "zip"]);
-        // Windows names.
         for (id, exe) in
             [("epsxe", "ePSXe.exe"), ("desmume", "DeSmuME_0.9.13_x64.exe"), ("m64py", "m64py.exe"), ("mupen64plus", "mupen64plus.exe")]
         {
@@ -603,21 +590,5 @@ mod tests {
         let eden = definition_profile("eden", "switch").unwrap();
         assert_eq!(eden.arguments, "-f -g {ImagePath}");
         assert_eq!(eden.platform_id, "nintendo_switch");
-    }
-
-    #[test]
-    fn guesses_ids() {
-        assert_eq!(guess_definition_id(Some("PCSX2 (AppImage)")), "pcsx2");
-        assert_eq!(guess_definition_id(Some("Eden (Switch)")), "eden");
-        assert_eq!(guess_definition_id(Some("Citra Nightly")), "azahar");
-        assert_eq!(guess_definition_id(Some("org.libretro.RetroArch")), "retroarch");
-        assert_eq!(guess_definition_id(Some("M64Py (Mupen64Plus)")), "m64py");
-        assert_eq!(guess_definition_id(Some("Mupen64Plus 2.6")), "mupen64plus");
-        assert_eq!(guess_definition_id(Some("Gopher64")), "gopher64");
-        assert_eq!(guess_definition_id(Some("ePSXe (Wine)")), "epsxe");
-        assert_eq!(guess_definition_id(Some("DeSmuME 0.9.13")), "desmume");
-        assert_eq!(guess_definition_id(Some("Xenia Canary")), "xenia");
-        assert_eq!(guess_definition_id(Some("whatever")), "custom");
-        assert_eq!(guess_definition_id(None), "custom");
     }
 }

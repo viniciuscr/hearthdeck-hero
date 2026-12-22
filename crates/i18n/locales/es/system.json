@@ -135,7 +135,7 @@
   "Updating EOS Overlay": "Actualizando EOS Overlay",
   "Updating {titles} in the background": "Actualizando {titles} en segundo plano",
   "Values new games start with": "Valores iniciales de juegos nuevos",
-  "What new games start with. To change a game you already have, open its own settings.": "Los valores con los que empiezan los juegos nuevos. Para cambiar un juego que ya tienes, abre sus propios ajustes.",
+  "What new games start with. To change a game you already have, open its own settings. Steam games start with their launch options in Steam, which their own settings change.": "Los valores con los que empiezan los juegos nuevos. Para cambiar un juego que ya tienes, abre sus propios ajustes. Los juegos de Steam empiezan con sus opciones de lanzamiento de Steam, que cambian sus propios ajustes.",
   "Verifying": "Verificando",
   "Version, data folders, system": "Versión, carpetas de datos, sistema",
   "What the Collection shows: hidden games, favourites and recent games.": "Lo que muestra la Colección: juegos ocultos, favoritos y juegos recientes.",
@@ -185,7 +185,7 @@
   "Restart": "Reiniciar",
   "Shut down": "Apagar",
   "Quit Heronite": "Salir de Heronite",
-  "Power": "Energía",
+  "Power & exit": "Energía y salida",
   "Restart the computer?": "¿Reiniciar el equipo?",
   "Shut down the computer?": "¿Apagar el equipo?",
   "session|Log out": "Cerrar sesión",
@@ -251,7 +251,7 @@
   "Start them here, without {launcher}": "Iniciarlos aquí, sin {launcher}",
   "Turned off, {launcher} starts them, as it does now.": "Desactivado, {launcher} los inicia, como ahora.",
   "Bring in the games that are not installed": "Traer los juegos que no están instalados",
-  "They show as not installed, with their covers, play time and rating.": "Aparecen como no instalados, con sus portadas, tiempo de juego y valoración.",
+  "They show as not installed, with their details, covers, status, play time and rating.": "Aparecen como no instalados, con sus detalles, portadas, estado, tiempo de juego y valoración.",
   "Bring in its Steam, Epic, GOG and other store games": "Traer sus juegos de Steam, Epic, GOG y otras tiendas",
   "Their store's app starts them, or {launcher} when it is the only way. A game you also have from its store here shows twice.": "La app de su tienda los inicia, o {launcher} cuando es la única forma. Un juego que también tienes desde su tienda aquí aparece dos veces."
 }

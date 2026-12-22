@@ -1,5 +1,3 @@
-//! Install and update requests, queue control and the download manager's events.
-
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
@@ -24,12 +22,10 @@ use serde_json::Value;
 use super::connectivity::{self, Check};
 use super::{library_entry, Downloads, DownloadsEvent, InstallRequest, QueueState};
 
-/// Reports kept for the speed chart (legendary, gogdl and nile report about
-/// once a second: about a minute and a half).
+/// Reports kept for the speed chart (legendary, gogdl and nile report about once a second: about a minute and a half).
 const SPEED_SAMPLES: usize = 90;
 
 impl Downloads {
-    /// Where the game is in the queue.
     pub fn queue_state(&self, app_name: &str) -> Option<QueueState> {
         let (index, _) = self.queued(app_name)?;
         Some(match (index, self.snapshot.state) {
@@ -39,9 +35,7 @@ impl Downloads {
         })
     }
 
-    /// What the queued downloads (all but `except`'s) still have to bring:
-    /// `(install path, bytes)`, for the install dialogs' free space. The
-    /// queue keeps download sizes, so this errs on the low side.
+    /// What the queued downloads (all but `except`'s) still have to bring: `(install path, bytes)`, for the install dialogs' free space.
     pub fn queued_needs(&self, except: &str) -> Vec<(String, f64)> {
         self.snapshot
             .queue
@@ -59,9 +53,7 @@ impl Downloads {
         self.snapshot.state == DmState::Running
     }
 
-    /// The app is quitting: pauses the queue the way the Pause button does
-    /// (the element stays queued and resumes at the next start). Does not
-    /// block; see [`queue_idle`](Self::queue_idle).
+    /// The app is quitting: pauses the queue the way the Pause button does (the element stays queued and resumes at the next start).
     pub fn pause_for_shutdown(&mut self) {
         self.manager.pause_for_shutdown();
     }
@@ -86,6 +78,7 @@ impl Downloads {
                 }
                 self.speed.1.push_back(progress.down_speed as f32);
                 self.progress.insert(app_name, progress);
+                self.tell_extensions(true, cx);
             }
             DmEvent::Changed => {
                 self.snapshot = self.manager.snapshot();
@@ -94,6 +87,8 @@ impl Downloads {
                 if !alive.contains(self.speed.0.as_str()) {
                     self.speed = Default::default();
                 }
+                self.ext_pause.on_state(self.snapshot.state);
+                self.tell_extensions(false, cx);
             }
             DmEvent::Finished { element, error } => {
                 let title = element.params.title();
@@ -137,7 +132,8 @@ impl Downloads {
                             self.auto_failed.insert(element.params.app_name.clone());
                         }
                         let why = error.unwrap_or_default();
-                        let legendary = !matches!(element.params.runner.as_str(), "gog" | "nile" | "itch");
+                        // A store extension's download ("sideload") is not legendary's either.
+                        let legendary = !matches!(element.params.runner.as_str(), "gog" | "nile" | "itch" | "sideload");
                         if legendary && heronite_epic::session::legendary_expired(&why) && !self.account.expired {
                             // Its message says what to do; the history keeps legendary's.
                             self.mark_expired(None, cx);
@@ -176,9 +172,7 @@ impl Downloads {
         cx.notify();
     }
 
-    /// Queues an install (and its DLCs) the way Heroic's `install` handler
-    /// does. GOG installs the chosen DLCs with the game (gogdl takes them
-    /// along); Epic DLCs are elements of their own.
+    /// Queues an install (and its DLCs) the way Heroic's `install` handler does.
     pub fn queue_install(&mut self, req: InstallRequest, cx: &mut Context<Self>) {
         let manager = self.manager.clone();
         let data_paths = self.data_paths.clone();
@@ -207,6 +201,7 @@ impl Downloads {
                         size: req.size.clone(),
                         ignore_free_space: req.ignore_free_space,
                         build: req.build.clone(),
+                        upload: req.upload,
                         ..Default::default()
                     };
                     add_install(&manager, &data_paths, base);
@@ -220,6 +215,20 @@ impl Downloads {
             .ok();
         })
         .detach();
+    }
+
+    /// Install of a store extension's game whose plan is a `download`:
+    /// Heronite downloads its ROM as a job of the queue
+    /// ([`crate::services::extensions::run_download_job`]).
+    pub fn queue_store_download(&mut self, game: &heronite_data::CollectionGame, cx: &mut Context<Self>) {
+        if self.queued(&game.app_name).is_some() {
+            self.toast(cx, tr!("{title} is already in the download queue", title = game.title.clone()), false);
+            return;
+        }
+        let Some(params) = crate::services::extensions::queue_element(game) else { return };
+        let manager = self.manager.clone();
+        cx.background_spawn(async move { manager.add(DmElement::new(ElementKind::Install, params)) }).detach();
+        self.toast(cx, tr!("Added to the download queue"), false);
     }
 
     /// `updateGame`: queues an update of an installed game (any store).
@@ -255,15 +264,16 @@ impl Downloads {
         self.toast(cx, tr!("Update added to the download queue"), false);
     }
 
-    /// The user's pause: it also holds after a restart (the connection's and
-    /// the shutdown's pauses do not).
+    /// The user's pause: it also holds after a restart (the connection's and the shutdown's pauses do not).
     pub fn pause(&mut self) {
         self.offline.release();
+        self.ext_pause.forget();
         self.manager.pause_by_user();
     }
 
     pub fn resume(&mut self) {
         self.offline.release();
+        self.ext_pause.forget();
         self.manager.resume();
     }
 
@@ -347,8 +357,7 @@ impl Downloads {
         self.toast(cx, text, error);
     }
 
-    /// At start: a queue left from the last run waits for the network instead
-    /// of failing its first element.
+    /// At start: a queue left from the last run waits for the network instead of failing its first element.
     pub(super) fn start_queue_when_online(&mut self, cx: &mut Context<Self>) {
         // A queue the user paused stays paused (and needs no network check).
         if self.snapshot.queue.is_empty() || self.manager.is_user_paused() {
@@ -397,8 +406,7 @@ impl Downloads {
         self.manager.clear_finished_item(app_name);
     }
 
-    /// Queues a failed install or update of the history again, with what it
-    /// was queued with (an install brings its DLCs again).
+    /// Queues a failed install or update of the history again, with what it was queued with (an install brings its DLCs again).
     pub fn retry(&mut self, app_name: &str, cx: &mut Context<Self>) {
         let Some(el) = self.snapshot.finished.iter().find(|e| e.params.app_name == app_name).cloned() else { return };
         if self.queued(app_name).is_some() {
@@ -426,9 +434,7 @@ impl Downloads {
         self.toast(cx, tr!("Added to the download queue"), false);
     }
 
-    /// Installs one owned DLC of an installed game into the game's folder
-    /// (Heroic's `DLC` row: a normal install of the DLC with the base game's
-    /// path and platform, no components of its own).
+    /// Installs one owned DLC of an installed game into the game's folder (Heroic's `DLC` row: a normal install of the DLC with the base game's path and platform, no components of its own).
     pub fn install_dlc(&mut self, dlc_info: Value, base_path: &str, platform: &str, size: Option<String>, cx: &mut Context<Self>) {
         self.queue_install(
             InstallRequest {
@@ -443,14 +449,14 @@ impl Downloads {
                 wine_version: None,
                 ignore_free_space: false,
                 build: None,
+                upload: None,
             },
             cx,
         );
     }
 }
 
-/// Queues an install and, for Epic, its DLCs as elements of their own (GOG
-/// installs the chosen DLCs with the game: gogdl takes them along).
+/// Queues an install and, for Epic, its DLCs as elements of their own (GOG installs the chosen DLCs with the game: gogdl takes them along).
 fn add_install(manager: &DownloadManager, data_paths: &DataPaths, mut base: InstallParams) {
     if base.runner == "nile" {
         // The folder nile creates, which "Stop, delete files" deletes.
@@ -458,6 +464,13 @@ fn add_install(manager: &DownloadManager, data_paths: &DataPaths, mut base: Inst
         let folder = heronite_amazon::ops::install_folder_name(title.as_deref(), &base.app_name);
         if let Some(info) = base.game_info.as_object_mut() {
             info.insert("folder_name".into(), Value::String(folder));
+        }
+    }
+    if base.runner == "itch" {
+        // butler names the folder and its job deletes an unfinished one. This one is of the game's other installed file:
+        // "Stop, delete files" must not reach it.
+        if let Some(info) = base.game_info.as_object_mut() {
+            info.remove("folder_name");
         }
     }
     manager.add(DmElement::new(ElementKind::Install, base.clone()));
@@ -479,9 +492,7 @@ fn add_install(manager: &DownloadManager, data_paths: &DataPaths, mut base: Inst
     }
 }
 
-/// Locates the element's tool (legendary, gogdl or nile; itch.io's job finds
-/// butler itself) when it runs (cheap
-/// to create, and picks up a binary changed in the settings).
+/// Locates the element's tool (legendary, gogdl or nile; itch.io's job finds butler itself) when it runs (cheap to create, and picks up a binary changed in the settings).
 pub(super) struct LazyJob {
     pub(super) data_paths: DataPaths,
 }
@@ -500,6 +511,10 @@ impl Job for LazyJob {
                 Err(err) => failed(err),
             },
             "itch" => heronite_itch::ops::ItchJob { paths }.run(element, cancel, on_progress),
+            // A store extension's game: Heronite downloads the file its plan names.
+            crate::services::extensions::STORE_RUNNER => {
+                crate::services::extensions::run_download_job(&paths, element, cancel, on_progress)
+            }
             _ => match Legendary::locate(&paths) {
                 Ok(legendary) => LegendaryJob { data_paths: paths, legendary }.run(element, cancel, on_progress),
                 Err(err) => failed(err),
