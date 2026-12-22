@@ -1,7 +1,8 @@
 //! mpv command construction and supervision.
 //!
-//! `--` ends option parsing, only http(s) streams are accepted, and the IPC
-//! socket lives in a private `0700` directory. mpv itself keeps the screen
+//! Only http(s) streams are accepted. The IPC socket and the stream's address live
+//! in a private `0700` directory: the address may carry the person's token, and any
+//! program can read a command line. mpv itself keeps the screen
 //! awake (`--stop-screensaver` defaults to yes).
 
 use std::path::Path;
@@ -103,9 +104,10 @@ fn settle(observed: bool, success: bool, stopped: bool, outcome: PlaybackOutcome
     bail!("the player could not open this stream. Try another one.")
 }
 
-/// `--` ends option parsing; the URL must fit its origin (https remotely, a
-/// loopback service locally).
-pub fn mpv_arguments(request: &PlayRequest, ipc_socket: &Path) -> Result<Vec<String>> {
+/// The playlist mpv opens the stream from. The URL must fit its origin (https
+/// remotely, a loopback service locally); a parsed URL holds no line break, so it is
+/// one entry.
+pub fn playlist(request: &PlayRequest) -> Result<String> {
     if !request.origin.allows(&request.url) {
         let expected = match request.origin {
             StreamOrigin::Remote => "an https URL",
@@ -113,9 +115,11 @@ pub fn mpv_arguments(request: &PlayRequest, ipc_socket: &Path) -> Result<Vec<Str
         };
         bail!("refusing a stream that is not {expected}: {}://{}", request.url.scheme(), request.url.host_str().unwrap_or("?"));
     }
-    if request.url.as_str().starts_with('-') {
-        bail!("refusing a stream URL that looks like an option");
-    }
+    Ok(format!("#EXTM3U\n{}\n", request.url))
+}
+
+/// mpv's options. The address is never among them: it is in `playlist`.
+pub fn mpv_arguments(request: &PlayRequest, ipc_socket: &Path, playlist: &Path) -> Vec<String> {
     // mpv's own default is `--hwdec=no`, so every stream was decoded on the CPU.
     // `auto-safe` asks for a hardware decoder where the machine has one and
     // falls back to software where it has none; on mpv 0.38+ it is mpv's plain
@@ -135,9 +139,8 @@ pub fn mpv_arguments(request: &PlayRequest, ipc_socket: &Path) -> Result<Vec<Str
     if let Some(title) = &request.title {
         args.push(format!("--title={title}"));
     }
-    args.push("--".to_owned());
-    args.push(request.url.to_string());
-    Ok(args)
+    args.push(format!("--playlist={}", playlist.display()));
+    args
 }
 
 #[cfg(unix)]
@@ -152,7 +155,7 @@ mod unix {
     use anyhow::{Context, Result};
     use serde_json::Value;
 
-    use super::{mpv_arguments, settle, PlayClock, PlayRequest, PlaybackOutcome, REPORT_EVERY};
+    use super::{mpv_arguments, playlist, settle, PlayClock, PlayRequest, PlaybackOutcome, REPORT_EVERY};
 
     /// `mpv` on `PATH`.
     pub fn find_mpv() -> Option<PathBuf> {
@@ -176,7 +179,8 @@ mod unix {
     pub struct MpvSession {
         child: Child,
         ipc: Option<MpvIpc>,
-        /// Held for its drop: a `TempDir` removes the IPC folder.
+        /// Held for its drop: a `TempDir` removes the folder with the socket and the
+        /// address.
         _dir: tempfile::TempDir,
         position_ms: u64,
         duration_ms: u64,
@@ -191,10 +195,11 @@ mod unix {
             // name, so a same-user process cannot pre-plant it as a symlink.
             let dir = tempfile::Builder::new().prefix("hearthdeck-mpv-").tempdir()?;
             let socket = dir.path().join("mpv.sock");
-            let mut args = mpv_arguments(request, &socket)?;
+            let list = dir.path().join("stream.m3u");
+            std::fs::write(&list, playlist(request)?)?;
+            let mut args = mpv_arguments(request, &socket, &list);
             if gamepad {
-                let at = args.len().saturating_sub(2);
-                args.insert(at, "--input-gamepad=yes".to_owned());
+                args.push("--input-gamepad=yes".to_owned());
             }
             let mut cmd = Command::new(mpv);
             cmd.args(&args);
@@ -381,18 +386,23 @@ mod tests {
     }
 
     #[test]
-    fn the_url_comes_after_the_option_terminator() {
+    fn the_address_is_in_the_private_playlist_and_not_in_the_options() {
         let request = PlayRequest {
-            url: Url::parse("http://127.0.0.1:11470/hash/0").unwrap(),
+            url: Url::parse("http://127.0.0.1:11470/hash/0?token=secret").unwrap(),
             origin: StreamOrigin::LocalService,
             start_ms: Some(65_500),
             title: Some("A Film".into()),
             quality: Quality::Best,
         };
-        let args = mpv_arguments(&request, Path::new("/tmp/ipc")).unwrap();
-        let dash = args.iter().position(|arg| arg == "--").unwrap();
-        assert_eq!(dash, args.len() - 2);
-        assert_eq!(args.last().unwrap(), "http://127.0.0.1:11470/hash/0");
+        let args = mpv_arguments(&request, Path::new("/tmp/ipc"), Path::new("/tmp/list"));
+        assert!(args.iter().all(|arg| !arg.contains("secret")), "anyone can read a command line: {args:?}");
+        assert!(args.contains(&"--playlist=/tmp/list".to_owned()));
+        assert_eq!(
+            playlist(&request).unwrap(),
+            "#EXTM3U
+http://127.0.0.1:11470/hash/0?token=secret
+"
+        );
         assert!(args.contains(&"--start=65.500".to_owned()));
     }
 
@@ -405,14 +415,14 @@ mod tests {
             title: None,
             quality,
         };
-        let capped = mpv_arguments(&request(Quality::AtMost(1080)), Path::new("/tmp/ipc")).unwrap();
+        let capped = mpv_arguments(&request(Quality::AtMost(1080)), Path::new("/tmp/ipc"), Path::new("/tmp/list"));
         let format = capped.iter().find(|arg| arg.starts_with("--ytdl-format=")).expect("a capped stream asks yt-dlp for a format");
         assert!(format.contains("[height<=1080]"), "full HD at most: {format}");
         assert!(
             format.contains("bestvideo[height<=1080][vcodec^=avc1]"),
             "H.264 first, which nearly every GPU decodes in hardware: {format}"
         );
-        let best = mpv_arguments(&request(Quality::Best), Path::new("/tmp/ipc")).unwrap();
+        let best = mpv_arguments(&request(Quality::Best), Path::new("/tmp/ipc"), Path::new("/tmp/list"));
         assert!(best.iter().all(|arg| !arg.starts_with("--ytdl-format")), "a film is not capped: {best:?}");
     }
 
@@ -425,7 +435,7 @@ mod tests {
             title: None,
             quality: Quality::Best,
         };
-        let args = mpv_arguments(&request, Path::new("/tmp/ipc")).unwrap();
+        let args = mpv_arguments(&request, Path::new("/tmp/ipc"), Path::new("/tmp/list"));
         assert!(args.contains(&"--hwdec=auto-safe".to_owned()), "software decoding is what stutters: {args:?}");
         assert!(args.contains(&"--fullscreen".to_owned()));
     }
@@ -439,7 +449,7 @@ mod tests {
             title: None,
             quality: Quality::Best,
         };
-        assert!(mpv_arguments(&request, Path::new("/tmp/ipc")).is_err());
+        assert!(playlist(&request).is_err());
     }
 
     #[test]
@@ -452,7 +462,7 @@ mod tests {
                 title: None,
                 quality: Quality::Best,
             };
-            mpv_arguments(&request, Path::new("/tmp/ipc"))
+            playlist(&request)
         };
         assert!(args("https://debrid.example/film").is_ok());
         assert!(args("http://debrid.example/film").is_err());
@@ -468,7 +478,7 @@ mod tests {
                 title: None,
                 quality: Quality::Best,
             };
-            mpv_arguments(&request, Path::new("/tmp/ipc"))
+            playlist(&request)
         };
         assert!(args("http://127.0.0.1:11470/hash/0").is_ok());
         assert!(args("http://localhost:11470/hash/0").is_ok());

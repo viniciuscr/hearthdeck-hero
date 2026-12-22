@@ -1310,7 +1310,9 @@ Envelope, source `stremio-core`:
 
 ### 5. Playback
 
-- **Native only:** `mpv --fullscreen --input-ipc-server=<socket> --start=<seconds> -- <url>`.
+- **Native only:** `mpv --fullscreen --input-ipc-server=<socket> --start=<seconds> --playlist=<file>`.
+  The file holds the address, in the socket's private `0700` folder: an address may
+  carry a token, and a command line can be read by any program.
   Use `--` before the URL and a scheme allowlist (`http`, `https`); reject a URL
   that begins with `-`. IPC socket `0600` in a `0700` directory, owned by the
   app, unlinked on exit.
