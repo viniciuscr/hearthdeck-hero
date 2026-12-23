@@ -224,7 +224,6 @@ impl CollectionView {
             "smart" => self.in_smart(value, g),
             "store" => g.source_label == value,
             "platform" => self.organize().platform(g) == value,
-            "genre" => has_genre(g, value),
             // The games an extension published for `ext:<id>.<name>`.
             "ext" => ext_shelf_game_keys(source).contains(&g.key),
             _ => true,
