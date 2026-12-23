@@ -102,6 +102,11 @@ impl AnilistTracker<'_> {
         let entry = found.entry.as_ref();
         let write = match (watch, view) {
             (TrackedWatch::Watched, TrackedView::Movie) => Write::Save { status: "COMPLETED", progress: 1 },
+            // Counted differently there (a show listed as one long season): a guess
+            // would mark another season's episodes.
+            (TrackedWatch::Watched, TrackedView::Episode { .. }) if found.episodes.is_some_and(|total| total > 0 && number > total) => {
+                return Ok(Delivery::Unmatched(format!("AniList's entry has no episode {number}")));
+            }
             (TrackedWatch::Watched, TrackedView::Episode { .. }) => {
                 // A watch never moves progress backwards: replaying episode 3
                 // of a show at episode 10 leaves the list alone — whatever the

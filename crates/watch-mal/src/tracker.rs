@@ -126,6 +126,11 @@ impl<'a> MalTracker<'a> {
     /// already that or more, and the entry is completed when that was the last.
     fn watched_episode(&self, anime: u64, number: u32) -> std::result::Result<Delivery, Stop> {
         let found = self.read(anime)?;
+        // Counted differently there (a show listed as one long season): a guess
+        // would mark another season's episodes.
+        if found.num_episodes > 0 && number > found.num_episodes {
+            return Ok(Delivery::Unmatched(format!("MyAnimeList's entry has no episode {number}")));
+        }
         let current = found.watched();
         let entry = found.my_list_status.as_ref();
         let rewatching = entry.is_some_and(|entry| entry.is_rewatching);
