@@ -14,6 +14,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
+use chrono::NaiveDate;
 use serde::Deserialize;
 use url::Url;
 
@@ -113,18 +114,22 @@ impl<'a> MalTracker<'a> {
         match (&event.watch, &event.view) {
             (TrackedWatch::InProgress { .. }, _) => Err(Delivery::Unmatched("MyAnimeList keeps no positions".into()).into()),
             (TrackedWatch::Watched, TrackedView::Movie) => {
-                self.write(anime, &[("status", "completed"), ("num_watched_episodes", "1")])?;
+                // Finished there already: its date is the person's.
+                if self.read(anime)?.my_list_status.is_some_and(|entry| entry.status == "completed") {
+                    return Ok(Delivery::Delivered);
+                }
+                self.finish(anime, 1, event.day())?;
                 Ok(Delivery::Delivered)
             }
             (TrackedWatch::Unwatched, TrackedView::Movie) => self.unwatched_movie(anime),
-            (TrackedWatch::Watched, TrackedView::Episode { number, .. }) => self.watched_episode(anime, *number),
+            (TrackedWatch::Watched, TrackedView::Episode { number, .. }) => self.watched_episode(anime, *number, event.day()),
             (TrackedWatch::Unwatched, TrackedView::Episode { number, .. }) => self.unwatched_episode(anime, *number),
         }
     }
 
     /// Episode `number` was watched: the count becomes `number` unless it is
     /// already that or more, and the entry is completed when that was the last.
-    fn watched_episode(&self, anime: u64, number: u32) -> std::result::Result<Delivery, Stop> {
+    fn watched_episode(&self, anime: u64, number: u32, day: Option<NaiveDate>) -> std::result::Result<Delivery, Stop> {
         let found = self.read(anime)?;
         // Counted differently there (a show listed as one long season): a guess
         // would mark another season's episodes.
@@ -143,9 +148,21 @@ impl<'a> MalTracker<'a> {
             self.write(anime, &[("num_watched_episodes", &number.to_string())])?;
             return Ok(Delivery::Delivered);
         }
-        let status = if found.num_episodes > 0 && number >= found.num_episodes { "completed" } else { "watching" };
-        self.write(anime, &[("status", status), ("num_watched_episodes", &number.to_string())])?;
+        if found.num_episodes > 0 && number >= found.num_episodes {
+            self.finish(anime, number, day)?;
+        } else {
+            self.write(anime, &[("status", "watching"), ("num_watched_episodes", &number.to_string())])?;
+        }
         Ok(Delivery::Delivered)
+    }
+
+    /// Completes the entry, with the day it was finished when that is known. The
+    /// reference lists `finish_date` only in the answer; the endpoint takes it.
+    fn finish(&self, anime: u64, count: u32, day: Option<NaiveDate>) -> std::result::Result<(), Stop> {
+        let (count, day) = (count.to_string(), day.map(|day| day.to_string()));
+        let mut fields = vec![("status", "completed"), ("num_watched_episodes", count.as_str())];
+        fields.extend(day.as_deref().map(|day| ("finish_date", day)));
+        self.write(anime, &fields)
     }
 
     /// Episode `number` was un-marked. The count is a number, not a set: only
@@ -390,7 +407,14 @@ mod tests {
     fn the_last_episode_completes_the_entry() {
         let fake = Fake::with(WATCHING_3_OF_12);
         tracker(&fake).deliver(&event(episode(12), TrackedWatch::Watched)).unwrap();
-        assert_eq!(fake.seen()[1], "PUT /v2/anime/52991/my_list_status status=completed&num_watched_episodes=12");
+        let today = Utc::now().with_timezone(&chrono::Local).date_naive();
+        let put = "PUT /v2/anime/52991/my_list_status status=completed&num_watched_episodes=12";
+        assert_eq!(fake.seen()[1], format!("{put}&finish_date={today}"));
+
+        let undated = TrackEvent { at: TrackEvent::no_date(), ..event(episode(12), TrackedWatch::Watched) };
+        let fake = Fake::with(WATCHING_3_OF_12);
+        tracker(&fake).deliver(&undated).unwrap();
+        assert_eq!(fake.seen()[1], put, "a day nobody knows is not sent as today");
     }
 
     #[test]
@@ -412,8 +436,12 @@ mod tests {
     fn a_movie_is_completed_with_one_episode_and_goes_back_to_planned_when_unwatched() {
         let fake = Fake::with(NO_ENTRY);
         tracker(&fake).deliver(&event(TrackedView::Movie, TrackedWatch::Watched)).unwrap();
-        assert_eq!(fake.seen(), vec!["PUT /v2/anime/52991/my_list_status status=completed&num_watched_episodes=1"]);
-        let fake = Fake::with(r#"{"id":1,"num_episodes":1,"my_list_status":{"status":"completed","num_episodes_watched":1}}"#);
+        assert!(fake.seen()[1].starts_with("PUT /v2/anime/52991/my_list_status status=completed&num_watched_episodes=1&finish_date="));
+        const DONE: &str = r#"{"id":1,"num_episodes":1,"my_list_status":{"status":"completed","num_episodes_watched":1}}"#;
+        let fake = Fake::with(DONE);
+        tracker(&fake).deliver(&event(TrackedView::Movie, TrackedWatch::Watched)).unwrap();
+        assert_eq!(fake.seen().len(), 1, "finished there already: its date stays");
+        let fake = Fake::with(DONE);
         tracker(&fake).deliver(&event(TrackedView::Movie, TrackedWatch::Unwatched)).unwrap();
         assert_eq!(fake.seen()[1], "PUT /v2/anime/52991/my_list_status status=plan_to_watch&num_watched_episodes=0", "not deleted");
         assert_eq!(fake.seen().len(), 2);

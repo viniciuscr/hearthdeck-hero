@@ -158,6 +158,18 @@ impl TrackedTitle {
 }
 
 impl TrackEvent {
+    /// The [`TrackEvent::at`] of a watch nobody dated: how Simkl writes "I don't
+    /// remember when".
+    pub fn no_date() -> DateTime<Utc> {
+        DateTime::UNIX_EPOCH + chrono::Duration::seconds(1)
+    }
+
+    /// The day it happened on this machine's calendar, for a service that keeps
+    /// days; `None` when nobody knows.
+    pub fn day(&self) -> Option<chrono::NaiveDate> {
+        (self.at > Self::no_date()).then(|| self.at.with_timezone(&chrono::Local).date_naive())
+    }
+
     /// Whether `other` describes the same thing: the same title, the same episode
     /// (or the same film). The outbox folds those into the newest, so a
     /// half-watched event never survives a later finished one.

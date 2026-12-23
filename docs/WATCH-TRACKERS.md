@@ -174,6 +174,11 @@ read side needs the account's user id, which nothing else here does.
   other enabled trackers (`trackers::share`), except those known to have it. An
   anime tracker gets one write per entry, the furthest episode. No deliverer lowers
   what is there.
+- **With its own date.** A watch goes with the day it happened: per episode on Simkl,
+  as the finish date on AniList (`completedAt`) and MyAnimeList (`finish_date`),
+  only when the write finishes the entry and never over one finished there already.
+  With no known date Simkl gets its own "I don't remember" (1970) and the other two
+  get none (`TrackEvent::no_date`).
 
 ## When it runs
 

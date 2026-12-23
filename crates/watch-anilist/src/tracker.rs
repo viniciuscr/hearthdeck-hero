@@ -12,6 +12,7 @@
 //! `Retry`, carrying the wait AniList named.
 
 use anyhow::Result;
+use chrono::Datelike;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -27,6 +28,9 @@ const LOOKUP_FIELDS: &str = "id episodes format mediaListEntry{id status progres
 
 const SAVE: &str = "mutation($id:Int,$status:MediaListStatus,$progress:Int){\
 SaveMediaListEntry(mediaId:$id,status:$status,progress:$progress){id status progress}}";
+/// The same, for an entry this write finishes, with the day it was finished.
+const FINISH: &str = "mutation($id:Int,$status:MediaListStatus,$progress:Int,$day:FuzzyDateInput){\
+SaveMediaListEntry(mediaId:$id,status:$status,progress:$progress,completedAt:$day){id status progress}}";
 const DELETE: &str = "mutation($id:Int){DeleteMediaListEntry(id:$id){deleted}}";
 
 /// AniList as a tracker, over one signed-in account.
@@ -101,6 +105,8 @@ impl AnilistTracker<'_> {
         };
         let entry = found.entry.as_ref();
         let write = match (watch, view) {
+            // Finished there already: its date is the person's.
+            (TrackedWatch::Watched, TrackedView::Movie) if entry.is_some_and(|entry| entry.status == "COMPLETED") => Write::Nothing,
             (TrackedWatch::Watched, TrackedView::Movie) => Write::Save { status: "COMPLETED", progress: 1 },
             // Counted differently there (a show listed as one long season): a guess
             // would mark another season's episodes.
@@ -154,7 +160,17 @@ impl AnilistTracker<'_> {
             },
             (TrackedWatch::InProgress { .. }, _) => unreachable!("answered above"),
         };
-        self.apply(found.id, write)
+        // A rewatch that ends keeps the day it was first finished.
+        let rewatch = entry.is_some_and(|entry| entry.status == "REPEATING");
+        match (write, event.day()) {
+            (Write::Save { status: "COMPLETED", progress }, Some(day)) if *watch == TrackedWatch::Watched && !rewatch => {
+                let day = json!({ "year": day.year(), "month": day.month(), "day": day.day() });
+                let variables = json!({ "id": found.id, "status": "COMPLETED", "progress": progress, "day": day });
+                graphql(self.http, Some(&self.token), FINISH, &variables)?;
+                Ok(Delivery::Delivered)
+            }
+            (write, _) => self.apply(found.id, write),
+        }
     }
 
     fn list(&self, change: &ListChange) -> Result<Delivery> {
@@ -351,7 +367,10 @@ mod tests {
     fn a_watched_film_is_completed_with_progress_one() {
         let fake = Fake::new(vec![found(Some(1), None), Reply::ok(SAVED)]);
         deliver(&fake, &event(anilist(21), TrackedView::Movie, TrackedWatch::Watched));
-        assert_eq!(fake.variables(1), json!({"id": 21, "status": "COMPLETED", "progress": 1}));
+        let today = Utc::now().with_timezone(&chrono::Local).date_naive();
+        let day = json!({"year": today.year(), "month": today.month(), "day": today.day()});
+        assert_eq!(fake.variables(1), json!({"id": 21, "status": "COMPLETED", "progress": 1, "day": day}));
+        assert!(fake.query(1).contains("completedAt:$day"));
     }
 
     #[test]

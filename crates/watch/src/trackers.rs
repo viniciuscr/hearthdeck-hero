@@ -730,7 +730,8 @@ fn event_of_session(session: &WatchSession) -> Option<TrackEvent> {
     } else {
         TrackedView::Movie
     };
-    let at: DateTime<Utc> = session.ended_at;
+    // Dated by when it was learned is not dated: said as that, not as today.
+    let at = if session.undated && session.imported_at == Some(session.ended_at) { TrackEvent::no_date() } else { session.ended_at };
     let title = if session.name.trim().is_empty() { session.title.clone() } else { session.name.clone() };
     Some(TrackEvent {
         seq: 0,
@@ -1253,6 +1254,16 @@ mod tests {
         assert_eq!(owed(&file, "mal"), all);
         assert_eq!(owed(&file, "simkl"), [entry("anilist:21", 4)], "the rest came from there");
         assert!(file.backfills.is_empty());
+    }
+
+    #[test]
+    fn a_history_is_sent_with_its_own_dates_and_never_with_todays() {
+        let mut session = watched("tt1", 1, 1, "mal");
+        assert_eq!(event_of_session(&session).unwrap().at, session.ended_at);
+        session.undated = true;
+        assert!(event_of_session(&session).unwrap().day().is_some(), "an entry's one date is still its date");
+        session.ended_at = session.imported_at.unwrap();
+        assert_eq!(event_of_session(&session).unwrap().day(), None);
     }
 
     #[test]
