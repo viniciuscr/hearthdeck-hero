@@ -2206,6 +2206,79 @@ step_simkl() {
   fi
 }
 
+# The app reads both client ids below from their files (`crates/watch`,
+# `anilist_sign_in.rs` and `mal_sign_in.rs`), and the redirect address each is
+# registered with is the app's own listener (`loopback.rs`): keep them in step.
+step_anilist() {
+  section "AniList"
+  local user="$HD_APP_USER" home file client_id
+  home=$(home_or_default "$user")
+  file="$home/.config/$HD_DATA_DIR/anilist-client-id"
+  if [[ -s $file ]]; then
+    info "the AniList client id is already set ($file)"
+    return 0
+  fi
+  say "  AniList is an anime catalogue, and keeps the anime you watch in step. It"
+  say "  needs a client id for this app: anilist.co → Settings → Developer → Create"
+  say "  New Client, any name, with this exact Redirect URL:"
+  say "    http://localhost:47615/anilist"
+  say "  Give the ID, which is a number, not the secret. It is stored on this machine"
+  say "  only (0600). The person signs in later, in Settings → Watch → Accounts."
+  if ! prompt "AniList client id (empty to skip)" ""; then
+    warn "no terminal to ask for the client id: signing in to AniList stays off"
+    return 0
+  fi
+  client_id=$(printf '%s' "$REPLY" | tr -d '[:space:]')
+  if [[ -z $client_id ]]; then
+    note "no client id given: signing in to AniList stays off; re-run with --only anilist to set it later"
+    return 0
+  fi
+  # The app ignores anything but a number, so keeping it would only hide the mistake.
+  if [[ ! $client_id =~ ^[0-9]+$ ]]; then
+    warn "an AniList client id is a number (the long value is the secret): not saved; re-run with --only anilist"
+    return 0
+  fi
+  if write_secret "$user" "$file" <<<"$client_id"; then
+    info "the AniList client id is set for $user"
+  else
+    warn "could not write $file"
+  fi
+}
+
+step_mal() {
+  section "MyAnimeList"
+  local user="$HD_APP_USER" home file client_id
+  home=$(home_or_default "$user")
+  file="$home/.config/$HD_DATA_DIR/mal-client-id"
+  if [[ -s $file ]]; then
+    info "the MyAnimeList client id is already set ($file)"
+    return 0
+  fi
+  say "  MyAnimeList is an anime catalogue, and keeps the anime you watch in step. It"
+  say "  needs a client id for this app: myanimelist.net/apiconfig → Create ID, App"
+  say "  Type \"other\" (the app has no secret to send), with this exact App Redirect URL:"
+  say "    http://localhost:47615/mal"
+  say "  It is stored on this machine only (0600). The person signs in later, in"
+  say "  Settings → Watch → Accounts."
+  if ! prompt "MyAnimeList client id (empty to skip)" ""; then
+    warn "no terminal to ask for the client id: MyAnimeList stays off"
+    return 0
+  fi
+  client_id=$(printf '%s' "$REPLY" | tr -d '[:space:]')
+  if [[ -z $client_id ]]; then
+    note "no client id given: MyAnimeList stays off; re-run with --only mal to set it later"
+    return 0
+  fi
+  if [[ ! $client_id =~ ^[0-9a-fA-F]{32}$ ]]; then
+    warn "that is not 32 hexadecimal characters; saving it anyway"
+  fi
+  if write_secret "$user" "$file" <<<"$client_id"; then
+    info "the MyAnimeList client id is set for $user"
+  else
+    warn "could not write $file"
+  fi
+}
+
 step_lockdown() {
   section "Lockdown"
   local user="$HD_APP_USER"
@@ -2301,7 +2374,7 @@ preflight() {
 build_step_list() {
   local step candidate keep
   SELECTED=()
-  for step in user packages aur ludusavi app tmdb simkl mpv retroarch audio mounts session lockdown; do
+  for step in user packages aur ludusavi app tmdb simkl anilist mal mpv retroarch audio mounts session lockdown; do
     keep=1
     if [[ ${#ONLY[@]} -gt 0 ]]; then
       local matched=0
@@ -2336,6 +2409,8 @@ plan() {
   say "  session     tty1 autologin -> sway -> $HD_APP_BIN --console"
   say "  tmdb        this app's TMDB API key, asked once (free from themoviedb.org), kept 0600"
   say "  simkl       this app's Simkl client id, asked once (free from simkl.com), kept 0600"
+  say "  anilist     this app's AniList client id, asked once (free from anilist.co), kept 0600"
+  say "  mal         this app's MyAnimeList client id, asked once (free from myanimelist.net), kept 0600"
   if [[ $LOCKDOWN -eq 1 ]]; then
     say "  lockdown    $HD_APP_USER loses sudo at the end, if another admin exists"
   else
@@ -2465,7 +2540,7 @@ Options:
   -V, --version             print the bootstrap version
 
 Steps, in order:
-  user packages aur ludusavi app tmdb simkl mpv retroarch audio mounts session lockdown
+  user packages aur ludusavi app tmdb simkl anilist mal mpv retroarch audio mounts session lockdown
 
 Examples:
   sudo bash bootstrap.sh --dry-run

@@ -54,6 +54,8 @@ names, comma separated (`--only app,retroarch`, `--skip audio,mounts`).
 | `mounts` | Offers the unmounted filesystems it finds (or takes `--mount UUID=<uuid>=/path`) and adds them to fstab with `nofail` and `x-systemd.automount` | `/etc/fstab`, `/mnt/…` |
 | `tmdb` | Asks for this app's TMDB API key (free from themoviedb.org → Settings → API → Developer) and the optional v4 read token, and stores both 0600; each is skipped when its file already has one | `~/.config/hearthdeck/tmdb-api-key`, `~/.config/hearthdeck/tmdb-access-token` |
 | `simkl` | Asks for this app's Simkl client id (free from simkl.com → Apps → Developers; an AUTH V2 *TV, devices & command line* app) and stores it 0600; skipped when the file already has one | `~/.config/hearthdeck/simkl-client-id` |
+| `anilist` | Asks for this app's AniList client id (free from anilist.co → Settings → Developer; a number) and stores it 0600; skipped when the file already has one | `~/.config/hearthdeck/anilist-client-id` |
+| `mal` | Asks for this app's MyAnimeList client id (free from myanimelist.net/apiconfig; App Type *other*) and stores it 0600; skipped when the file already has one | `~/.config/hearthdeck/mal-client-id` |
 | `session` | Disables display managers (asks first), turns `seatd` off, writes the sway kiosk session, makes the account's shell bash (the kiosk block is a bash profile), enables tty1 autologin and adds the kiosk block to the account's profile | `/etc/systemd/system/getty@tty1.service.d/autologin.conf`, `~/.config/hearthdeck-session/sway.conf`, `~/.config/hearthdeck-session/console.sh`, `~/.bash_profile`, `~/.hushlogin` |
 | `lockdown` | Takes the console account out of `wheel`, but only when another account can still administer the machine | `/etc/group` |
 
@@ -473,3 +475,19 @@ and the person's part is a code approved from the TV:
   rides out a network fault, and gives up when the code's fifteen minutes are
   gone. The tokens are kept in `~/.config/hearthdeck/simkl-auth.json` (0600).
 - **Skipping it**: answer empty. Simkl stays off; everything else works.
+
+## AniList and MyAnimeList client ids
+
+The two anime sources, one step each. Both identify the *application* with a
+**client id**, which is not a secret; the person signs in afterwards from
+Settings → Watch → Accounts.
+
+| | AniList (`--only anilist`) | MyAnimeList (`--only mal`) |
+|---|---|---|
+| Where to get it | anilist.co → Settings → Developer → **Create New Client** | myanimelist.net/apiconfig → **Create ID**, App Type **other** |
+| Redirect URL, exactly | `http://localhost:47615/anilist` | `http://localhost:47615/mal` |
+| What to give | the **ID**, a number (anything else is refused: the app would ignore it) | the **Client ID**, 32 characters |
+| Where it goes (0600) | `~/.config/hearthdeck/anilist-client-id` | `~/.config/hearthdeck/mal-client-id` |
+
+The redirect address is the app's own listener, open only while someone signs
+in. Answer empty to skip either; everything else works.

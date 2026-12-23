@@ -72,6 +72,25 @@ run "$stubs"'
 ' >/dev/null 2>&1 || fail "an unwritable link stopped the run"
 [[ ! -e $scratch/system/share/app/file ]] || fail "root wrote through the link"
 
+# The anime client ids land where the app reads them, 0600, and are asked once.
+ask="$stubs"'
+  run_as() { shift; "$@"; }
+  prompt() { : >"$TEST_HOME.asked"; REPLY=$ANSWER; }
+  HD_APP_USER=$me; "step_$STEP"
+'
+ids="$home/.config/hearthdeck"
+STEP=anilist ANSWER=secretText run "$ask" >/dev/null 2>&1 || fail "step_anilist (status $?)"
+[[ ! -e $ids/anilist-client-id ]] || fail "an AniList id the app would ignore was saved"
+for pair in "anilist: 12345 :12345" "mal:0123456789abcdef0123456789abcdef:0123456789abcdef0123456789abcdef"; do
+  IFS=: read -r step answer want <<<"$pair"
+  STEP=$step ANSWER=$answer run "$ask" >/dev/null 2>&1 || fail "step_$step (status $?)"
+  [[ $(cat "$ids/$step-client-id") == "$want" ]] || fail "$step: the client id was not kept"
+  [[ $(stat -c %a "$ids/$step-client-id") == 600 ]] || fail "$step: others can read the client id"
+  rm -f -- "$home.asked"
+  STEP=$step ANSWER=9 run "$ask" >/dev/null 2>&1 || fail "step_$step again (status $?)"
+  [[ ! -e $home.asked ]] || fail "$step: asked again with the id already set"
+done
+
 # Lockdown counts only administrators who can log in.
 lockdown='
   user_in_group() { return 0; }
@@ -92,4 +111,4 @@ if lock L /bin/bash ""; then fail "an administrator without a password was count
 if lock P /usr/bin/nologin ""; then fail "an administrator without a shell was counted"; fi
 if lock P /bin/bash 1; then fail "an expired administrator was counted"; fi
 
-echo "bootstrap: the sudo rule is cleaned up, links are not followed, lockdown needs a working admin"
+echo "bootstrap: the sudo rule is cleaned up, links are not followed, the anime ids are kept, lockdown needs a working admin"
