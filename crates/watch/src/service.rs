@@ -186,7 +186,9 @@ mod tests {
     #[test]
     fn the_headless_runtime_is_tried_before_the_launcher() {
         let root = tempfile::tempdir().unwrap();
-        let launcher = package(root.path());
+        // The runtime is found through the launcher's real path, and Windows spells
+        // that one differently from the temp directory's.
+        let launcher = std::fs::canonicalize(package(root.path())).unwrap();
         // The packaged paths of the machine are listed too, so only the pair
         // that comes from this temp package is asserted.
         let found = launches_in(Some(OsStr::new("")), Some(launcher.as_os_str()));

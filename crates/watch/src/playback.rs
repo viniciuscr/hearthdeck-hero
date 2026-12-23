@@ -21,6 +21,7 @@ use heronite_watch_player::player::PlaybackOutcome;
 use heronite_watch_player::player::{MpvSession, PlayRequest};
 use heronite_watch_state::store;
 use heronite_watch_state::store::StoreCredentials;
+#[cfg(unix)]
 use url::Url;
 
 mod session;

@@ -360,7 +360,7 @@ pub fn redacted(url: &Url) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
     /// One request answered with `status` and a JSON body, over a real socket:
@@ -369,14 +369,30 @@ mod tests {
         answer_naming(status, &[], body)
     }
 
+    /// Reads one request to its last byte: closing a socket with some of it unread
+    /// resets the connection, and the client loses the answer.
+    fn read_request(socket: &std::net::TcpStream) {
+        let mut reader = BufReader::new(socket);
+        let mut length = 0;
+        let mut line = String::new();
+        while reader.read_line(&mut line).is_ok_and(|read| read > 0) && !line.trim_end().is_empty() {
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse().expect("a content length");
+                }
+            }
+            line.clear();
+        }
+        let _ = reader.read_exact(&mut vec![0; length]);
+    }
+
     /// The same, with headers on the answer: `Retry-After` on a 429.
     fn answer_naming(status: u16, headers: &'static [(&'static str, &'static str)], body: &'static str) -> Url {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
         let address = listener.local_addr().expect("the bound address");
         std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().expect("one request");
-            let mut request = [0u8; 2048];
-            let _ = socket.read(&mut request);
+            read_request(&socket);
             let extra: String = headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
             let response = format!(
                 "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}",

@@ -64,12 +64,14 @@ pub struct PlaybackOutcome {
 pub const REPORT_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Counts the time a playback moves, from the positions the player reports.
+#[cfg(any(unix, test))]
 #[derive(Debug, Default)]
 struct PlayClock {
     last: Option<(std::time::Instant, u64)>,
     played: std::time::Duration,
 }
 
+#[cfg(any(unix, test))]
 impl PlayClock {
     /// Longer than this between two answers is a player that stopped answering,
     /// not time anyone watched.
@@ -94,6 +96,7 @@ impl PlayClock {
 /// it would save a dead link as if it had been watched. mpv says a file could not
 /// be played with a failing status; one the person closed while it was loading is
 /// an empty outcome, which nothing records.
+#[cfg(any(unix, test))]
 fn settle(observed: bool, success: bool, stopped: bool, outcome: PlaybackOutcome) -> Result<PlaybackOutcome> {
     if observed {
         return Ok(outcome);
