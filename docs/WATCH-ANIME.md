@@ -374,8 +374,12 @@ Built (fork/main, 2026-12-06/07; anime metadata and rails added 2026-12-20):
 - **2026-12-23 — going on:** any series opens on the episode left part-way, else
   the next one to watch (`continuing::opens_on`), also when it was watched
   elsewhere. When an episode ends, the page goes on to the next with the pad on
-  Play; nothing starts by itself. Once everything out is watched, an anime whose
+  Play. Once everything out is watched, an anime whose
   show has another season gets a **Next: Season N** row, which opens it.
+- **2026-12-23 — autoplay:** off by default; one switch, in Settings → Watch and
+  on a series' page. The next episode counts down for 8 seconds on the launch
+  screen, and B calls it off. After four in a row it waits for Play. A season
+  never starts by itself.
 
 Left:
 

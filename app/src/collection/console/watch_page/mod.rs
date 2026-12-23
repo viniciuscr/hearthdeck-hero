@@ -302,6 +302,9 @@ const SEASON_ROW: usize = 1;
 /// The row that opens the show's next season, once this one is watched.
 const NEXT_SEASON: &str = "next-season";
 
+/// The switch that starts the next episode by itself, the one Settings has.
+const AUTOPLAY: &str = "autoplay-next";
+
 /// The season after `id` in its show, when each is a title of its own.
 fn season_after<'a>(entries: &'a [SeasonEntry], id: &str) -> Option<&'a SeasonEntry> {
     let here = entries.iter().position(|entry| entry.card.id == id)?;
@@ -1039,6 +1042,9 @@ impl CollectionView {
             let options = seasons.iter().map(|number| season_label(*number, None).into()).collect();
             rows.push(Row::choice("season", tr!("Season"), options, selection.season));
         }
+        if details.episodes.len() > 1 {
+            rows.push(Row::toggle(AUTOPLAY, tr!("Autoplay the next episode"), self.watch_autoplay()));
+        }
         // A tick means this episode was finished, taken from the per-episode
         // records: the resume pointer only says where playback starts, so it
         // cannot stand for "watched" (it moves to the next episode the moment
@@ -1059,9 +1065,10 @@ impl CollectionView {
     }
 
     /// An episode of `key` played to its end: the page goes on to the next one,
-    /// with the pad on Play, or to the row of the show's next season. Nothing
-    /// starts by itself.
-    pub(in crate::collection) fn watch_after_the_end(&mut self, key: &str, cx: &mut Context<Self>) {
+    /// with the pad on Play, or to the row of the show's next season. With
+    /// autoplay on the next episode counts down to its start, unless the play was
+    /// stopped (`may_start`); a season never starts by itself.
+    pub(in crate::collection) fn watch_after_the_end(&mut self, key: &str, may_start: bool, cx: &mut Context<Self>) {
         let Some(game) = self.lib.as_ref().and_then(|lib| lib.get(key)).cloned() else { return };
         let Some(details) = self.watch_details(key).filter(|details| !details.episodes.is_empty()) else { return };
         let id = crate::fork::watch::sources::id(&game);
@@ -1086,6 +1093,9 @@ impl CollectionView {
         self.watch_go_on_to(key, &details, episode.id.clone());
         self.console.game.list.focus = 0;
         self.console.game.list.reveal_focus();
+        if may_start && self.watch_count_down_to(&game, &episode.id, &label, cx) {
+            return;
+        }
         self.watch_notify(tr!("Next: {title}", title = label), false, cx);
     }
 
@@ -1107,7 +1117,8 @@ impl CollectionView {
         cx.notify();
     }
 
-    /// The sheet's rows: the primary action, the three marks and Full page.
+    /// The sheet's rows: the primary action, the three marks, a series' autoplay and
+    /// Full page.
     fn watch_sheet_rows(&mut self, game: &CollectionGame, details: Option<&TitleDetails>) -> Vec<Row> {
         let mut rows = if crate::fork::watch::sources::imported(game) {
             vec![Row::info("watch-unavailable", tr!("Playback"), not_present())]
@@ -1135,6 +1146,9 @@ impl CollectionView {
             }
             rows
         };
+        if details.is_some_and(|details| details.episodes.len() > 1) {
+            rows.push(Row::toggle(AUTOPLAY, tr!("Autoplay the next episode"), self.watch_autoplay()));
+        }
         // An extension's console widget for this title, above "Full page".
         rows.extend(self.console_widget_rows());
         rows.push(Row::action("full", tr!("Full page")).icon(Icon::OpenInNew));
@@ -1463,6 +1477,10 @@ impl CollectionView {
                 cx.notify();
                 true
             }
+            Outcome::Changed(id, Value::Toggle(on)) if id.as_ref() == AUTOPLAY => {
+                self.watch_set_autoplay(on, cx);
+                true
+            }
             Outcome::Changed(id, Value::Choice { index, .. }) if id.as_ref() == "season" => {
                 self.watch_change_season(&game, index, cx);
                 true
@@ -1549,6 +1567,10 @@ impl CollectionView {
                 cx.notify();
                 true
             }
+            Outcome::Changed(id, Value::Toggle(on)) if id.as_ref() == AUTOPLAY => {
+                self.watch_set_autoplay(on, cx);
+                true
+            }
             Outcome::Changed(id, Value::Choice { index, .. }) if id.as_ref() == "season" => {
                 self.watch_change_season(game, index, cx);
                 true
@@ -1590,6 +1612,10 @@ impl CollectionView {
                 Outcome::Activate(id) => {
                     self.watch_press_sheet(game, &id, cx);
                     cx.notify();
+                    true
+                }
+                Outcome::Changed(id, Value::Toggle(on)) if id.as_ref() == AUTOPLAY => {
+                    self.watch_set_autoplay(on, cx);
                     true
                 }
                 Outcome::Edge(Pad::B) => self.sheet_back(style, cx),

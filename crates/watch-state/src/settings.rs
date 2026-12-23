@@ -74,6 +74,10 @@ pub struct Settings {
     /// everything either way.
     #[serde(default = "hide_anime_by_default")]
     pub hide_anime: bool,
+    /// Starts a series' next episode by itself when one ends, after a countdown
+    /// that can be called off. The same switch is on the series' page.
+    #[serde(default)]
+    pub autoplay_next: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -125,6 +129,7 @@ impl Default for Settings {
             stop_service_when_done: true,
             hide_placeholders: false,
             hide_anime: hide_anime_by_default(),
+            autoplay_next: false,
             catalog_sources: catalogs_by_default(),
             metadata_sources: metadata_by_default(),
             home_rails: Vec::new(),
@@ -198,6 +203,15 @@ mod tests {
         assert!(!read(&app).hide_anime, "and keeps the choice");
         let stored: Value = json_store::read(&path(&app)).unwrap();
         assert_eq!(stored["hideAnime"], Value::Bool(false), "{stored}");
+    }
+
+    #[test]
+    fn nothing_plays_by_itself_until_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        assert!(!read(&app).autoplay_next);
+        update(&app, |settings| settings.autoplay_next = true).unwrap();
+        assert!(read(&app).autoplay_next);
     }
 
     #[test]

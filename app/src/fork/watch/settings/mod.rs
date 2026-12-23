@@ -503,6 +503,11 @@ pub fn render_sources(d: &mut SettingsPage, _window: &mut Window, cx: &mut Conte
             )
             .on_click(cx.listener(|d, _, _, cx| toggle_service(d, cx))),
         );
+        let autoplay = settings.autoplay_next;
+        card = card.child(
+            toggle_row("watch-autoplay", SharedString::from(tr!("Autoplay the next episode")), Some(autoplay_help()), autoplay)
+                .on_click(cx.listener(move |d, _, _, cx| set_autoplay(d, !autoplay, cx))),
+        );
         column = column
             .child(caption(tr!("Streams")))
             .child(sources_help(tr!(
@@ -1982,6 +1987,17 @@ fn set_stream_source(d: &mut SettingsPage, provider: &str, on: bool, cx: &mut Co
     cx.notify();
 }
 
+fn autoplay_help() -> &'static str {
+    tr!("A countdown comes first, and B calls it off. A series' page has the same switch.")
+}
+
+fn set_autoplay(d: &mut SettingsPage, on: bool, cx: &mut Context<SettingsPage>) {
+    change_settings(d, |settings| {
+        settings.autoplay_next = on;
+    });
+    cx.notify();
+}
+
 fn toggle_service(d: &mut SettingsPage, cx: &mut Context<SettingsPage>) {
     change_settings(d, |settings| {
         settings.stop_service_when_done = !settings.stop_service_when_done;
@@ -2229,6 +2245,7 @@ pub(crate) fn source_rows(d: &SettingsPage) -> Vec<Row> {
             rows.push(Row::toggle(SharedString::from(format!("watch-stream:{}", provider.id())), SharedString::from(provider.name()), on));
         }
         rows.push(Row::toggle("watch-service-stop", tr!("Stop the service after watching"), settings.stop_service_when_done));
+        rows.push(Row::toggle("watch-autoplay", tr!("Autoplay the next episode"), settings.autoplay_next).desc(autoplay_help()));
     }
 
     let catalogs = heronite_watch::catalog::sources();
@@ -2332,6 +2349,7 @@ pub(crate) fn source_apply(d: &mut SettingsPage, outcome: Outcome, _window: &mut
             let tracker = id.trim_start_matches("watch-tracker:").to_owned();
             set_tracker(d, &tracker, on, cx);
         }
+        Outcome::Changed(id, Value::Toggle(on)) if id == "watch-autoplay" => set_autoplay(d, on, cx),
         Outcome::Changed(id, Value::Toggle(on)) if id == "watch-hide-anime" => set_hide_anime(d, on, cx),
         Outcome::Activate(id) if id.as_ref() == "watch-addon-add" => add_addon_from_clipboard(d, cx),
         Outcome::Activate(id) if id.starts_with("watch-addon-remove:") => {

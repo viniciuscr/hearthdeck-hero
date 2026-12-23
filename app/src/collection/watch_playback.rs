@@ -201,6 +201,10 @@ pub(super) struct WatchPlayback {
     /// Play was pressed on a series whose episode list had not arrived (the
     /// desktop never opens the page that loads it): it plays with it.
     series_pending: Option<String>,
+    /// The next episode, counting down to start by itself.
+    up_next: Option<UpNext>,
+    /// How many episodes started by themselves since the last press on Play.
+    unattended: u32,
     /// The card of the grid on screen (the stills, Similar, Community) the pad
     /// is on.
     rail: usize,
@@ -225,6 +229,21 @@ pub(super) struct WatchPlayback {
     sheet_nav: ListNav,
 }
 
+/// An episode about to start by itself: of which title, and which one. A new one
+/// replaces it, so a countdown knows its own by comparing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UpNext {
+    key: String,
+    video: String,
+}
+
+/// The countdown before the next episode, in seconds.
+const UP_NEXT_SECONDS: u32 = 8;
+
+/// How many episodes may start by themselves in a row: past it the page waits
+/// for Play, or a night asleep would mark a whole season watched everywhere.
+const UNATTENDED: u32 = 4;
+
 /// A page changing season: the next title takes the last one's place, so the pad
 /// stays on the season row instead of starting the page over.
 struct Turning {
@@ -243,7 +262,7 @@ impl WatchPlayback {
 
     /// Whether a press waits for the streams or the details.
     pub(super) fn holds_a_play(&self) -> bool {
-        self.pending.is_some() || self.series_pending.is_some() || self.trailer_pending.is_some()
+        self.up_next.is_some() || self.pending.is_some() || self.series_pending.is_some() || self.trailer_pending.is_some()
     }
 
     /// The running session's stop flag.
@@ -253,6 +272,7 @@ impl WatchPlayback {
 
     /// Forgets every play that waits for an answer; a running one goes on.
     fn drop_held(&mut self) {
+        self.up_next = None;
         self.pending = None;
         self.series_pending = None;
         self.trailer_pending = None;
@@ -1009,7 +1029,65 @@ impl CollectionView {
             cx.notify();
             return;
         }
+        self.watch.playback.unattended = 0;
         self.watch_start_picked(game, video, cx);
+    }
+
+    /// Whether the next episode starts by itself (Settings → Watch, and the
+    /// switch on a series' page).
+    pub(super) fn watch_autoplay(&self) -> bool {
+        heronite_watch::settings::read(&self.app_paths).autoplay_next
+    }
+
+    pub(super) fn watch_set_autoplay(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Err(error) = heronite_watch::settings::update(&self.app_paths, |settings| settings.autoplay_next = on) {
+            log::warn!("watch settings: {error:#}");
+            self.watch_notify(format!("{error:#}"), true, cx);
+        }
+        cx.notify();
+    }
+
+    /// Counts down to `video`, called `label`, on the launch screen, then plays
+    /// it. Whatever calls a play off there (B, Cancel, leaving the page, another
+    /// press) calls this off too. `false` when the person has to press Play: the
+    /// switch is off, the page was left, or enough started by themselves.
+    pub(super) fn watch_count_down_to(&mut self, game: &CollectionGame, video: &str, label: &str, cx: &mut Context<Self>) -> bool {
+        let here = self.watch.playback.page.as_deref() == Some(game.key.as_str());
+        if !here || self.watch.playback.unattended >= UNATTENDED || !self.watch_autoplay() {
+            return false;
+        }
+        let next = UpNext { key: game.key.clone(), video: video.to_owned() };
+        // Found while it counts, so the episode starts when it ends.
+        self.watch_ensure_streams(game, Some(video), cx);
+        self.watch.playback.up_next = Some(next.clone());
+        let (game, label) = (game.clone(), label.to_owned());
+        cx.spawn(async move |this, cx| {
+            for left in (1..=UP_NEXT_SECONDS).rev() {
+                let counting = this
+                    .update(cx, |this, cx| {
+                        let counting = this.watch.playback.up_next.as_ref() == Some(&next);
+                        if counting {
+                            let step = tr!("Next: {title} · {seconds} s", title = label.as_str(), seconds = left).to_string();
+                            this.watch_loading_step(&game, &step, cx);
+                        }
+                        counting
+                    })
+                    .unwrap_or(false);
+                if !counting {
+                    return;
+                }
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+            }
+            this.update(cx, |this, cx| {
+                if this.watch.playback.up_next.take_if(|counting| *counting == next).is_some() {
+                    this.watch.playback.unattended += 1;
+                    this.watch_start_picked(&game, Some(&next.video), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+        true
     }
 
     /// [`Self::watch_play_picked`] without its second-press meaning: what an
@@ -1703,8 +1781,10 @@ impl CollectionView {
         cx: &mut Context<Self>,
     ) {
         self.playing.remove(app_name);
-        if self.watch.playback.running.as_ref().is_some_and(|running| running.key == key) {
-            self.watch.playback.running = None;
+        // Stopped from here, or by a quit: nothing may start after it.
+        let mut stopped = false;
+        if let Some(running) = self.watch.playback.running.take_if(|running| running.key == key) {
+            stopped = running.stop.load(Ordering::Relaxed);
         }
         // The service we started was for this session.
         self.watch_service_finished(cx);
@@ -1713,7 +1793,7 @@ impl CollectionView {
             // What the session left in the tracker outbox goes out now.
             Ok(Ok(outcome)) => {
                 if heronite_watch::continuing::ended(outcome.position_ms, outcome.duration_ms) {
-                    self.watch_after_the_end(key, cx);
+                    self.watch_after_the_end(key, !stopped, cx);
                 }
                 // The library takes in what was played: a finished title leaves
                 // Continue watching now, not at the next refresh.
