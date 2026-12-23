@@ -126,6 +126,10 @@ pub struct TitleDetails {
     /// `8.7`, as the source prints it.
     #[serde(default)]
     pub rating: Option<String>,
+    /// Whose score `rating` is, as the page names it (`IMDb`, `AniList`). The
+    /// registry fills it with the source's name when the source does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating_source: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
@@ -158,6 +162,10 @@ pub struct TitleDetails {
     pub poster: Option<String>,
     #[serde(default)]
     pub background: Option<String>,
+    /// `background` is a banner several times wider than tall (AniList's), good
+    /// only until a source has a picture shaped like a screen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background_is_banner: bool,
     #[serde(default)]
     pub logo: Option<String>,
     /// The stills a source knows (TMDB's backdrops), widest first: the film page
@@ -290,21 +298,32 @@ impl TitleDetails {
     /// are joined with the first of each id winning. `source` stays the first
     /// source that answered — the extras carry their own.
     pub fn merge(&mut self, other: TitleDetails) {
+        fn blank(value: &Option<String>) -> bool {
+            value.as_deref().is_none_or(|value| value.trim().is_empty())
+        }
         fn fill(mine: &mut Option<String>, theirs: Option<String>) {
-            let blank = mine.as_deref().is_none_or(|value| value.trim().is_empty());
-            if blank {
+            if blank(mine) {
                 *mine = theirs;
             }
         }
         fill(&mut self.year, other.year);
         fill(&mut self.released, other.released);
         fill(&mut self.runtime, other.runtime);
-        fill(&mut self.rating, other.rating);
+        // The score and whose it is travel together.
+        if blank(&self.rating) {
+            self.rating = other.rating;
+            self.rating_source = other.rating_source;
+        }
         fill(&mut self.description, other.description);
         fill(&mut self.awards, other.awards);
         fill(&mut self.series_status, other.series_status);
         fill(&mut self.poster, other.poster);
-        fill(&mut self.background, other.background);
+        // A banner gives way to a real background, whoever answered first.
+        let better = self.background_is_banner && !other.background_is_banner && !blank(&other.background);
+        if blank(&self.background) || better {
+            self.background = other.background;
+            self.background_is_banner = other.background_is_banner;
+        }
         fill(&mut self.logo, other.logo);
         for (mine, theirs) in [
             (&mut self.genres, other.genres),
@@ -318,9 +337,23 @@ impl TitleDetails {
             }
         }
         // One source's episode list is what the picker pages through, not two
-        // half-lists stitched together.
+        // half-lists stitched together. What the list lacks about an episode (a
+        // name, a still) comes from the other's record of that same episode.
         if self.episodes.is_empty() {
             self.episodes = other.episodes;
+        } else {
+            let mut known: std::collections::HashMap<String, Episode> =
+                other.episodes.into_iter().map(|episode| (episode.id.clone(), episode)).collect();
+            for episode in &mut self.episodes {
+                let Some(theirs) = known.remove(&episode.id) else { continue };
+                if episode.name.trim().is_empty() {
+                    episode.name = theirs.name;
+                }
+                fill(&mut episode.overview, theirs.overview);
+                fill(&mut episode.thumbnail, theirs.thumbnail);
+                fill(&mut episode.released, theirs.released);
+                fill(&mut episode.rating, theirs.rating);
+            }
         }
         // The same for trailers, and what the page's Trailer tab hangs on.
         if self.trailers.is_empty() {
@@ -444,6 +477,43 @@ mod merge_tests {
         assert_eq!(first.cast.len(), 1, "a list the first source gave is not replaced");
         let extras: Vec<(&str, &str)> = first.extras.iter().map(|fact| (fact.id.as_str(), fact.source.as_str())).collect();
         assert_eq!(extras, [("tagline", "tmdb"), ("awards", "cinemeta")], "extras are joined, the first of each id winning");
+    }
+
+    #[test]
+    fn a_banner_gives_way_and_a_score_keeps_its_owner() {
+        let some = |text: &str| Some(text.to_owned());
+        let mut first = TitleDetails {
+            background: some("banner"),
+            background_is_banner: true,
+            rating: some("8.5"),
+            rating_source: some("AniList"),
+            ..TitleDetails::default()
+        };
+        first.merge(TitleDetails { rating: some("8.4"), rating_source: some("Kitsu"), ..TitleDetails::default() });
+        assert_eq!(first.background.as_deref(), Some("banner"), "nothing better was offered");
+        first.merge(TitleDetails { background: some("wide"), ..TitleDetails::default() });
+        assert_eq!((first.background.as_deref(), first.background_is_banner), (Some("wide"), false));
+        first.merge(TitleDetails { background: some("other"), ..TitleDetails::default() });
+        assert_eq!(first.background.as_deref(), Some("wide"), "a real one is kept");
+        assert_eq!((first.rating.as_deref(), first.rating_source.as_deref()), (Some("8.5"), Some("AniList")));
+    }
+
+    #[test]
+    fn an_episode_is_completed_by_the_other_source_and_none_is_added() {
+        let episode = |id: &str, name: &str, still: Option<&str>| Episode {
+            id: id.into(),
+            season: 1,
+            number: 1,
+            name: name.into(),
+            thumbnail: still.map(str::to_owned),
+            ..Episode::default()
+        };
+        let mut first = TitleDetails { episodes: vec![episode("kitsu:1:1", "", None)], ..TitleDetails::default() };
+        first.merge(TitleDetails {
+            episodes: vec![episode("kitsu:1:1", "Pilot", Some("still")), episode("kitsu:1:2", "Second", None)],
+            ..TitleDetails::default()
+        });
+        assert_eq!(first.episodes, [episode("kitsu:1:1", "Pilot", Some("still"))]);
     }
 
     fn related(id: &str) -> Related {

@@ -30,6 +30,13 @@ const DESCRIPTOR: MetaDescriptor = MetaDescriptor { id: "anilist", name: "AniLis
 /// `recommendations` takes it as `perPage`; `relations` has no paging argument,
 /// so [`similar_of`] stops at it.
 const RAIL_SIZE: u32 = 12;
+/// How many characters name the cast, and how many staff are read for the few
+/// roles the page prints (AniList sends at most 25, the most relevant first).
+const CAST_SIZE: u32 = 10;
+const STAFF_SIZE: u32 = 25;
+/// How many themes the page prints, and how well one must fit (0 to 100).
+const THEMES: usize = 6;
+const THEME_FITS: u32 = 60;
 
 /// AniList as a metadata source. Stateless: the details cache keeps its answers.
 #[derive(Clone, Copy, Debug, Default)]
@@ -74,22 +81,29 @@ enum Wanted {
 /// The `Media` query looking one anime up by `argument` (`id:$id` or `idMal:$id`).
 ///
 /// The fields are the catalogue's plus the metadata-only ones: the length, the
-/// trailer, the community's recommendations and the related anime, each card
+/// trailer, the voices and staff, the themes, the ranking, the community's recommendations and the related anime, each card
 /// through [`CARD_FIELDS`] rather than the whole selection.
 fn by(argument: &str) -> String {
     let per_page = RAIL_SIZE.to_string();
+    let people = format!(
+        "countryOfOrigin characters(sort:[ROLE,RELEVANCE,ID],perPage:{CAST_SIZE}){{edges{{node{{name{{full}}}} \
+         voiceActors(language:JAPANESE,sort:[RELEVANCE,ID]){{name{{full}}}}}}}} \
+         staff(sort:[RELEVANCE,ID],perPage:{STAFF_SIZE}){{edges{{role node{{name{{full}}}}}}}} "
+    );
     [
         "query($id:Int){Media(",
         argument,
         ",type:ANIME){",
         FIELDS,
         " duration source season trailer{id site thumbnail} externalLinks{site type isDisabled} ",
+        people.as_str(),
+        "rankings{rank type allTime} tags{name rank isMediaSpoiler isGeneralSpoiler isAdult} ",
         "recommendations(page:1,perPage:",
         per_page.as_str(),
         ",sort:RATING_DESC){nodes{rating mediaRecommendation{",
         CARD_FIELDS,
         "}}} ",
-        "relations{edges{node{",
+        "relations{edges{relationType node{",
         CARD_FIELDS,
         "}}}}}",
     ]
@@ -126,6 +140,11 @@ fn details_of(media: &Media, title: &TitleRef) -> Option<TitleDetails> {
         series_status: series.then(|| status_of(media.status.as_deref())).flatten(),
         poster: media.poster(),
         background: media.background(),
+        background_is_banner: true,
+        directors: staff_of(media, |role| role == "Director" || role == "Chief Director" || role.starts_with("Director (")),
+        writers: staff_of(media, |role| matches!(role, "Series Composition" | "Screenplay" | "Script")),
+        cast: cast_of(media),
+        countries: media.country.as_deref().map(country_name).into_iter().collect(),
         trailers: trailer_of(media),
         similar: similar_of(media),
         recommended: recommended_of(media),
@@ -137,7 +156,15 @@ fn details_of(media: &Media, title: &TitleRef) -> Option<TitleDetails> {
         Some(format!("Episode {} \u{b7} {day}", next.episode))
     });
     let season = media.season.as_deref().map(format_season).zip(media.season_year).map(|(season, year)| format!("{season} {year}"));
+    let creators = staff_of(media, |role| matches!(role, "Original Creator" | "Original Story"));
+    let music = staff_of(media, |role| role == "Music");
+    let joined = |names: Vec<String>| (!names.is_empty()).then(|| names.join(", "));
     let facts = [
+        ("original_title", "Original title", media.original_name()),
+        ("creator", "Original creator", joined(creators)),
+        ("music", "Music", joined(music)),
+        ("themes", "Themes", joined(themes_of(media))),
+        ("ranking", "Ranking", ranking_of(media)),
         ("studio", "Studio", (!studios.is_empty()).then(|| studios.join(", "))),
         ("format", "Format", media.format.as_deref().map(format_name)),
         ("season", "Season", season),
@@ -151,6 +178,68 @@ fn details_of(media: &Media, title: &TitleRef) -> Option<TitleDetails> {
         .filter_map(|(id, label, value)| Some(Fact { id: id.into(), label: label.into(), value: value?, source: DESCRIPTOR.id.into() }))
         .collect();
     Some(details)
+}
+
+/// The voice cast, each with the character: `Yuuki Kaji (Eren Yeager)`. A
+/// character nobody is named for is left out.
+fn cast_of(media: &Media) -> Vec<String> {
+    let edges = media.characters.as_ref().map(|characters| characters.edges.as_slice()).unwrap_or_default();
+    let voiced = edges.iter().filter_map(|edge| {
+        let voice = edge.voices.as_ref()?.first()?.name()?;
+        Some(match edge.node.as_ref().and_then(|character| character.name()) {
+            Some(character) => format!("{voice} ({character})"),
+            None => voice,
+        })
+    });
+    voiced.collect()
+}
+
+/// The staff whose role `wanted` takes, each once, most relevant first.
+fn staff_of(media: &Media, wanted: impl Fn(&str) -> bool) -> Vec<String> {
+    let edges = media.staff.as_ref().map(|staff| staff.edges.as_slice()).unwrap_or_default();
+    let mut names: Vec<String> = Vec::new();
+    for edge in edges.iter().filter(|edge| edge.role.as_deref().is_some_and(|role| wanted(role.trim()))) {
+        if let Some(name) = edge.node.as_ref().and_then(|person| person.name()).filter(|name| !names.contains(name)) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The tags that fit it best, never one that gives the story away.
+fn themes_of(media: &Media) -> Vec<String> {
+    let flagged = |flag: Option<bool>| flag == Some(true);
+    let mut tags: Vec<_> = media
+        .tags
+        .iter()
+        .flatten()
+        .filter(|tag| !flagged(tag.spoiler) && !flagged(tag.always_spoiler) && !flagged(tag.adult))
+        .filter(|tag| !tag.name.trim().is_empty() && tag.rank.is_some_and(|rank| rank >= THEME_FITS))
+        .collect();
+    tags.sort_by_key(|tag| std::cmp::Reverse(tag.rank));
+    tags.into_iter().take(THEMES).map(|tag| tag.name.trim().to_owned()).collect()
+}
+
+/// Its places among every anime (`#1 most popular · #65 highest rated`).
+fn ranking_of(media: &Media) -> Option<String> {
+    let place = |kind: &str, words: &str| {
+        let mut all_time = media.rankings.iter().flatten().filter(|ranking| ranking.all_time == Some(true) && ranking.rank > 0);
+        all_time.find(|ranking| ranking.kind.as_deref() == Some(kind)).map(|ranking| format!("#{} {words}", ranking.rank))
+    };
+    let places: Vec<String> = [place("RATED", "highest rated"), place("POPULAR", "most popular")].into_iter().flatten().collect();
+    (!places.is_empty()).then(|| places.join(" \u{b7} "))
+}
+
+/// The countries anime comes from, by name; any other keeps its code.
+fn country_name(code: &str) -> String {
+    match code {
+        "JP" => "Japan",
+        "CN" => "China",
+        "KR" => "South Korea",
+        "TW" => "Taiwan",
+        other => other,
+    }
+    .to_owned()
 }
 
 /// The licensed services that stream it, as AniList lists them, each once.
@@ -205,10 +294,19 @@ fn recommended_of(media: &Media) -> Vec<Related> {
 }
 
 /// The related anime (AniList's `relations`): sequels, prequels, side stories,
-/// spin-offs and the rest, as the Similar rail. Manga and novel entries are left
+/// spin-offs and the rest, as the Similar rail, what to watch before and after
+/// it first (a long show has dozens of side stories). Manga and novel entries are left
 /// out: this app plays anime, and a card is a thing to open.
 fn similar_of(media: &Media) -> Vec<Related> {
     let edges = media.relations.as_ref().map(|relations| relations.edges.as_slice()).unwrap_or_default();
+    let mut edges: Vec<_> = edges.iter().collect();
+    edges.sort_by_key(|edge| match edge.relation.as_deref() {
+        Some("SEQUEL") => 0,
+        Some("PREQUEL") => 1,
+        Some("PARENT") => 2,
+        Some("CHARACTER" | "SUMMARY" | "OTHER") => 4,
+        _ => 3,
+    });
     let mut rail = Vec::new();
     for edge in edges {
         if rail.len() >= RAIL_SIZE as usize {
@@ -385,6 +483,41 @@ mod tests {
     }
 
     #[test]
+    fn the_people_themes_and_ranking_are_read() {
+        let body = r#"{"data":{"Media":{"id":9,"title":{"english":"A Show","romaji":"Aru Show"},"format":"TV","countryOfOrigin":"JP",
+            "bannerImage":"https://b/9.jpg",
+            "characters":{"edges":[{"node":{"name":{"full":"Hero"}},"voiceActors":[{"name":{"full":"Voice  One "}}]},
+                {"node":{"name":{"full":"Mute"}},"voiceActors":[]}]},
+            "staff":{"edges":[{"role":"Original Creator","node":{"name":{"full":"Creator"}}},
+                {"role":"Director (eps 1-278)","node":{"name":{"full":"Director"}}},
+                {"role":"Director of Photography","node":{"name":{"full":"Camera"}}},
+                {"role":"Episode Director","node":{"name":{"full":"Episodes"}}},
+                {"role":"Series Composition","node":{"name":{"full":"Writer"}}},{"role":"Script","node":{"name":{"full":"Writer"}}},
+                {"role":"Music","node":{"name":{"full":"Composer"}}}]},
+            "rankings":[{"rank":65,"type":"RATED","allTime":true},{"rank":1,"type":"RATED","allTime":false},
+                {"rank":2,"type":"POPULAR","allTime":true}],
+            "tags":[{"name":"Magic","rank":70},{"name":"Travel","rank":90},{"name":"He dies","rank":99,"isMediaSpoiler":true},
+                {"name":"Barely","rank":20}],
+            "relations":{"edges":[{"relationType":"CHARACTER","node":{"id":1,"type":"ANIME","title":{"romaji":"Cameo"}}},
+                {"relationType":"SIDE_STORY","node":{"id":2,"type":"ANIME","title":{"romaji":"Side"}}},
+                {"relationType":"SEQUEL","node":{"id":3,"type":"ANIME","title":{"romaji":"Next"}}}]}}}}"#;
+        let details = ask(&Fake::new(vec![Reply::ok(body)]), "anilist:9").unwrap();
+        assert_eq!(details.cast, ["Voice One (Hero)"]);
+        assert_eq!(details.directors, ["Director"]);
+        assert_eq!(details.writers, ["Writer"], "one person, one name");
+        assert_eq!(details.countries, ["Japan"]);
+        assert!(details.background_is_banner, "a source with a real background replaces it");
+        let fact = |id: &str| details.extras.iter().find(|fact| fact.id == id).map(|fact| fact.value.as_str());
+        assert_eq!(fact("original_title"), Some("Aru Show"));
+        assert_eq!(fact("creator"), Some("Creator"));
+        assert_eq!(fact("music"), Some("Composer"));
+        assert_eq!(fact("themes"), Some("Travel, Magic"), "best first, no spoiler and nothing that barely fits");
+        assert_eq!(fact("ranking"), Some("#65 highest rated \u{b7} #2 most popular"));
+        let similar: Vec<&str> = details.similar.iter().map(|related| related.name.as_str()).collect();
+        assert_eq!(similar, ["Next", "Side", "Cameo"], "what to watch next leads");
+    }
+
+    #[test]
     fn the_licensed_services_are_named_once_each() {
         let body = r#"{"data":{"Media":{"id":9,"title":{"english":"A Show"},"format":"TV","externalLinks":[
             {"site":"Service One","type":"STREAMING","isDisabled":false},{"site":"Official Site","type":"INFO"},
@@ -432,7 +565,7 @@ mod tests {
         let query = fake.query(0);
         assert!(
             query.contains("recommendations(page:1,perPage:12,sort:RATING_DESC)")
-                && query.contains("relations{edges{node{")
+                && query.contains("relations{edges{relationType node{")
                 && query.contains("duration")
                 && query.contains("trailer{id site thumbnail}"),
             "{query}"

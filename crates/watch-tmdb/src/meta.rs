@@ -62,6 +62,26 @@ impl WatchMetadataSource for TmdbMeta {
     }
 }
 
+/// Only the stills TMDB has of the title behind an IMDb id: for a title other
+/// sources describe (an anime, whose databases keep no gallery). Two requests,
+/// and never an episode list or a fact.
+pub fn stills(ctx: &MetaCtx<'_>, imdb: &str) -> Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Pictures {
+        #[serde(default)]
+        images: Option<Images>,
+    }
+    let Some(credentials) = ctx.credentials else { return Ok(Vec::new()) };
+    let key = api_key(credentials)?;
+    let path = match find(ctx, &key, imdb)? {
+        Some(Found::Movie(id)) => format!("{API}/movie/{id}"),
+        Some(Found::Series(id)) => format!("{API}/tv/{id}"),
+        None => return Ok(Vec::new()),
+    };
+    let record: Pictures = serde_json::from_slice(&get_record(ctx, &path, &key)?).context("TMDB images")?;
+    Ok(gallery(record.images))
+}
+
 /// What `/find` answered for an IMDb id.
 enum Found {
     Movie(u64),
@@ -504,6 +524,16 @@ mod tests {
 
     fn ctx<'a>(http: &'a Fake, credentials: &'a Keyed) -> MetaCtx<'a> {
         MetaCtx::with(http, credentials)
+    }
+
+    #[test]
+    fn the_stills_alone_cost_two_requests() {
+        let http = Fake::new();
+        let found = stills(&ctx(&http, &Keyed(Some("test-key"))), "tt0133093").unwrap();
+        assert_eq!(found.len(), 4);
+        assert_eq!(found[0], "https://image.tmdb.org/t/p/w1280/matrix-1.jpg");
+        assert_eq!(http.seen.lock().unwrap().len(), 2);
+        assert!(stills(&ctx(&http, &Keyed(Some("test-key"))), "tt404").unwrap().is_empty(), "a title TMDB does not know");
     }
 
     #[test]

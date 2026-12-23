@@ -60,6 +60,88 @@ pub(crate) struct Media {
     /// where the page says it can be watched.
     #[serde(rename = "externalLinks")]
     pub links: Option<Vec<ExternalLink>>,
+    #[serde(rename = "countryOfOrigin")]
+    pub country: Option<String>,
+    pub characters: Option<Characters>,
+    pub staff: Option<Staff>,
+    pub rankings: Option<Vec<Ranking>>,
+    pub tags: Option<Vec<Tag>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Characters {
+    pub edges: Vec<CharacterEdge>,
+}
+
+/// A character, with who voices it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct CharacterEdge {
+    pub node: Option<Person>,
+    #[serde(rename = "voiceActors")]
+    pub voices: Option<Vec<Person>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Staff {
+    pub edges: Vec<StaffEdge>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct StaffEdge {
+    /// `Director`, `Series Composition`, `Director (eps 1-278)`…
+    pub role: Option<String>,
+    pub node: Option<Person>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Person {
+    pub name: PersonName,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct PersonName {
+    pub full: Option<String>,
+}
+
+impl Person {
+    /// The name with its runs of blanks closed (AniList has `Kazuhiro Yamada `
+    /// and `Daisuke  Kusaka`); `None` when it has none.
+    pub fn name(&self) -> Option<String> {
+        let name = self.name.full.as_deref()?.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!name.is_empty()).then_some(name)
+    }
+}
+
+/// Where it stands among every anime, or among its year's.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Ranking {
+    pub rank: u32,
+    /// `RATED` or `POPULAR`.
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    #[serde(rename = "allTime")]
+    pub all_time: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Tag {
+    pub name: String,
+    /// How much it fits, 0 to 100, by the community's votes.
+    pub rank: Option<u32>,
+    #[serde(rename = "isMediaSpoiler")]
+    pub spoiler: Option<bool>,
+    #[serde(rename = "isGeneralSpoiler")]
+    pub always_spoiler: Option<bool>,
+    #[serde(rename = "isAdult")]
+    pub adult: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -97,6 +179,9 @@ pub(crate) struct Relations {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct RelationEdge {
+    /// `SEQUEL`, `PREQUEL`, `SIDE_STORY`, `CHARACTER`…
+    #[serde(rename = "relationType")]
+    pub relation: Option<String>,
     pub node: Option<RelatedMedia>,
 }
 
@@ -205,7 +290,13 @@ impl Media {
 
     pub fn text(&self) -> Option<String> {
         let text = strip_html(self.description.as_deref()?);
-        (!text.is_empty()).then_some(text)
+        let text = without_credit(&text);
+        (!text.is_empty()).then(|| text.to_owned())
+    }
+
+    /// The romaji title, when the page does not already lead with it.
+    pub fn original_name(&self) -> Option<String> {
+        non_blank(self.title.romaji.as_deref()).filter(|romaji| self.name().is_none_or(|name| !name.eq_ignore_ascii_case(romaji)))
     }
 
     pub fn genre_list(&self) -> Vec<String> {
@@ -275,6 +366,18 @@ fn poster_of(cover: &Cover) -> Option<String> {
 
 fn non_blank(text: Option<&str>) -> Option<String> {
     text.map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned)
+}
+
+/// A description without the line that credits who wrote it (`(Source: X)`),
+/// which AniList's contributors put last.
+fn without_credit(text: &str) -> &str {
+    let (kept, last) = text.rsplit_once('\n').unwrap_or(("", text));
+    let credit = last.trim().to_ascii_lowercase();
+    if credit.starts_with("(source") && credit.ends_with(')') {
+        kept.trim_end()
+    } else {
+        text
+    }
 }
 
 /// AniList's description with its HTML taken out: `<br>` becomes a line break,
@@ -371,6 +474,13 @@ fn decode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_credit_line_is_not_part_of_the_story() {
+        assert_eq!(without_credit("He runs.\n\n(Source: X)"), "He runs.");
+        assert_eq!(without_credit("He runs (Source: no)."), "He runs (Source: no).");
+        assert_eq!(without_credit("(Source: X)"), "");
+    }
 
     #[test]
     fn html_is_stripped_to_paragraphs() {

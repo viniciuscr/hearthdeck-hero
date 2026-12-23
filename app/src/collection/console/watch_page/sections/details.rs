@@ -22,7 +22,10 @@ pub(in crate::collection::console::watch_page) fn facts_line(
     facts.extend(year);
     if let Some(details) = details {
         facts.extend(details.runtime.clone());
-        facts.extend(details.rating.as_ref().map(|rating| tr!("IMDb {rating}", rating = rating).to_string()));
+        facts.extend(details.rating.as_ref().map(|rating| match details.rating_source.as_deref() {
+            Some(source) => format!("{source} {rating}"),
+            None => tr!("IMDb {rating}", rating = rating).to_string(),
+        }));
     }
     facts.retain(|fact| !fact.trim().is_empty());
     facts.join(" \u{b7} ")
@@ -122,7 +125,9 @@ pub(in crate::collection::console::watch_page) fn detail_lines(
         // Whatever else the chosen sources know and we do not model: a tagline, a
         // budget, a network, the original language. A source that knows more adds
         // rows without this page changing.
-        for fact in &details.extras {
+        // AniList's planned count says nothing beside the episodes listed above.
+        let counted = details.episode_count() > 0;
+        for fact in details.extras.iter().filter(|fact| !(counted && fact.id == "episodes")) {
             push(fact_label(fact), Some(fact.value.clone()));
         }
     }
@@ -141,6 +146,17 @@ fn fact_label(fact: &Fact) -> SharedString {
         "network" => tr!("Network").into(),
         "certification" => tr!("Certification").into(),
         "original_language" => tr!("Original language").into(),
+        "original_title" => tr!("Original title").into(),
+        "creator" => tr!("Original creator").into(),
+        "music" => tr!("Music").into(),
+        "themes" => tr!("Themes").into(),
+        "ranking" => tr!("Ranking").into(),
+        "studio" => tr!("Studio").into(),
+        "format" => tr!("Format").into(),
+        "season" => tr!("Season").into(),
+        "source" => tr!("Source").into(),
+        "next_episode" => tr!("Next episode").into(),
+        "where_to_watch" => tr!("Where to watch").into(),
         _ if fact.label.trim().is_empty() => SharedString::from(fact.id.clone()),
         _ => SharedString::from(fact.label.clone()),
     }

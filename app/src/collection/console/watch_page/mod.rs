@@ -1696,6 +1696,8 @@ mod tests {
             "the stream source follows the catalogue once a stream is known"
         );
         assert_eq!(facts_line(&["Stremio"], None, Some("1999")), "Stremio · 1999");
+        let scored = TitleDetails { rating_source: Some("AniList".into()), ..matrix() };
+        assert!(facts_line(&["AniList"], Some(&scored), None).ends_with("AniList 8.7"), "a score says whose it is");
         assert_eq!(facts_line(&["Cinemeta"], None, None), "Cinemeta");
     }
 

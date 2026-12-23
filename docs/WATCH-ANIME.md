@@ -335,14 +335,30 @@ Built (fork/main, 2026-12-06/07; anime metadata and rails added 2026-12-20):
   and wide stills, anything else is left out. The details cache shape is **6**,
   so an older cached anime answer is asked again once. The rail's empty,
   loading and failure copy no longer names Simkl.
+- **2026-12-23 — anime described by the anime databases, together:** an anime
+  page asks **AniList, then Kitsu**, always, and then whatever else is on; the
+  person's order holds between those two. (It used to put them last, and Kitsu
+  before AniList.) AniList's one request now also brings the voice cast with its
+  characters, director, writers, original creator, music, country, themes (tags
+  that fit at 60 or more, never a spoiler), all-time rankings and the original
+  title; its `(Source: …)` credit is taken off the synopsis, and sequels and
+  prequels lead **Similar**. Its `bannerImage` is a strip, so it is marked
+  (`background_is_banner`) and gives way to any real background. **Simkl** is
+  resolved by `anilist`, `kitsu`, `mal` and `anidb` (checked live) and adds the
+  network, certification and more rail cards, keyed by AniList id because the
+  seasons of a show share one IMDb id. Its numbered anime episodes name no
+  season and were all dropped as specials; they are read now, as
+  `kitsu:ID:EP`, and stand in when Kitsu does not answer. Two sources' records
+  of one episode complete each other. **TMDB** gives an anime its stills and
+  nothing else, only when it is turned on. A score says whose it is
+  (`rating_source`): an AniList score was printed as IMDb's. The details cache
+  shape is **9**.
 
 Left:
 
 - **Anime source map — the gaps still open:**
-  - **AniList metadata** could still carry characters and voice actors, staff,
-    tags, rankings (popularity/favourites) and streaming episodes. (Its licensed
-    services are the page's "Where to watch" row since 2026-12-23, as text.) They are in the same GraphQL schema and only need mapping to the
-    open `Fact`s or a later details section.
+  - **AniList metadata** could still carry its streaming episodes. (Its licensed
+    services are the page's "Where to watch" row, as text.)
   - **MyAnimeList is not a metadata source yet.** Its v2 anime record
     (`GET /v2/anime/{id}?fields=…`, public with the app's client id in
     `X-MAL-CLIENT-ID`) carries `recommendations` (with
@@ -350,11 +366,6 @@ Left:
     `studios`, `statistics`, `broadcast`, `source`, `average_episode_duration`
     and `rating`. It has no episode list, so Kitsu stays the episode source;
     its cards would be `mal:N` until a mapping key exists.
-  - **Simkl metadata still answers only IMDb titles.** It returns `None` for
-    `anilist:`/`kitsu:`/`mal:`, even though Simkl's `/sync` anime path and
-    calendar carry anime ids and its `/anime/{id}` record has `similar` and
-    `users_recommendations`. Its `/redirect` parameters for anime ids need a
-    live check before adding the path.
   - **Kitsu's addon meta has no rails**; its own relationships are not in the
     meta response it sends.
 - **Records played before the Anime tab keyed by AniList.** Anime-tab pages
@@ -381,9 +392,9 @@ is, not discovered on a page with an empty card.
 
 | Source | Catalogue | Metadata | Tracker | Import | Answers by |
 |---|---|---|---|---|---|
-| **AniList** | one: Trending / Popular / Airing / Rating / Newest / Title; type, genre, year, season (with This season), format, status; search | synopsis, score, genres, airing status, studio, format, season, episode count, source material, next airing, runtime, trailer; **Community** = `recommendations`, **Similar** = `relations` | yes: `SaveMediaListEntry`, absolute episode progress, never lowers a count | whole list, status lists; Planning → watchlist, progress → watched episodes | `anilist:N`; `mal:N` by `idMal`; `kitsu:` / `anidb:` through ARM |
+| **AniList** | one: Trending / Popular / Airing / Rating / Newest / Title; type, genre, year, season (with This season), format, status; search | synopsis, score, genres, airing status, studio, format, season, episode count, source material, next airing, runtime, trailer, voice cast, staff, themes, rankings; **Community** = `recommendations`, **Similar** = `relations` | yes: `SaveMediaListEntry`, absolute episode progress, never lowers a count | whole list, status lists; Planning → watchlist, progress → watched episodes | `anilist:N`; `mal:N` by `idMal`; `kitsu:` / `anidb:` through ARM |
 | **Anime Kitsu** (Stremio addon) | one: Trending / Popular / Airing / Rating; type, genre; search list (`kitsu-anime-list`) | name, year, rating, description, genres, art, episodes with `kitsu:ID:EP` video ids, trailers; no rails | no | no | `kitsu:`, `anilist:`, `mal:`, `anidb:` |
-| **Simkl** | one, over the airing calendar (`calendar/v2/anime.json`) and what trends today (`discover/trending/anime/today_500.json`): Trending / Popular / Airing / Rating / Newest / Title; type, genre, year, country | IMDb/Simkl titles only today (the redirect resolves `imdb`; the record is `/movies`, `/tv` or `/anime` with Simkl's id); `None` for an anime id | yes: `anime` bucket when no IMDb id, `ids` by `mal`/`anilist`/`anidb`/`kitsu`, flat absolute `episodes` | yes: all-items `anime` bucket | catalogue keyed `anilist:` → `kitsu:` → `mal:`; tracker/import take anime ids |
+| **Simkl** | one, over the airing calendar (`calendar/v2/anime.json`) and what trends today (`discover/trending/anime/today_500.json`): Trending / Popular / Airing / Rating / Newest / Title; type, genre, year, country | by IMDb or anime id (`/redirect`): network, certification, art, both rails, episodes as `kitsu:ID:EP` | yes: `anime` bucket when no IMDb id, `ids` by `mal`/`anilist`/`anidb`/`kitsu`, flat absolute `episodes` | yes: all-items `anime` bucket | catalogue keyed `anilist:` → `kitsu:` → `mal:`; tracker/import take anime ids |
 | **MyAnimeList** | no | no metadata source yet | yes: `my_list_status`, absolute `num_watched_episodes`, PKCE `plain` + refresh | yes: `/users/@me/animelist` | `mal:N`, else ARM |
 
 **How the rails fill.** A rail card is `Related { id, kind, name, year, poster,
@@ -392,8 +403,9 @@ order wins, and the card's `source` names the metadata source that gave it.
 AniList's `recommendations` are the community list (the `rating` is the user
 count; negative ratings are dropped); its `relations` are the related anime
 (sequels, prequels, side stories, spin-offs, alternatives; manga and adult
-nodes are dropped). Simkl's `similar` is the film's **Similar** rail and
-`users_recommendations` its **Community** rail, keyed by IMDb id. Cards are
+nodes are dropped). Simkl's `similar` is the title's **Similar** rail and
+`users_recommendations` its **Community** rail, an anime keyed by its AniList id
+and anything else by its IMDb id. Cards are
 kept in the library under `related:{page id}` with the card's source as the
 mark source, and opening one adopts it as `{source}/opened`.
 

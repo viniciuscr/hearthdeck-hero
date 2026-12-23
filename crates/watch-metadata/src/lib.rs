@@ -81,6 +81,9 @@ pub fn answer(sources: &[&'static dyn WatchMetadataSource], ctx: &MetaCtx<'_>, t
         match source.details(ctx, title) {
             Ok(Some(mut details)) => {
                 details.source = source.descriptor().id.to_owned();
+                if details.rating.is_some() && details.rating_source.is_none() {
+                    details.rating_source = Some(score_of(source.descriptor()).to_owned());
+                }
                 merged = Some(match merged.take() {
                     Some(mut kept) => {
                         kept.merge(details);
@@ -104,6 +107,14 @@ pub fn answer(sources: &[&'static dyn WatchMetadataSource], ctx: &MetaCtx<'_>, t
             Some(error) => Err(error),
             None => Ok(None),
         },
+    }
+}
+
+/// Whose score a source prints: its own, but for Cinemeta, which prints IMDb's.
+fn score_of(descriptor: &heronite_watch_core::metadata::MetaDescriptor) -> &'static str {
+    match descriptor.id {
+        "cinemeta" => "IMDb",
+        _ => descriptor.name,
     }
 }
 
@@ -169,6 +180,7 @@ mod tests {
         );
         assert_eq!(details.name, "The Matrix");
         assert_eq!(details.rating.as_deref(), Some("8.7"));
+        assert_eq!(details.rating_source.as_deref(), Some("IMDb"), "Cinemeta prints IMDb's score");
         assert_eq!(details.source, "cinemeta", "the registry stamps the source that answered");
     }
 

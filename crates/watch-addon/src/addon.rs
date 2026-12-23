@@ -280,6 +280,7 @@ impl MetaDetails {
             released: text(self.released).and_then(|date| day_of(&date)),
             runtime: text(self.runtime),
             rating: text(self.imdb_rating),
+            rating_source: None,
             description: self.description.filter(|text| !text.trim().is_empty()),
             genres: clean(genres),
             directors: clean(self.director),
@@ -291,6 +292,7 @@ impl MetaDetails {
             episodes,
             poster: self.poster,
             background: self.background,
+            background_is_banner: false,
             logo: self.logo,
             // The addon protocol's meta carries one backdrop, not a gallery.
             images: Vec::new(),

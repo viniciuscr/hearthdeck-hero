@@ -1,7 +1,8 @@
 //! Simkl as a **metadata** source: what a title is, as its catalog knows it.
 //!
 //! This is Simkl as a **metadata** source and not a media provider: it asks one
-//! title, by the IMDb id the rest of Watch resolves titles by. (Its catalogs are
+//! title, by the IMDb id the rest of Watch resolves titles by or by an anime
+//! database's (`anilist:21`, `kitsu:12`, `mal:21`, `anidb:69`). (Its catalogs are
 //! a source of their own — [`crate::catalog`], from the free CDN lists.) Detail
 //! lookups are the other thing Simkl exempts from the user token, so this works
 //! even signed out: it needs only the app's client id, the same one the sign-in
@@ -38,15 +39,17 @@ impl WatchMetadataSource for SimklMeta {
     }
 
     fn details(&self, ctx: &MetaCtx<'_>, title: &TitleRef) -> Result<Option<TitleDetails>> {
-        let imdb = title.id.trim();
-        if !imdb.starts_with("tt") {
-            // Watch resolves titles by IMDb id; Simkl's search takes one of
-            // those (or a TMDB/Simkl id this caller does not have). Checked
-            // before the client id: an anime id is no reason to ask for one.
-            return Ok(None);
-        }
+        // The databases Simkl maps, by its own names for them. Any other id is no
+        // answer, and no reason to ask for a client id.
+        let (database, id) = match title.id.trim() {
+            imdb if imdb.starts_with("tt") => ("imdb", imdb),
+            other => match other.split_once(':') {
+                Some((database @ ("anilist" | "kitsu" | "mal" | "anidb"), id)) if id.parse::<u64>().is_ok() => (database, id),
+                _ => return Ok(None),
+            },
+        };
         let client_id = client_id(ctx)?;
-        let Some(found) = resolve(ctx, &client_id, imdb)? else {
+        let Some(found) = resolve(ctx, &client_id, database, id)? else {
             // Simkl does not know the title: no answer, not a fault.
             return Ok(None);
         };
@@ -78,9 +81,9 @@ struct Found {
 /// recommend — headers only, no JSON — and it needs **no user token**, where
 /// `search` does: AUTH V2 puts search behind the account, which is why a
 /// `/search/id` lookup answers 401 on a signed-out machine.
-fn resolve(ctx: &MetaCtx<'_>, client_id: &str, imdb: &str) -> Result<Option<Found>> {
+fn resolve(ctx: &MetaCtx<'_>, client_id: &str, database: &str, id: &str) -> Result<Option<Found>> {
     let mut url = Url::parse(&format!("{API}/redirect"))?;
-    url.query_pairs_mut().extend_pairs([("to", "simkl"), ("imdb", imdb)]).extend_pairs(params(client_id));
+    url.query_pairs_mut().extend_pairs([("to", "simkl"), (database, id)]).extend_pairs(params(client_id));
     let Some(location) = ctx.http.get_location(&url).context("Simkl redirect")? else { return Ok(None) };
     Ok(found_in(&location))
 }
@@ -108,7 +111,7 @@ fn movie(ctx: &MetaCtx<'_>, client_id: &str, found: Found, title: &TitleRef) -> 
     let name = name_of(&record, title);
     let released = date_of(record.released.as_deref());
     let runtime = runtime_of(record.runtime);
-    let rating = record.rating();
+    let (rating, rating_source) = record.rating().unzip();
     let description = text(record.overview.take());
     let poster = image(record.poster.as_deref(), "posters", crate::catalog::POSTER);
     let background = image(record.fanart.as_deref(), "fanart", crate::catalog::FANART);
@@ -124,6 +127,7 @@ fn movie(ctx: &MetaCtx<'_>, client_id: &str, found: Found, title: &TitleRef) -> 
         released,
         runtime,
         rating,
+        rating_source,
         description,
         genres: record.genres,
         directors: record.director.into_iter().collect(),
@@ -135,6 +139,7 @@ fn movie(ctx: &MetaCtx<'_>, client_id: &str, found: Found, title: &TitleRef) -> 
         episodes: Vec::new(),
         poster,
         background,
+        background_is_banner: false,
         logo: None,
         // Simkl's record carries one fanart, not a gallery.
         images: Vec::new(),
@@ -147,31 +152,45 @@ fn movie(ctx: &MetaCtx<'_>, client_id: &str, found: Found, title: &TitleRef) -> 
 
 /// A series' page, with the episode list the picker needs.
 fn series(ctx: &MetaCtx<'_>, client_id: &str, found: Found, title: &TitleRef) -> Result<Option<TitleDetails>> {
-    let path = if found.kind == "anime" { "anime" } else { "tv" };
+    let anime = found.kind == "anime";
+    let path = if anime { "anime" } else { "tv" };
     let Some(mut record) = record(ctx, client_id, path, found.id)? else { return Ok(None) };
-    let mut episodes = episodes(ctx, client_id, path, found.id, &title.id)?;
+    let film = anime && title.kind == "movie";
+    // An anime record is one season, numbered from 1: its episodes are the ones
+    // Kitsu's ids name. Under an IMDb id, which is the whole show's, they would
+    // stand for the wrong ones, so they are left to a source that has them all.
+    let video_ids = match (anime, record.ids.kitsu) {
+        (false, _) => Some(title.id.clone()),
+        (true, Some(kitsu)) if !film && !title.id.starts_with("tt") => Some(format!("kitsu:{kitsu}")),
+        (true, _) => None,
+    };
+    let mut episodes = match video_ids {
+        Some(ids) => episodes(ctx, client_id, path, found.id, &ids)?,
+        None => Vec::new(),
+    };
     episodes.sort_by_key(|episode| (episode.season, episode.number));
     let name = name_of(&record, title);
     let year = record.year_start_end.take().or_else(|| record.year.map(|year| year.to_string()));
     let released = date_of(record.first_aired.as_deref());
     let runtime = runtime_of(record.runtime);
-    let rating = record.rating();
+    let (rating, rating_source) = record.rating().unzip();
     let description = text(record.overview.take());
     let poster = image(record.poster.as_deref(), "posters", crate::catalog::POSTER);
     let background = image(record.fanart.as_deref(), "fanart", crate::catalog::FANART);
-    let series_status = status_of(record.status.as_deref());
+    let series_status = status_of(record.status.as_deref()).filter(|_| !film);
     let trailers = trailers(&record);
     let extras = facts(DESCRIPTOR.id, &record);
     let (similar, recommended) = rails(&record);
     Ok(Some(TitleDetails {
         source: DESCRIPTOR.id.to_owned(),
         id: title.id.clone(),
-        kind: "series".to_owned(),
+        kind: if film { "movie" } else { "series" }.to_owned(),
         name,
         year,
         released,
         runtime,
         rating,
+        rating_source,
         description,
         genres: record.genres,
         directors: Vec::new(),
@@ -183,6 +202,7 @@ fn series(ctx: &MetaCtx<'_>, client_id: &str, found: Found, title: &TitleRef) ->
         episodes,
         poster,
         background,
+        background_is_banner: false,
         logo: None,
         // Simkl's record carries one fanart, not a gallery.
         images: Vec::new(),
@@ -194,9 +214,11 @@ fn series(ctx: &MetaCtx<'_>, client_id: &str, found: Found, title: &TitleRef) ->
 }
 
 /// The page's two rails: Simkl's `similar` list and its community
-/// recommendations, as cards keyed by IMDb id.
+/// recommendations, as cards keyed by the id Watch opens them by: an anime's
+/// AniList id (its seasons share one IMDb id, which would open the first), any
+/// other's IMDb id.
 ///
-/// A title with no IMDb id is left out — it could not be opened here, and a rail
+/// A title with no such id is left out — it could not be opened here, and a rail
 /// is a list of things to open.
 fn rails(record: &Record) -> (Vec<Related>, Vec<Related>) {
     let rail = |list: Option<&Vec<RelatedRecord>>, community: bool| {
@@ -205,17 +227,20 @@ fn rails(record: &Record) -> (Vec<Related>, Vec<Related>) {
     (rail(record.similar.as_ref(), false), rail(record.users_recommendations.as_ref(), true))
 }
 
-/// One card of a rail; `None` when Simkl names no IMDb id or no name for it.
+/// One card of a rail; `None` when Simkl names no id Watch opens or no name.
 fn related_of(item: &RelatedRecord, community: bool) -> Option<Related> {
-    let id = item.ids.as_ref()?.imdb.as_deref().map(str::trim).filter(|id| id.starts_with("tt"))?;
-    let name = item.title.trim();
+    let ids = item.ids.as_ref()?;
+    let anime = item.kind.as_deref() == Some("anime");
+    let id = ids.anime().filter(|_| anime).or_else(|| ids.imdb())?;
+    let name = item.english.as_deref().map(str::trim).filter(|name| !name.is_empty()).unwrap_or(item.title.trim());
     if name.is_empty() {
         return None;
     }
     Some(Related {
-        id: id.to_owned(),
+        id,
         // Watch has two kinds: an anime series is a series.
-        kind: if item.kind.as_deref() == Some("movie") { "movie" } else { "series" }.to_owned(),
+        kind: if [&item.kind, &item.anime_kind].iter().any(|kind| kind.as_deref() == Some("movie")) { "movie" } else { "series" }
+            .to_owned(),
         name: name.to_owned(),
         year: item.year.map(|year| year.to_string()),
         poster: image(item.poster.as_deref(), "posters", crate::catalog::POSTER),
@@ -246,7 +271,7 @@ fn record(ctx: &MetaCtx<'_>, client_id: &str, path: &str, id: u64) -> Result<Opt
 
 /// The episodes of a series, each with the id the stream resource is asked for
 /// (`tt0944947:1:1`), as every other source here builds them.
-fn episodes(ctx: &MetaCtx<'_>, client_id: &str, path: &str, id: u64, imdb: &str) -> Result<Vec<Episode>> {
+fn episodes(ctx: &MetaCtx<'_>, client_id: &str, path: &str, id: u64, ids: &str) -> Result<Vec<Episode>> {
     let mut url = Url::parse(&format!("{API}/{path}/episodes/{id}"))?;
     url.query_pairs_mut().extend_pairs(params(client_id));
     let body = ctx.http.get(&url).with_context(|| format!("Simkl {path} episodes"))?;
@@ -254,17 +279,23 @@ fn episodes(ctx: &MetaCtx<'_>, client_id: &str, path: &str, id: u64, imdb: &str)
     Ok(found
         .into_iter()
         // Season 0 is the specials: the picker lists numbered seasons, like the
-        // other sources do.
-        .filter(|episode| episode.season > 0)
-        .map(|episode| Episode {
-            id: format!("{imdb}:{}:{}", episode.season, episode.episode),
-            season: episode.season,
+        // other sources do. An anime's numbered episodes name no season (each
+        // season is a record of its own), and its specials say what they are.
+        .filter_map(|episode| {
+            let numbered = episode.kind.as_deref() != Some("special") && episode.episode > 0;
+            let season = episode.season.unwrap_or(u32::from(path == "anime"));
+            (numbered && season > 0).then_some((season, episode))
+        })
+        .map(|(season, episode)| Episode {
+            // Kitsu counts within the one season: `kitsu:12:5`.
+            id: if path == "anime" { format!("{ids}:{}", episode.episode) } else { format!("{ids}:{season}:{}", episode.episode) },
+            season,
             number: episode.episode,
             name: episode.title.unwrap_or_default(),
             overview: text(episode.description),
             thumbnail: image(episode.img.as_deref(), "episodes", "_w.webp"),
             released: date_of(episode.date.as_deref()),
-            rating: None,
+            rating: episode.ratings.and_then(|ratings| score_of(ratings.imdb)),
         })
         .collect())
 }
@@ -320,7 +351,9 @@ fn facts(source: &str, record: &Record) -> Vec<Fact> {
 }
 
 fn name_of(record: &Record, title: &TitleRef) -> String {
-    let name = record.title.trim();
+    // Simkl titles an anime in romaji and gives the English name beside it.
+    let english = record.en_title.as_deref().map(str::trim).filter(|name| !name.is_empty());
+    let name = english.unwrap_or(record.title.trim());
     if name.is_empty() {
         title.title.clone()
     } else {
@@ -370,6 +403,11 @@ fn text(value: Option<String>) -> Option<String> {
 struct Record {
     #[serde(default)]
     title: String,
+    /// The English name of an anime, when `title` is not it.
+    #[serde(default)]
+    en_title: Option<String>,
+    #[serde(default)]
+    ids: RelatedIds,
     #[serde(default)]
     year: Option<u32>,
     #[serde(default)]
@@ -421,6 +459,8 @@ struct Record {
 struct RelatedRecord {
     #[serde(default)]
     title: String,
+    #[serde(rename = "en_title", default)]
+    english: Option<String>,
     #[serde(default)]
     year: Option<u32>,
     #[serde(default)]
@@ -430,6 +470,9 @@ struct RelatedRecord {
     /// Simkl's own word for the kind: `movie`, `tv`, `anime`.
     #[serde(rename = "type", default)]
     kind: Option<String>,
+    /// What an anime is: `tv`, `movie`, `ova`…
+    #[serde(rename = "anime_type", default)]
+    anime_kind: Option<String>,
     /// How many people recommend it; only the community list carries it.
     #[serde(default)]
     users_count: Option<u32>,
@@ -437,10 +480,35 @@ struct RelatedRecord {
     ids: Option<RelatedIds>,
 }
 
-#[derive(Deserialize)]
+/// The ids Simkl knows a title by; it prints the numbers as text.
+#[derive(Deserialize, Default)]
 struct RelatedIds {
     #[serde(default)]
     imdb: Option<String>,
+    #[serde(default, deserialize_with = "number")]
+    anilist: Option<u64>,
+    #[serde(default, deserialize_with = "number")]
+    kitsu: Option<u64>,
+    #[serde(default, deserialize_with = "number")]
+    mal: Option<u64>,
+}
+
+/// A number written as one or as text; anything else is none.
+fn number<'de, D: serde::Deserializer<'de>>(from: D) -> std::result::Result<Option<u64>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(from)?;
+    Ok(value.and_then(|value| value.as_u64().or_else(|| value.as_str()?.trim().parse().ok())).filter(|id| *id > 0))
+}
+
+impl RelatedIds {
+    fn imdb(&self) -> Option<String> {
+        self.imdb.as_deref().map(str::trim).filter(|id| id.starts_with("tt")).map(str::to_owned)
+    }
+
+    /// The id the Anime tab keys the title by: AniList's, else Kitsu's, else MAL's.
+    fn anime(&self) -> Option<String> {
+        let id = |space: &str, id: Option<u64>| id.map(|id| format!("{space}:{id}"));
+        id("anilist", self.anilist).or_else(|| id("kitsu", self.kitsu)).or_else(|| id("mal", self.mal))
+    }
 }
 
 #[derive(Deserialize)]
@@ -455,13 +523,17 @@ struct TrailerRecord {
 }
 
 impl Record {
-    /// The IMDb score when Simkl carries one, else its own, to one decimal.
-    fn rating(&self) -> Option<String> {
+    /// The IMDb score when Simkl carries one, else its own, with whose it is.
+    fn rating(&self) -> Option<(String, String)> {
         let ratings = self.ratings.as_ref()?;
-        let score = ratings.imdb.as_ref().or(ratings.simkl.as_ref())?;
-        let rating = score.rating?;
-        (rating > 0.0).then(|| format!("{rating:.1}"))
+        let named = |score: Option<Score>, name: &str| Some((score_of(score)?, name.to_owned()));
+        named(ratings.imdb, "IMDb").or_else(|| named(ratings.simkl, DESCRIPTOR.name))
     }
+}
+
+/// A score to one decimal, `None` when there is none.
+fn score_of(score: Option<Score>) -> Option<String> {
+    score?.rating.filter(|rating| *rating > 0.0).map(|rating| format!("{rating:.1}"))
 }
 
 #[derive(Deserialize, Default)]
@@ -472,7 +544,7 @@ struct Ratings {
     simkl: Option<Score>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 struct Score {
     #[serde(default)]
     rating: Option<f64>,
@@ -485,10 +557,16 @@ struct EpisodeRecord {
     title: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    /// Absent on an anime's numbered episodes; 0 is the specials.
     #[serde(default)]
-    season: u32,
+    season: Option<u32>,
     #[serde(default)]
     episode: u32,
+    /// `episode` or `special`.
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    ratings: Option<Ratings>,
     #[serde(default)]
     img: Option<String>,
     #[serde(default)]
@@ -701,12 +779,79 @@ mod tests {
         assert!(fake.asked().iter().any(|url| url.contains("/tv/episodes/17465?")), "{:?}", fake.asked());
     }
 
+    fn attack_on_titan() -> Fake {
+        let mut fake = Fake::new();
+        fake.location = "https://simkl.com/anime/39687/shingeki-no-kyojin";
+        fake.answers.insert(
+            "/anime/39687",
+            r#"{"title":"Shingeki no Kyojin","en_title":"Attack on Titan","year":2013,"type":"anime","anime_type":"tv",
+                "ids":{"simkl":39687,"mal":"16498","imdb":"tt2560140","anilist":"16498","kitsu":"7442"},
+                "fanart":"23/23575f8af8a01be","status":"ended","certification":"R",
+                "ratings":{"simkl":{"rating":8.7},"mal":{"rating":8.6}},
+                "similar":[
+                    {"title":"Shingeki no Kyojin Season 2","en_title":"Attack on Titan Season 2","type":"anime","anime_type":"tv",
+                     "ids":{"simkl":439744,"anilist":"20958","imdb":"tt2560140"}},
+                    {"title":"A film","type":"anime","anime_type":"movie","ids":{"mal":"23777","imdb":"tt3646946"}},
+                    {"title":"Live action","type":"movie","ids":{"imdb":"tt2072230"}}]}"#,
+        );
+        fake.answers.insert(
+            "/anime/episodes/39687",
+            r#"[{"title":"To You","episode":1,"type":"episode","img":"26/26148581d640c58b8","date":"2013-04-07T01:58:00+09:00",
+                 "ratings":{"imdb":{"rating":9.2}}},
+                {"title":"That Day","episode":2,"type":"episode"},
+                {"title":"Recap","season":0,"episode":1,"type":"special"}]"#,
+        );
+        fake
+    }
+
+    fn anime_details(fake: &Fake, id: &str, kind: &str) -> TitleDetails {
+        let credentials = credentials();
+        let mut wanted = title(kind);
+        wanted.id = id.into();
+        SimklMeta.details(&MetaCtx { http: fake, credentials: Some(&credentials) }, &wanted).unwrap().expect("the fake answers")
+    }
+
     #[test]
-    fn an_anime_id_is_no_answer_and_no_request_even_without_a_client_id() {
+    fn an_anime_is_found_by_its_anime_id_and_numbered_as_kitsu_does() {
+        let fake = attack_on_titan();
+        let details = anime_details(&fake, "anilist:16498", "series");
+        assert!(fake.asked()[0].contains("anilist=16498") && !fake.asked()[0].contains("imdb="), "{:?}", fake.asked());
+        assert_eq!(details.id, "anilist:16498", "the page keeps its own id");
+        assert_eq!(details.name, "Attack on Titan", "the English name, not the romaji one");
+        assert_eq!((details.rating.as_deref(), details.rating_source.as_deref()), (Some("8.7"), Some("Simkl")));
+        let episodes: Vec<(&str, u32, u32)> = details.episodes.iter().map(|e| (e.id.as_str(), e.season, e.number)).collect();
+        assert_eq!(episodes, [("kitsu:7442:1", 1, 1), ("kitsu:7442:2", 1, 2)], "no season means the first; specials are left out");
+        assert_eq!(details.episodes[0].rating.as_deref(), Some("9.2"));
+        let similar: Vec<(&str, &str, &str)> =
+            details.similar.iter().map(|card| (card.id.as_str(), card.kind.as_str(), card.name.as_str())).collect();
+        assert_eq!(
+            similar,
+            [
+                ("anilist:20958", "series", "Attack on Titan Season 2"),
+                ("mal:23777", "movie", "A film"),
+                ("tt2072230", "movie", "Live action")
+            ],
+            "a later season is its own card, not the show's shared IMDb id"
+        );
+    }
+
+    #[test]
+    fn a_season_never_stands_for_the_whole_shows_episodes() {
+        let fake = attack_on_titan();
+        assert!(anime_details(&fake, "tt2560140", "series").episodes.is_empty(), "the IMDb id is every season's");
+        let film = anime_details(&attack_on_titan(), "anilist:16498", "movie");
+        assert_eq!((film.kind.as_str(), film.episodes.len(), film.series_status), ("movie", 0, None));
+        assert_eq!(fake.asked().len(), 2, "and none are asked for");
+    }
+
+    #[test]
+    fn an_id_of_no_database_simkl_maps_is_not_asked() {
         let fake = Fake::new();
-        let mut kitsu = title("series");
-        kitsu.id = "kitsu:12".into();
-        assert_eq!(SimklMeta.details(&MetaCtx::new(&fake), &kitsu).unwrap(), None);
+        for id in ["tmdb:12", "kitsu:12:3", "anilist:x", ""] {
+            let mut other = title("series");
+            other.id = id.into();
+            assert_eq!(SimklMeta.details(&MetaCtx::new(&fake), &other).unwrap(), None, "{id}");
+        }
         assert!(fake.asked().is_empty());
     }
 

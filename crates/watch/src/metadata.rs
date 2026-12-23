@@ -49,33 +49,57 @@ pub fn enabled(ids: &[String]) -> Vec<&'static dyn WatchMetadataSource> {
     heronite_watch_metadata::enabled(ids)
 }
 
-/// The sources asked for `title`: the ones the settings turn on, and for an
-/// anime (`kitsu:`, `anilist:`, `mal:`, `anidb:`) the Anime Kitsu source (its
-/// episodes, with the `kitsu:ID:EP` ids the stream addons are asked for) and
-/// AniList (the synopsis, studio, score, trailer and the Similar / Community
-/// rails) last when they are not on. A person who turned on an anime catalogue
-/// must not land on a page that cannot play what it listed or leaves the anime
-/// sources' own lists empty. Last, so the person's own order still leads; the
-/// cache key stays the configured set ([`sources_key`]), which the library's
-/// art fold asks with too.
+/// The sources asked for `title`: the ones the settings turn on, in their order.
+///
+/// An anime (`anilist:`, `kitsu:`, `mal:`, `anidb:`) is described by the anime
+/// databases first, whatever else is on: AniList says what it is (its synopsis,
+/// voices, staff, score and the Similar / Community rails) and Kitsu lists its
+/// episodes, with the `kitsu:ID:EP` ids the stream addons are asked for. Both
+/// are always asked, on or not: a person who turned on an anime catalogue must
+/// not land on a page that cannot play what it listed. The person's order holds
+/// among them, and the other sources fill what they leave empty. The cache key
+/// stays the configured set ([`sources_key`]), which the library's art fold asks
+/// with too.
 fn sources_for(ids: &[String], title: &TitleRef) -> Vec<&'static dyn WatchMetadataSource> {
-    let mut sources = enabled(ids);
-    if heronite_watch_core::tracker::AnimeIds::of_id(&title.id).is_some() {
-        for wanted in ANIME_SOURCES {
-            if !sources.iter().any(|source| source.descriptor().id == wanted) {
-                if let Some(source) = heronite_watch_metadata::sources().iter().copied().find(|source| source.descriptor().id == wanted) {
-                    sources.push(source);
-                }
-            }
+    let enabled = enabled(ids);
+    if !is_anime(title) {
+        return enabled;
+    }
+    let (mut sources, others): (Vec<_>, Vec<_>) = enabled.into_iter().partition(|source| ANIME_SOURCES.contains(&source.descriptor().id));
+    for wanted in ANIME_SOURCES {
+        if !sources.iter().any(|source| source.descriptor().id == wanted) {
+            sources.extend(heronite_watch_metadata::sources().iter().copied().find(|source| source.descriptor().id == wanted));
         }
     }
+    sources.extend(others);
     sources
 }
 
-/// The metadata sources an anime page always asks, in order when the person's
-/// list leaves them out: Kitsu (its episodes) then AniList (what the anime is,
-/// and its two rails).
-const ANIME_SOURCES: [&str; 2] = ["kitsu", "anilist"];
+/// The metadata sources that lead an anime page, in order when the person's list
+/// leaves them out.
+const ANIME_SOURCES: [&str; 2] = ["anilist", "kitsu"];
+
+/// Whether the title is keyed by an anime database's id.
+fn is_anime(title: &TitleRef) -> bool {
+    heronite_watch_core::tracker::AnimeIds::of_id(&title.id).is_some()
+}
+
+/// The pictures of an anime no anime database has a gallery for: TMDB's, when
+/// the person turned TMDB on and the anime maps to a title it knows. It adds
+/// nothing else, and the page is whole without it, so a failure is only logged.
+fn anime_stills(ctx: &MetaCtx<'_>, title: &TitleRef) -> Vec<String> {
+    let asked = || -> Result<Vec<String>> {
+        let Some(ids) = heronite_watch_core::tracker::AnimeIds::of_id(&title.id) else { return Ok(Vec::new()) };
+        let Some(imdb) = heronite_watch_animeids::arm::resolve(ctx.http, &ids)?.and_then(|mapping| mapping.imdb) else {
+            return Ok(Vec::new());
+        };
+        heronite_watch_tmdb::meta::stills(ctx, &imdb)
+    };
+    asked().unwrap_or_else(|error| {
+        log::debug!("watch details: no stills for {}: {error:#}", title.id);
+        Vec::new()
+    })
+}
 
 /// What this machine already knows about `title`, however old, and whether that is
 /// still fresh. No network: a page draws this at once and asks behind it.
@@ -131,12 +155,17 @@ pub fn details_with(http: &dyn Transport, app: &AppPaths, title: &TitleRef) -> R
     }
     // A source that needs a key (TMDB) reads its own entry; Cinemeta ignores it.
     let credentials = heronite_watch_state::store::StoreCredentials::new(app);
-    let enabled = sources_for(&heronite_watch_state::settings::read(app).metadata_sources, title);
-    match heronite_watch_metadata::answer(&enabled, &MetaCtx::with(http, &credentials), title) {
+    let ids = heronite_watch_state::settings::read(app).metadata_sources;
+    let enabled = sources_for(&ids, title);
+    let ctx = MetaCtx::with(http, &credentials);
+    match heronite_watch_metadata::answer(&enabled, &ctx, title) {
         Ok(Some(heronite_watch_metadata::Answer { details: mut answer, partial })) => {
             // What the missing source said last time still stands.
             if let Some(known) = cached.filter(|_| partial) {
                 answer.merge(known.details);
+            }
+            if answer.images.is_empty() && is_anime(title) && ids.iter().any(|id| id == "tmdb") {
+                answer.images = anime_stills(&ctx, title);
             }
             let kept = cache::CachedDetails { schema: cache::SCHEMA, fetched_at: Utc::now(), partial, details: answer.clone() };
             if let Err(error) = cache::keep(&root, title, &sources, kept) {
@@ -167,10 +196,10 @@ mod tests {
         let ids = |sources: Vec<&'static dyn WatchMetadataSource>| sources.iter().map(|source| source.descriptor().id).collect::<Vec<_>>();
         let anime = TitleRef::new("stremio", "anilist:21", "series");
         let film = TitleRef::new("stremio", "tt0133093", "movie");
-        assert_eq!(ids(sources_for(&[], &anime)), ["kitsu", "anilist"], "nothing on, still its episodes and rails");
-        assert_eq!(ids(sources_for(&["tmdb".into(), "anilist".into()], &anime)), ["tmdb", "anilist", "kitsu"], "the person's order leads");
-        assert_eq!(ids(sources_for(&["tmdb".into()], &anime)), ["tmdb", "kitsu", "anilist"], "the missing two join last");
-        assert_eq!(ids(sources_for(&["kitsu".into(), "tmdb".into()], &anime)), ["kitsu", "tmdb", "anilist"], "already on: not asked twice");
+        assert_eq!(ids(sources_for(&[], &anime)), ["anilist", "kitsu"], "nothing on, still what it is and its episodes");
+        assert_eq!(ids(sources_for(&["simkl".into(), "tmdb".into()], &anime)), ["anilist", "kitsu", "simkl", "tmdb"], "they lead");
+        assert_eq!(ids(sources_for(&["tmdb".into(), "anilist".into()], &anime)), ["anilist", "kitsu", "tmdb"], "whatever is above them");
+        assert_eq!(ids(sources_for(&["kitsu".into(), "anilist".into()], &anime)), ["kitsu", "anilist"], "the person orders the two");
         assert_eq!(ids(sources_for(&["tmdb".into()], &film)), ["tmdb"], "a film is the settings' alone");
     }
 
