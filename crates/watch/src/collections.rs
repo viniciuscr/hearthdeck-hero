@@ -122,7 +122,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fake = Fake::new();
         let rails = descriptors_with(&fake, &app(dir.path()));
-        let ids: Vec<&str> = rails.iter().map(|(_, rail)| rail.id.as_str()).collect();
+        let ids: Vec<&str> = rails.iter().filter(|(source, _)| source == "tmdb").map(|(_, rail)| rail.id.as_str()).collect();
         assert_eq!(
             ids,
             [
@@ -138,6 +138,25 @@ mod tests {
         );
         assert_eq!(rails[0].0, "tmdb", "the source that answers it");
         assert!(fake.seen.lock().unwrap().is_empty(), "declaring costs nothing");
+    }
+
+    #[test]
+    fn an_anime_rail_is_a_query_its_sources_catalog_declares() {
+        for (source, rail) in descriptors_with(&Fake::new(), &app(tempfile::tempdir().unwrap().path())) {
+            if rail.kind != "anime" {
+                continue;
+            }
+            assert!(rail.id.starts_with(&format!("{source}:")), "{}", rail.id);
+            assert!(heronite_watch_catalogs::find(&source).is_some(), "{source} answers it");
+            assert_eq!(rail.rule.kind, "anime");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ids: Vec<String> = descriptors_with(&Fake::new(), &app(dir.path())).into_iter().map(|(_, rail)| rail.id).collect();
+        for id in ["anilist:trending:anime", "anilist:season:anime", "kitsu:airing:anime", "simkl:trending:anime"] {
+            assert!(ids.iter().any(|known| known == id), "{id}");
+        }
+        let unique: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len());
     }
 
     #[test]
@@ -168,7 +187,7 @@ mod tests {
     #[test]
     fn settings_can_name_a_source_by_its_id() {
         let ids: Vec<&str> = sources().iter().map(|source| source.descriptor().id).collect();
-        assert_eq!(ids, ["tmdb"]);
+        assert_eq!(ids, ["tmdb", "anilist", "kitsu", "simkl"]);
         assert_eq!(source_name("tmdb"), "TMDB");
         assert_eq!(source_name("gone"), "gone", "an id this build does not have is its own name");
     }

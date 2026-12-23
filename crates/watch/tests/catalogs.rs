@@ -174,7 +174,7 @@ fn simkl_browses_the_airing_calendar_and_spends_no_quota() {
 
     let seen = http.seen.lock().unwrap().clone();
     assert!(
-        seen.iter().all(|url| url.starts_with("https://data.simkl.in/calendar/")),
+        seen.iter().all(|url| url.starts_with("https://data.simkl.in/")),
         "nothing asks api.simkl.com: the counted endpoints are never called from a catalogue ({seen:?})"
     );
 }

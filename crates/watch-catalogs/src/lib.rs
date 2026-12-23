@@ -6,8 +6,8 @@
 //! is why a source's id is all the settings file stores.
 //!
 //! Five live here: Cinemeta's manifest, TMDB's discover, Simkl's airing
-//! calendar (series, and anime too as `airing-anime`) — the last needs no key and no account, which is why only its CDN
-//! file is browsed (`heronite-watch-simkl`'s `catalog` module says what the
+//! calendar (series; anime too, with what is trending) — the last needs no key and no account, which is why only its CDN
+//! files are browsed (`heronite-watch-simkl`'s `catalog` module says what the
 //! counted endpoints would have cost) — and the Anime tab's two: the Anime Kitsu
 //! addon and AniList.
 //!
@@ -15,13 +15,15 @@
 
 use heronite_watch_core::catalog::WatchCatalogSource;
 
+pub mod anime_rails;
 pub mod cinemeta;
 pub mod kitsu;
 
 use heronite_watch_core::collections::WatchCollectionSource;
 
 static TMDB_COLLECTIONS: heronite_watch_tmdb::TmdbCollections = heronite_watch_tmdb::TmdbCollections;
-static COLLECTION_SOURCES: [&dyn WatchCollectionSource; 1] = [&TMDB_COLLECTIONS];
+static COLLECTION_SOURCES: [&dyn WatchCollectionSource; 4] =
+    [&TMDB_COLLECTIONS, &anime_rails::ANILIST, &anime_rails::KITSU, &anime_rails::SIMKL];
 
 /// Every collection source this build has, in the order Settings lists them.
 pub fn collection_sources() -> &'static [&'static dyn WatchCollectionSource] {

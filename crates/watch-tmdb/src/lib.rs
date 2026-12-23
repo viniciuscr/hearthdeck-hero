@@ -375,7 +375,7 @@ fn watch_kind(kind: &str) -> &'static str {
 fn sort_of(sort: CatalogSort, kind: &str) -> &'static str {
     let series = kind == "tv";
     match sort {
-        CatalogSort::Popular => "popularity.desc",
+        CatalogSort::Popular | CatalogSort::Trending | CatalogSort::Airing => "popularity.desc",
         CatalogSort::Rating => "vote_average.desc",
         CatalogSort::Newest if series => "first_air_date.desc",
         CatalogSort::Newest => "primary_release_date.desc",

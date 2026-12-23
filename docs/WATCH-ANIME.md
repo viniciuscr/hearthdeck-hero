@@ -300,8 +300,7 @@ Built (fork/main, 2026-12-06/07; anime metadata and rails added 2026-12-20):
   bucket, by anime ids when there is no IMDb id). An anime page always asks the
   Kitsu metadata source for its episodes, even when it is off.
 - **A2:** `watch-anilist`: sign-in (loopback or paste), tracker, catalogue
-  (Browse with every sort and genre/year/season/format/status filters, then
-  trending, popular, top, this season), metadata for `anilist:`, `mal:`,
+  (one, with every order and filter: see 2026-12-23), metadata for `anilist:`, `mal:`,
   `kitsu:` and `anidb:` ids. Simkl's free anime calendar is a third catalogue,
   filtered and sorted locally.
 - **A3:** `watch-mal` (PKCE sign-in, tracker); AniList, MyAnimeList and Simkl
@@ -310,6 +309,13 @@ Built (fork/main, 2026-12-06/07; anime metadata and rails added 2026-12-20):
 - **A5:** Movies and Series drop titles on the anime list once an anime
   catalogue is on (a Settings switch, on by default).
 - **A4, first step:** the person's own stream addon URLs in Settings.
+- **2026-12-23 — one catalogue per source:** AniList, Kitsu and Simkl are one
+  catalogue each, and trending, popular, airing and top rated are its orders. All
+  three take the `type` filter (All / Series / Movies): AniList by format, Simkl
+  over its files, and Kitsu, which has no such filter, from up to five of its pages
+  at a time. "This season" is a value of AniList's season filter. The same lists are
+  rails Settings → Watch → Home can turn on (`watch-catalogs::anime_rails`), headed
+  with their source's name.
 - **2026-12-20 — anime metadata and the two rails:** AniList's metadata request
   asks `duration`, `source`, `season`, `trailer`, `recommendations` (twelve,
   best rated first) and `relations` in the one visit. `recommendations` fill
@@ -375,9 +381,9 @@ is, not discovered on a page with an empty card.
 
 | Source | Catalogue | Metadata | Tracker | Import | Answers by |
 |---|---|---|---|---|---|
-| **AniList** | Browse (Popular / Rating / Newest / Title; genre, year, season, format, status), Trending, Popular, Top rated, This season; search | synopsis, score, genres, airing status, studio, format, season, episode count, source material, next airing, runtime, trailer; **Community** = `recommendations`, **Similar** = `relations` | yes: `SaveMediaListEntry`, absolute episode progress, never lowers a count | whole list, status lists; Planning → watchlist, progress → watched episodes | `anilist:N`; `mal:N` by `idMal`; `kitsu:` / `anidb:` through ARM |
-| **Anime Kitsu** (Stremio addon) | trending, popular, rating, airing; search list (`kitsu-anime-list`) | name, year, rating, description, genres, art, episodes with `kitsu:ID:EP` video ids, trailers; no rails | no | no | `kitsu:`, `anilist:`, `mal:`, `anidb:` |
-| **Simkl** | anime airing calendar (`calendar/v2/anime.json`), genre/year filters, four local sorts | IMDb/Simkl titles only today (the redirect resolves `imdb`; the record is `/movies`, `/tv` or `/anime` with Simkl's id); `None` for an anime id | yes: `anime` bucket when no IMDb id, `ids` by `mal`/`anilist`/`anidb`/`kitsu`, flat absolute `episodes` | yes: all-items `anime` bucket | catalogue keyed `anilist:` → `kitsu:` → `mal:`; tracker/import take anime ids |
+| **AniList** | one: Trending / Popular / Airing / Rating / Newest / Title; type, genre, year, season (with This season), format, status; search | synopsis, score, genres, airing status, studio, format, season, episode count, source material, next airing, runtime, trailer; **Community** = `recommendations`, **Similar** = `relations` | yes: `SaveMediaListEntry`, absolute episode progress, never lowers a count | whole list, status lists; Planning → watchlist, progress → watched episodes | `anilist:N`; `mal:N` by `idMal`; `kitsu:` / `anidb:` through ARM |
+| **Anime Kitsu** (Stremio addon) | one: Trending / Popular / Airing / Rating; type, genre; search list (`kitsu-anime-list`) | name, year, rating, description, genres, art, episodes with `kitsu:ID:EP` video ids, trailers; no rails | no | no | `kitsu:`, `anilist:`, `mal:`, `anidb:` |
+| **Simkl** | one, over the airing calendar (`calendar/v2/anime.json`) and what trends today (`discover/trending/anime/today_500.json`): Trending / Popular / Airing / Rating / Newest / Title; type, genre, year, country | IMDb/Simkl titles only today (the redirect resolves `imdb`; the record is `/movies`, `/tv` or `/anime` with Simkl's id); `None` for an anime id | yes: `anime` bucket when no IMDb id, `ids` by `mal`/`anilist`/`anidb`/`kitsu`, flat absolute `episodes` | yes: all-items `anime` bucket | catalogue keyed `anilist:` → `kitsu:` → `mal:`; tracker/import take anime ids |
 | **MyAnimeList** | no | no metadata source yet | yes: `my_list_status`, absolute `num_watched_episodes`, PKCE `plain` + refresh | yes: `/users/@me/animelist` | `mal:N`, else ARM |
 
 **How the rails fill.** A rail card is `Related { id, kind, name, year, poster,

@@ -77,7 +77,7 @@ impl WatchCatalogSource for Cinemeta {
             "" => match request.sort {
                 CatalogSort::Rating => "imdbRating",
                 CatalogSort::Newest => "year",
-                CatalogSort::Popular | CatalogSort::Title => "top",
+                CatalogSort::Popular | CatalogSort::Title | CatalogSort::Trending | CatalogSort::Airing => "top",
             },
             named => named,
         };

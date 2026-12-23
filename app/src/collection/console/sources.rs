@@ -649,7 +649,7 @@ fn collection_shelf<'a>(
     let mark = heronite_watch::collections::mark(&descriptor.id);
     let keys: Vec<SharedString> = marked.filter(|(marker, _)| *marker == mark).map(|(_, key)| SharedString::from(key)).collect();
     (!keys.is_empty()).then(|| Shelf {
-        title: SharedString::from(crate::fork::watch::rails::title(descriptor)),
+        title: SharedString::from(crate::fork::watch::rails::header(descriptor)),
         total: keys.len(),
         kind: SharedString::from(mark),
         surface: None,

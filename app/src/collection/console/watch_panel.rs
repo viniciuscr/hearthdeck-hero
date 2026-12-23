@@ -110,6 +110,22 @@ impl CollectionView {
                     // the request sends), and its arrows appear only when there is
                     // more than one to pick.
                     let (at, total) = crate::collection::watch_catalog::filter_steps(filter, chosen_value.as_deref());
+                    // Films or series: three words, all on screen, like the Shelf's.
+                    if filter.id == heronite_watch::catalog::TYPE_FILTER {
+                        let options: Vec<(SharedString, Option<usize>)> = (0..total)
+                            .map(|step| {
+                                let value = crate::collection::watch_catalog::filter_at(filter, step);
+                                (value.map(|value| filter_value(&filter.id, value)).unwrap_or_else(|| tr!("All").into()), None)
+                            })
+                            .collect();
+                        places.push((item, children.len()));
+                        children.push(kit::caption(filter_label(&filter.id, &filter.label)).into_any_element());
+                        children.push(
+                            segments(&options, at, focus == item, |k| to(item, &pointer::along(at, k, Pad::Left, Pad::Right)))
+                                .into_any_element(),
+                        );
+                        continue;
+                    }
                     let value = crate::collection::watch_catalog::filter_at(filter, at);
                     let text: SharedString = value.map(|value| filter_value(&filter.id, value)).unwrap_or_else(|| tr!("All").into());
                     let (can_left, can_right) = if filter.required { (total > 1, total > 1) } else { (at > 0, at < filter.values.len()) };
@@ -496,19 +512,9 @@ fn catalog_name(source: &str, id: &str, name: &str) -> SharedString {
         ("cinemeta", "top") => tr!("Popular").to_string().into(),
         ("cinemeta", "imdbRating") => tr!("Top rated").to_string().into(),
         ("cinemeta", "year") => tr!("Year").to_string().into(),
-        // Simkl's one catalog. Its label carries the source's name: the data is
+        // Simkl's one catalog of series. Its label carries the source's name: the data is
         // Simkl's and its terms ask for the attribution.
         ("simkl", "airing") => tr!("Airing on Simkl").to_string().into(),
-        ("kitsu", "kitsu-anime-trending") | ("anilist", "trending") => tr!("Trending").to_string().into(),
-        ("kitsu", "kitsu-anime-popular") | ("anilist", "popular") => tr!("Popular").to_string().into(),
-        ("kitsu", "kitsu-anime-rating") | ("anilist", "top") => tr!("Top rated").to_string().into(),
-        ("kitsu", "kitsu-anime-airing") => tr!("Airing").to_string().into(),
-        ("kitsu", "kitsu-anime-list") => tr!("A–Z").to_string().into(),
-        ("anilist", "season") => tr!("This season").to_string().into(),
-        ("anilist", "browse") => tr!("Browse").to_string().into(),
-        // Simkl's anime calendar: its label carries the source's name, as the
-        // TV one does.
-        ("simkl", "airing-anime") => tr!("Airing on Simkl").to_string().into(),
         _ => SharedString::from(name.to_owned()),
     }
 }
@@ -520,6 +526,8 @@ fn sort_name(sort: CatalogSort) -> SharedString {
         CatalogSort::Rating => tr!("Top rated").to_string().into(),
         CatalogSort::Newest => tr!("Year").to_string().into(),
         CatalogSort::Title => tr!("Title").to_string().into(),
+        CatalogSort::Trending => tr!("Trending").to_string().into(),
+        CatalogSort::Airing => tr!("Airing").to_string().into(),
     }
 }
 
@@ -527,6 +535,7 @@ fn sort_name(sort: CatalogSort) -> SharedString {
 /// wording otherwise.
 fn filter_label(id: &str, label: &str) -> SharedString {
     match id {
+        "type" => tr!("Media type").to_string().into(),
         "genre" => tr!("Genre").to_string().into(),
         "year" => tr!("Year").to_string().into(),
         "rating" => tr!("Rating").to_string().into(),
@@ -561,6 +570,7 @@ fn filter_value(id: &str, value: &str) -> SharedString {
         // capitals than in the file's lower case.
         ("country", code) => SharedString::from(code.to_ascii_uppercase()),
         // AniList's seasons and airing states, in the person's language.
+        ("season", "This season") => tr!("This season").into(),
         ("season", "Winter") => tr!("Winter").into(),
         ("season", "Spring") => tr!("Spring").into(),
         ("season", "Summer") => tr!("Summer").into(),
@@ -568,7 +578,8 @@ fn filter_value(id: &str, value: &str) -> SharedString {
         ("status", "Airing") => tr!("Airing").into(),
         ("status", "Finished") => trc!("series", "Finished").into(),
         ("status", "Upcoming") => tr!("Upcoming").into(),
-        ("format", "Movie") => tr!("Movie").into(),
+        ("type", "Movie") => tr!("Movies").into(),
+        ("type", "Series") => tr!("Series").into(),
         _ => SharedString::from(value.to_owned()),
     }
 }
@@ -607,6 +618,8 @@ mod tests {
         assert_eq!(filter_label("language", "language").as_ref(), "Original language");
         assert_eq!(filter_label("adult", "adult").as_ref(), "Adult content");
         assert_eq!(filter_label("status", "status").as_ref(), "Status");
+        assert_eq!(filter_label("type", "Type").as_ref(), "Media type");
+        assert_eq!(filter_value("type", "Movie").as_ref(), "Movies");
         assert_eq!(filter_label("anything", "Anything").as_ref(), "Anything", "a source's unknown field keeps its own name");
     }
 

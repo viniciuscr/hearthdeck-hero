@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::http::Transport;
 use crate::provider::Credentials;
-use crate::title::Title;
+use crate::title::{Title, TitleKind};
 use crate::Result;
 
 /// Which page of which catalog: what the Movies and Series tabs ask for.
@@ -41,6 +41,20 @@ impl CatalogRequest {
     pub fn first(kind: &str) -> Self {
         Self { kind: kind.to_owned(), ..Self::default() }
     }
+
+    /// The value chosen for a filter, when one is.
+    pub fn filter(&self, id: &str) -> Option<&str> {
+        self.filters.iter().find(|(filter, _)| filter == id).map(|(_, value)| value.trim()).filter(|value| !value.is_empty())
+    }
+
+    /// Films only or series only, for a list that holds both ([`TYPE_FILTER`]).
+    pub fn title_type(&self) -> Option<TitleKind> {
+        match self.filter(TYPE_FILTER)? {
+            TYPE_MOVIE => Some(TitleKind::Movie),
+            TYPE_SERIES => Some(TitleKind::Series),
+            _ => None,
+        }
+    }
 }
 
 /// How a catalog can be ordered by the source.
@@ -59,7 +73,17 @@ pub enum CatalogSort {
     Newest,
     /// Alphabetically by title.
     Title,
+    /// What people are watching these days.
+    Trending,
+    /// Only what is airing now, the most watched first.
+    Airing,
 }
+
+/// The filter that splits a list of films and series, as the anime ones are.
+pub const TYPE_FILTER: &str = "type";
+/// Its values.
+pub const TYPE_SERIES: &str = "Series";
+pub const TYPE_MOVIE: &str = "Movie";
 
 /// A filter a catalog takes, with the values it offers. The ids are the
 /// source's (`genre`, `year`, …); the screens draw one row per filter.
@@ -71,6 +95,18 @@ pub struct CatalogFilter {
     pub values: Vec<String>,
     /// A value has to be chosen before the catalog can be asked.
     pub required: bool,
+}
+
+impl CatalogFilter {
+    /// The [`TYPE_FILTER`]: both, unless one is chosen.
+    pub fn title_type() -> Self {
+        Self {
+            id: TYPE_FILTER.to_owned(),
+            label: "Type".to_owned(),
+            values: vec![TYPE_SERIES.to_owned(), TYPE_MOVIE.to_owned()],
+            required: false,
+        }
+    }
 }
 
 /// One catalog a source offers the Movies and Series tabs.

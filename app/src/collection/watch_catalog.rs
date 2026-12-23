@@ -283,18 +283,17 @@ impl CollectionView {
         }
     }
 
-    /// The catalog the tab shows now (that source's first one by default).
+    /// The catalog the tab shows now: that source's first one by default, and when the
+    /// one it was opened on is no longer declared.
     pub(super) fn watch_feed_catalog(&self, kind: &str) -> String {
-        match self.watch.catalog.feeds.get(kind).map(|feed| feed.catalog.clone()).filter(|catalog| !catalog.is_empty()) {
-            Some(catalog) => catalog,
-            None => {
-                let source = self.watch_feed_source(kind);
-                self.watch_catalogs_of(kind)
-                    .into_iter()
-                    .find(|(id, _)| *id == source)
-                    .map(|(_, catalog)| catalog.id)
-                    .unwrap_or_else(|| DEFAULT_CATALOG.to_owned())
-            }
+        let source = self.watch_feed_source(kind);
+        let mut declared: Vec<String> =
+            self.watch_catalogs_of(kind).into_iter().filter(|(id, _)| *id == source).map(|(_, catalog)| catalog.id).collect();
+        let chosen = self.watch.catalog.feeds.get(kind).map(|feed| feed.catalog.clone()).filter(|catalog| !catalog.is_empty());
+        match chosen {
+            Some(chosen) if declared.is_empty() || declared.contains(&chosen) => chosen,
+            _ if declared.is_empty() => DEFAULT_CATALOG.to_owned(),
+            _ => declared.swap_remove(0),
         }
     }
 

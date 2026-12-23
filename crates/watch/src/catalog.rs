@@ -20,7 +20,7 @@ use heronite_watch_state::collection;
 use heronite_watch_state::store::StoreCredentials;
 
 pub use heronite_watch_core::catalog::{
-    CatalogDescriptor, CatalogFilter, CatalogPage, CatalogRequest, CatalogSort, CatalogSourceDescriptor, WatchCatalogSource,
+    CatalogDescriptor, CatalogFilter, CatalogPage, CatalogRequest, CatalogSort, CatalogSourceDescriptor, WatchCatalogSource, TYPE_FILTER,
 };
 
 /// How much of a catalog answer the transport keeps. A page can be one whole CDN

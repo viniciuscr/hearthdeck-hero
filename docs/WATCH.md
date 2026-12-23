@@ -1173,7 +1173,7 @@ Envelope, source `stremio-core`:
 
 - A **catalog source** declares the catalogs the Movies and Series tabs browse
   (`WatchCatalogSource`): each with a name, its kind, the orders it can page by
-  (a closed set: Popular, Rating, Newest, Title), its filters (id, label,
+  (a closed set: Popular, Rating, Newest, Title, Trending, Airing), its filters (id, label,
   values, required) and whether it takes a search and `skip`. The panel draws
   what the enabled sources declare; with none enabled the tabs keep what the
   rails carry. `WatchProvider` (titles, streams, playback) carries no catalog
