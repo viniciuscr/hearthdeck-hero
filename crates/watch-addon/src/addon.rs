@@ -281,6 +281,7 @@ impl MetaDetails {
             runtime: text(self.runtime),
             rating: text(self.imdb_rating),
             rating_source: None,
+            entries: Vec::new(),
             description: self.description.filter(|text| !text.trim().is_empty()),
             genres: clean(genres),
             directors: clean(self.director),

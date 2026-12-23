@@ -120,7 +120,7 @@ pub(in crate::collection::console::watch_page) fn detail_lines(
         push(tr!("Country").into(), names(&details.countries));
         push(tr!("Awards").into(), details.awards.clone());
         push(tr!("Status").into(), details.series_status.clone());
-        push(tr!("Seasons").into(), (details.season_count() > 0).then(|| details.season_count().to_string()));
+        push(tr!("Seasons").into(), Some(details.shown_seasons()).filter(|seasons| *seasons > 0).map(|seasons| seasons.to_string()));
         push(tr!("Episodes").into(), (details.episode_count() > 0).then(|| details.episode_count().to_string()));
         // Whatever else the chosen sources know and we do not model: a tagline, a
         // budget, a network, the original language. A source that knows more adds

@@ -26,12 +26,30 @@ pub(in crate::collection::console::watch_page) fn episode_label(episode: &Episod
     format!("{} · {}", episode.number, episode_name(episode))
 }
 
+/// "S1E2", or "Episode 2" when the season is a title of its own (`apart`): its
+/// source counts every such title as season 1, whichever season the page says.
+pub(in crate::collection::console::watch_page) fn episode_code(episode: &Episode, apart: bool) -> String {
+    if apart {
+        tr!("Episode {n}", n = episode.number).to_string()
+    } else {
+        episode.code()
+    }
+}
+
 /// "S1E2 · 18 Apr 2011": the picker row's second line.
-pub(in crate::collection::console::watch_page) fn episode_desc(episode: &Episode, locale: DateLocale) -> String {
-    let mut parts = vec![episode.code()];
+pub(in crate::collection::console::watch_page) fn episode_desc(episode: &Episode, apart: bool, locale: DateLocale) -> String {
+    let mut parts = vec![episode_code(episode, apart)];
     parts
         .extend(episode.released.as_deref().map(|at| heronite_data::text::format_timestamp(at, locale)).filter(|at| !at.trim().is_empty()));
     parts.join(" \u{b7} ")
+}
+
+/// "Season 3", or "Season 3 · Part 2" for one that was split into titles.
+pub(in crate::collection::console::watch_page) fn season_label(season: u32, part: Option<u32>) -> String {
+    match part {
+        Some(part) => tr!("Season {n} · Part {part}", n = season, part = part).to_string(),
+        None => tr!("Season {n}", n = season).to_string(),
+    }
 }
 
 /// One row of a season's episodes ("episode:{index}" in the list). A tick means
@@ -42,9 +60,10 @@ pub(in crate::collection::console::watch_page) fn episode_row(
     index: usize,
     state: WatchedState,
     resuming: bool,
+    apart: bool,
     locale: DateLocale,
 ) -> Row {
-    let mut parts = vec![episode_desc(episode, locale)];
+    let mut parts = vec![episode_desc(episode, apart, locale)];
     match state {
         WatchedState::InProgress { .. } => {
             let percent = state.percent().unwrap_or_default();
@@ -68,8 +87,13 @@ pub(in crate::collection::console::watch_page) fn episode_row(
 
 /// The picked episode above the title's own details: still, code, name, date,
 /// rating and what it is about.
-pub(in crate::collection::console::watch_page) fn episode_card(episode: &Episode, still: Option<ImageSource>, locale: DateLocale) -> Div {
-    let mut line = vec![episode.code()];
+pub(in crate::collection::console::watch_page) fn episode_card(
+    episode: &Episode,
+    apart: bool,
+    still: Option<ImageSource>,
+    locale: DateLocale,
+) -> Div {
+    let mut line = vec![episode_code(episode, apart)];
     line.extend(episode.released.as_deref().map(|at| heronite_data::text::format_timestamp(at, locale)).filter(|at| !at.trim().is_empty()));
     line.extend(episode.rating.as_ref().map(|rating| tr!("IMDb {rating}", rating = rating).to_string()));
     div()
@@ -88,7 +112,7 @@ pub(in crate::collection::console::watch_page) fn episode_card(episode: &Episode
         )
         .child(div().text_size(u(20.)).font_weight(theme::W_BOLD).text_color(theme::text_primary()).child(format!(
             "{} \u{b7} {}",
-            episode.code(),
+            episode_code(episode, apart),
             episode_name(episode)
         )))
         .children((!line.is_empty()).then(|| div().text_size(u(14.)).text_color(theme::text_muted()).child(line.join(" \u{b7} "))))

@@ -74,17 +74,42 @@ impl MetaDescriptor {
 pub struct MetaCtx<'a> {
     pub http: &'a dyn Transport,
     pub credentials: Option<&'a dyn crate::provider::Credentials>,
+    /// Every season of the show the title belongs to, itself included, when an
+    /// anime database lists them as titles of their own; empty otherwise. A
+    /// source that can name them all in the request it already makes fills
+    /// [`TitleDetails::entries`].
+    pub show: &'a [ShowPart],
+}
+
+/// One season of a show that the anime databases list as a title of its own
+/// (*Attack on Titan Season 3 Part 2*).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShowPart {
+    pub anilist: u64,
+    pub season: u32,
+    /// Which part of the season, when it was split into several titles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<u32>,
+}
+
+/// A season the page can turn to: which one, and the title it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeasonEntry {
+    pub season: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<u32>,
+    pub card: Related,
 }
 
 impl<'a> MetaCtx<'a> {
     /// A source with no key to read (Cinemeta, and every test that does not care).
     pub fn new(http: &'a dyn Transport) -> Self {
-        Self { http, credentials: None }
+        Self { http, credentials: None, show: &[] }
     }
 
     /// A source that reads its own entry from the credential store.
     pub fn with(http: &'a dyn Transport, credentials: &'a dyn crate::provider::Credentials) -> Self {
-        Self { http, credentials: Some(credentials) }
+        Self { http, credentials: Some(credentials), show: &[] }
     }
 }
 
@@ -178,6 +203,11 @@ pub struct TitleDetails {
     /// more adds more rows without the page changing.
     #[serde(default)]
     pub extras: Vec<Fact>,
+    /// The seasons of the show this title is one of, itself included, when each
+    /// is a title of its own (anime). Each keeps its own episodes, progress and
+    /// place on a tracker's list; the page turns from one to the other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<SeasonEntry>,
     /// Titles the sources say are alike (Simkl's `similar`, AniList's related
     /// anime), as the rail the page draws. A source that knows none leaves it
     /// empty and the rail with it.
@@ -367,6 +397,9 @@ impl TitleDetails {
         // The rails are a list, not a single answer: the first source to fill
         // each is what the page shows, and a second one adds the titles it knows
         // that the first did not (one title, one card).
+        if self.entries.is_empty() {
+            self.entries = other.entries;
+        }
         merge_related(&mut self.similar, other.similar);
         merge_related(&mut self.recommended, other.recommended);
         for fact in other.extras {
@@ -392,6 +425,15 @@ impl TitleDetails {
     /// How many seasons and episodes the source lists.
     pub fn season_count(&self) -> usize {
         self.seasons().len()
+    }
+
+    /// How many seasons the show has, for the page to say: the show's own when
+    /// each is a title of its own, else the ones this title lists.
+    pub fn shown_seasons(&self) -> usize {
+        if self.entries.is_empty() {
+            return self.season_count();
+        }
+        self.entries.iter().map(|entry| entry.season).collect::<std::collections::BTreeSet<_>>().len()
     }
 
     pub fn episode_count(&self) -> usize {

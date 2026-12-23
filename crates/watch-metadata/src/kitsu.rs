@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use anyhow::Result;
 use heronite_watch_addon::addon::AddonClient;
 use heronite_watch_core::http::Transport;
-use heronite_watch_core::metadata::{MetaCtx, MetaDescriptor, TitleDetails, TitleRef, WatchMetadataSource};
+use heronite_watch_core::metadata::{Episode, MetaCtx, MetaDescriptor, TitleDetails, TitleRef, WatchMetadataSource};
 
 /// Where Anime Kitsu lives. The source keeps its own copy of the host the
 /// catalogue source uses, so neither depends on the other.
@@ -73,7 +73,31 @@ impl WatchMetadataSource for Kitsu {
         if !PREFIXES.iter().any(|prefix| title.id.starts_with(prefix)) {
             return Ok(None);
         }
-        AddonClient::new(ctx.http, self.manifest)?.details(&title.kind, &title.id)
+        let mut details = AddonClient::new(ctx.http, self.manifest)?.details(&title.kind, &title.id)?;
+        if let Some(details) = &mut details {
+            drop_padding(&mut details.episodes);
+        }
+        Ok(details)
+    }
+}
+
+/// Takes off the episodes the addon invents after the last real one: it pads a
+/// running show with nameless "Episode N" entries that all repeat the last
+/// episode's date (*One Piece* had 241 of them). A season released in one day
+/// looks alike, so the run only counts as padding when the episode it follows
+/// did not itself share its date with the one before.
+fn drop_padding(episodes: &mut Vec<Episode>) {
+    let invented = |episode: &Episode| {
+        let name = episode.name.trim();
+        let nameless = name.is_empty() || name.strip_prefix("Episode ").is_some_and(|number| number.parse::<u32>().is_ok());
+        nameless && episode.thumbnail.is_none() && episode.overview.is_none()
+    };
+    let Some(date) = episodes.last().and_then(|last| last.released.clone()) else { return };
+    let same = |episode: &Episode| episode.released.as_ref() == Some(&date);
+    let real = episodes.iter().rposition(|episode| !(invented(episode) && same(episode))).map_or(0, |at| at + 1);
+    let follows_a_weekly = real >= 2 && same(&episodes[real - 1]) && !same(&episodes[real - 2]);
+    if follows_a_weekly {
+        episodes.truncate(real);
     }
 }
 
@@ -138,5 +162,38 @@ mod tests {
             let title = TitleRef::new("stremio", id, "series");
             assert!(Kitsu::builtin().details(&MetaCtx::new(&fake), &title).unwrap().is_some(), "{id}");
         }
+    }
+
+    #[test]
+    fn the_invented_tail_goes_and_a_season_released_in_a_day_stays() {
+        let episode = |number: u32, name: &str, released: &str| Episode {
+            id: format!("kitsu:12:{number}"),
+            season: 1,
+            number,
+            name: name.into(),
+            released: Some(released.into()),
+            ..Episode::default()
+        };
+        let left = |mut episodes: Vec<Episode>| {
+            drop_padding(&mut episodes);
+            episodes.len()
+        };
+        let weekly = vec![
+            episode(1, "One", "2026-09-20"),
+            episode(2, "Two", "2026-09-27"),
+            episode(3, "Episode 3", "2026-09-27"),
+            episode(4, "", "2026-09-27"),
+        ];
+        assert_eq!(left(weekly.clone()), 2);
+        assert_eq!(left(weekly[..2].to_vec()), 2, "nothing invented, nothing taken");
+        let next_week = vec![weekly[0].clone(), weekly[1].clone(), episode(3, "Episode 3", "2026-10-04")];
+        assert_eq!(left(next_week), 3, "an unnamed episode with a day of its own is a real one");
+        let at_once: Vec<Episode> = (1..=12).map(|n| episode(n, &format!("Episode {n}"), "2026-01-01")).collect();
+        assert_eq!(left(at_once.clone()), 12);
+        let mut half_named = at_once;
+        half_named[0].name = "Pilot".into();
+        half_named[1].name = "Second".into();
+        assert_eq!(left(half_named), 12, "named or not, one day released them all");
+        assert_eq!(left(Vec::new()), 0);
     }
 }

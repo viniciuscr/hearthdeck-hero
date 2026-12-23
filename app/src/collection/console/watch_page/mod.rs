@@ -41,7 +41,7 @@ mod gallery;
 
 mod sections;
 use sections::details::{detail_lines, facts_line, title_status, watched_line};
-use sections::episode::{episode_card, episode_row};
+use sections::episode::{episode_card, episode_row, season_label};
 use sections::extensions::Slot;
 
 mod style;
@@ -489,7 +489,8 @@ impl CollectionView {
                     .track_scroll(self.console.game.about.handle());
                 about = about.children(extensions.take(Slot::Before));
                 if let Some(episode) = picked.as_ref() {
-                    about = about.child(episode_card(episode, still, locale));
+                    let apart = details.as_ref().is_some_and(|details| !details.entries.is_empty());
+                    about = about.child(episode_card(episode, apart, still, locale));
                 }
                 if let Some(overview) = overview {
                     about = about.child(
@@ -997,14 +998,26 @@ impl CollectionView {
         // The local record: a series' per-episode states. A film's streams are
         // the card's second tab, and its mark is the tick of the icon row.
         let progress = heronite_watch::progress::local(&self.app_paths, &game.runner, crate::fork::watch::sources::id(game));
+        // A show whose seasons are titles of their own (anime): the switch turns
+        // the page, so it stays while the next season's episodes load, and on a
+        // season that has none yet.
+        let entries = self.watch_show_entries(crate::fork::watch::sources::id(game), details);
+        let apart = !entries.is_empty();
+        if apart {
+            let options = entries.iter().map(|entry| season_label(entry.season, entry.part).into()).collect();
+            let here = entries.iter().position(|entry| entry.card.id == crate::fork::watch::sources::id(game)).unwrap_or(0);
+            rows.push(Row::choice("season", tr!("Season"), options, here));
+        }
         let Some(details) = details.filter(|details| !details.episodes.is_empty()) else {
             return rows;
         };
         let selection = self.watch_ensure_selection(&game.key, details);
         let seasons = details.seasons();
         let season = seasons.get(selection.season).copied().unwrap_or(1);
-        let options: Vec<SharedString> = seasons.iter().map(|number| SharedString::from(tr!("Season {n}", n = number))).collect();
-        rows.push(Row::choice("season", tr!("Season"), options, selection.season));
+        if !apart {
+            let options = seasons.iter().map(|number| season_label(*number, None).into()).collect();
+            rows.push(Row::choice("season", tr!("Season"), options, selection.season));
+        }
         // A tick means this episode was finished, taken from the per-episode
         // records: the resume pointer only says where playback starts, so it
         // cannot stand for "watched" (it moves to the next episode the moment
@@ -1019,9 +1032,27 @@ impl CollectionView {
                 .or_else(|| episodes.values().find(|record| record.season == Some(season) && record.number == Some(episode.number)))
                 .map_or(WatchedState::Unwatched, |record| record.state());
             let resuming = resuming.as_deref() == Some(episode.id.as_str());
-            rows.push(episode_row(episode, index, state, resuming, locale));
+            rows.push(episode_row(episode, index, state, resuming, apart, locale));
         }
         rows
+    }
+
+    /// ◀ ▶ on the season row. A show's season that is a title of its own opens
+    /// that title, with the pad left where it is; the others are this title's.
+    fn watch_change_season(&mut self, game: &CollectionGame, index: usize, cx: &mut Context<Self>) {
+        let id = crate::fork::watch::sources::id(game);
+        let details = self.watch_details(&game.key);
+        let entries = self.watch_show_entries(id, details.as_deref());
+        if !entries.is_empty() {
+            if let Some(entry) = entries.get(index).filter(|entry| entry.card.id != id) {
+                self.watch_turn_in_place(&entry.card.id);
+                self.watch_open_related(&entry.card, cx);
+            }
+        } else if let Some(details) = details {
+            self.watch_pick_season(&game.key, &details, index);
+            self.watch_forget_streams();
+        }
+        cx.notify();
     }
 
     /// The sheet's rows: the primary action, the three marks and Full page.
@@ -1374,11 +1405,7 @@ impl CollectionView {
                 true
             }
             Outcome::Changed(id, Value::Choice { index, .. }) if id.as_ref() == "season" => {
-                if let Some(details) = self.watch_details(key) {
-                    self.watch_pick_season(&game.key, &details, index);
-                    self.watch_forget_streams();
-                    cx.notify();
-                }
+                self.watch_change_season(&game, index, cx);
                 true
             }
             // ↑ on the first row: the marks above it. Every title has the two
@@ -1464,11 +1491,7 @@ impl CollectionView {
                 true
             }
             Outcome::Changed(id, Value::Choice { index, .. }) if id.as_ref() == "season" => {
-                if let Some(details) = self.watch_details(&game.key) {
-                    self.watch_pick_season(&game.key, &details, index);
-                    self.watch_forget_streams();
-                    cx.notify();
-                }
+                self.watch_change_season(game, index, cx);
                 true
             }
             Outcome::Edge(Pad::Up) => {
@@ -1663,7 +1686,7 @@ fn watch_later_press(pad: Pad) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::sections::episode::{episode_desc, episode_label, episode_name};
+    use super::sections::episode::{episode_code, episode_desc, episode_label, episode_name};
     use super::*;
     use heronite_i18n::trn;
     use heronite_watch::metadata::Episode;
@@ -1754,12 +1777,21 @@ mod tests {
         let picked = picked_episode(&details, selection).expect("the season has two episodes");
         assert_eq!(picked.code(), "S1E2");
         assert_eq!(episode_label(picked), "2 \u{b7} The Kingsroad");
-        assert_eq!(episode_desc(picked, DateLocale::En), "S1E2 \u{b7} 1/12/2011");
+        assert_eq!(episode_desc(picked, false, DateLocale::En), "S1E2 \u{b7} 1/12/2011");
         // The row's id says which episode of the season the list means.
-        assert_eq!(episode_row(picked, 1, WatchedState::Unwatched, false, DateLocale::En).id.as_ref(), "episode:1");
-        assert!(episode_row(picked, 1, WatchedState::Watched, false, DateLocale::En).icon.is_some(), "a watched episode wears a tick");
-        let started =
-            episode_row(picked, 1, WatchedState::InProgress { position_ms: 1_200_000, duration_ms: 2_400_000 }, true, DateLocale::En);
+        assert_eq!(episode_row(picked, 1, WatchedState::Unwatched, false, false, DateLocale::En).id.as_ref(), "episode:1");
+        assert!(
+            episode_row(picked, 1, WatchedState::Watched, false, false, DateLocale::En).icon.is_some(),
+            "a watched episode wears a tick"
+        );
+        let started = episode_row(
+            picked,
+            1,
+            WatchedState::InProgress { position_ms: 1_200_000, duration_ms: 2_400_000 },
+            true,
+            false,
+            DateLocale::En,
+        );
         assert!(started.icon.is_some(), "a half-watched episode wears the other mark");
         let desc = started.desc.clone().unwrap_or_default();
         assert!(desc.contains("50%") && desc.contains("Resume"), "{desc}");
@@ -1774,14 +1806,23 @@ mod tests {
         let rows = vec![
             Row::action("primary", "Play"),
             Row::choice("season", "Season", vec!["Season 1".into()], 0),
-            episode_row(&episode(1, 1, "A"), 0, WatchedState::Unwatched, false, DateLocale::En),
-            episode_row(&episode(1, 2, "B"), 1, WatchedState::Unwatched, false, DateLocale::En),
+            episode_row(&episode(1, 1, "A"), 0, WatchedState::Unwatched, false, false, DateLocale::En),
+            episode_row(&episode(1, 2, "B"), 1, WatchedState::Unwatched, false, false, DateLocale::En),
         ];
         assert_eq!(focused_episode(&rows, 0), None, "Play is not an episode");
         assert_eq!(focused_episode(&rows, 1), None, "a season is not an episode");
         assert_eq!(focused_episode(&rows, 2), Some(0));
         assert_eq!(focused_episode(&rows, 3), Some(1));
         assert_eq!(focused_episode(&rows, 9), None);
+    }
+
+    #[test]
+    fn a_season_that_is_its_own_title_never_says_season_one() {
+        let first = episode(1, 1, "A");
+        assert_eq!(episode_code(&first, false), "S1E1");
+        assert_eq!(episode_code(&first, true), "Episode 1", "the page's own Season row says which season");
+        assert_eq!(season_label(3, None), "Season 3");
+        assert_eq!(season_label(3, Some(2)), "Season 3 \u{b7} Part 2");
     }
 
     #[test]

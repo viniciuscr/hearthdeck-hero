@@ -128,6 +128,7 @@ fn movie(ctx: &MetaCtx<'_>, client_id: &str, found: Found, title: &TitleRef) -> 
         runtime,
         rating,
         rating_source,
+        entries: Vec::new(),
         description,
         genres: record.genres,
         directors: record.director.into_iter().collect(),
@@ -191,6 +192,7 @@ fn series(ctx: &MetaCtx<'_>, client_id: &str, found: Found, title: &TitleRef) ->
         runtime,
         rating,
         rating_source,
+        entries: Vec::new(),
         description,
         genres: record.genres,
         directors: Vec::new(),
@@ -714,7 +716,7 @@ mod tests {
     fn a_film_is_resolved_through_the_redirect_then_read() {
         let fake = Fake::new();
         let credentials = credentials();
-        let ctx = MetaCtx { http: &fake, credentials: Some(&credentials) };
+        let ctx = MetaCtx { http: &fake, credentials: Some(&credentials), show: &[] };
         let details = SimklMeta.details(&ctx, &title("movie")).unwrap().expect("the fake answers");
         assert_eq!(details.name, "Inception");
         assert_eq!(details.year.as_deref(), Some("2010"));
@@ -761,7 +763,7 @@ mod tests {
     fn a_series_brings_its_seasons_and_skips_the_specials() {
         let fake = Fake::series();
         let credentials = credentials();
-        let ctx = MetaCtx { http: &fake, credentials: Some(&credentials) };
+        let ctx = MetaCtx { http: &fake, credentials: Some(&credentials), show: &[] };
         let mut title = title("series");
         title.id = "tt0944947".into();
         title.title = "Game of Thrones".into();
@@ -808,7 +810,7 @@ mod tests {
         let credentials = credentials();
         let mut wanted = title(kind);
         wanted.id = id.into();
-        SimklMeta.details(&MetaCtx { http: fake, credentials: Some(&credentials) }, &wanted).unwrap().expect("the fake answers")
+        SimklMeta.details(&MetaCtx { http: fake, credentials: Some(&credentials), show: &[] }, &wanted).unwrap().expect("the fake answers")
     }
 
     #[test]
@@ -859,7 +861,7 @@ mod tests {
     fn a_title_simkl_does_not_know_is_no_answer() {
         let mut fake = Fake::new();
         fake.location = "";
-        let ctx = MetaCtx { http: &fake, credentials: Some(&credentials()) };
+        let ctx = MetaCtx { http: &fake, credentials: Some(&credentials()), show: &[] };
         assert_eq!(SimklMeta.details(&ctx, &title("movie")).unwrap(), None);
         assert_eq!(fake.asked().len(), 1, "the record is never asked without an id");
     }
@@ -880,7 +882,7 @@ mod tests {
     #[test]
     fn a_title_without_an_imdb_id_is_not_asked() {
         let fake = Fake::new();
-        let ctx = MetaCtx { http: &fake, credentials: Some(&credentials()) };
+        let ctx = MetaCtx { http: &fake, credentials: Some(&credentials()), show: &[] };
         let mut title = title("movie");
         title.id = "simkl:42".into();
         assert_eq!(SimklMeta.details(&ctx, &title).unwrap(), None);
@@ -891,7 +893,7 @@ mod tests {
     fn the_record_carries_simkls_two_rails_as_cards() {
         let http = Fake::new();
         let credentials = credentials();
-        let ctx = MetaCtx { http: &http, credentials: Some(&credentials) };
+        let ctx = MetaCtx { http: &http, credentials: Some(&credentials), show: &[] };
         let details = SimklMeta.details(&ctx, &title("movie")).unwrap().unwrap();
 
         let similar: Vec<(&str, &str, Option<&str>)> =
@@ -921,7 +923,7 @@ mod tests {
     fn without_a_client_id_it_says_where_one_comes_from() {
         let fake = Fake::new();
         let credentials = NoCredentials;
-        let ctx = MetaCtx { http: &fake, credentials: Some(&credentials) };
+        let ctx = MetaCtx { http: &fake, credentials: Some(&credentials), show: &[] };
         let error = SimklMeta.details(&ctx, &title("movie")).unwrap_err();
         // With none stored, the build's own is the fallback; a test binary has
         // none, so this is the message a self-built copy shows.

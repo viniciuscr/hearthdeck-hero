@@ -17,7 +17,9 @@ use chrono::DateTime;
 use serde_json::json;
 
 use heronite_watch_animeids::arm;
-use heronite_watch_core::metadata::{Fact, MetaCtx, MetaDescriptor, Related, TitleDetails, TitleRef, Trailer, WatchMetadataSource};
+use heronite_watch_core::metadata::{
+    Fact, MetaCtx, MetaDescriptor, Related, SeasonEntry, ShowPart, TitleDetails, TitleRef, Trailer, WatchMetadataSource,
+};
 use heronite_watch_core::tracker::AnimeIds;
 
 use crate::client::{graphql, refused, Refused};
@@ -49,7 +51,7 @@ impl WatchMetadataSource for AnilistMeta {
 
     fn details(&self, ctx: &MetaCtx<'_>, title: &TitleRef) -> Result<Option<TitleDetails>> {
         let Some(wanted) = wanted(&title.id) else { return Ok(None) };
-        let (query, variables) = match wanted {
+        let (query, mut variables) = match wanted {
             Wanted::AnilistId(id) => (by("id:$id"), json!({ "id": id })),
             Wanted::MalId(id) => (by("idMal:$id"), json!({ "id": id })),
             Wanted::Other(known) => {
@@ -57,6 +59,14 @@ impl WatchMetadataSource for AnilistMeta {
                 let Some(id) = arm::resolve(ctx.http, &known)?.and_then(|mapping| mapping.anime.anilist) else { return Ok(None) };
                 (by("id:$id"), json!({ "id": id }))
             }
+        };
+        // The show's other seasons come in the same request: AniList is asked at
+        // most once every two seconds, so a second one would hold the page.
+        let query = if ctx.show.is_empty() {
+            query
+        } else {
+            variables["show"] = ctx.show.iter().map(|part| part.anilist).collect();
+            with_show(&query)
         };
         let data = match graphql(ctx.http, None, &query, &variables) {
             Ok(data) => data,
@@ -66,8 +76,31 @@ impl WatchMetadataSource for AnilistMeta {
         };
         let Some(media) = data.get("Media").filter(|media| !media.is_null()) else { return Ok(None) };
         let media: Media = serde_json::from_value(media.clone())?;
-        Ok(details_of(&media, title))
+        let mut details = details_of(&media, title);
+        if let Some(details) = &mut details {
+            details.entries = entries_of(ctx.show, data.pointer("/Page/media").cloned());
+        }
+        Ok(details)
     }
+}
+
+/// `query` with the cards of the show's seasons beside the title's own record.
+fn with_show(query: &str) -> String {
+    let inside = query.replacen("($id:Int)", "($id:Int,$show:[Int])", 1);
+    let inside = inside.strip_suffix('}').unwrap_or(&inside);
+    format!("{inside} Page(page:1,perPage:50){{media(id_in:$show,type:ANIME){{{CARD_FIELDS}}}}}}}")
+}
+
+/// The show's seasons as the page's switch, in the show's order; one AniList
+/// does not answer for is left out.
+fn entries_of(show: &[ShowPart], cards: Option<serde_json::Value>) -> Vec<SeasonEntry> {
+    let cards: Vec<RelatedMedia> = cards.and_then(|cards| serde_json::from_value(cards).ok()).unwrap_or_default();
+    show.iter()
+        .filter_map(|part| {
+            let card = related_of(cards.iter().find(|card| card.id == part.anilist)?, 0, None)?;
+            Some(SeasonEntry { season: part.season, part: part.part, card })
+        })
+        .collect()
 }
 
 /// How an anime id is looked up.
@@ -603,5 +636,24 @@ mod tests {
         assert_eq!(details.similar[0].name, "Sequel");
         assert_eq!(details.similar[0].poster.as_deref(), Some("https://p/305.jpg"));
         assert_eq!(details.similar[0].users, None, "a relation has no vote count");
+    }
+
+    #[test]
+    fn the_shows_other_seasons_come_in_the_same_request_and_in_its_order() {
+        let mut body: serde_json::Value = serde_json::from_str(MEDIA).unwrap();
+        let card = |id: u64, name: &str| json!({"id": id, "type": "ANIME", "format": "TV", "title": {"english": name}});
+        body["data"]["Page"] = json!({"media": [card(3, "Third"), card(1, "First")]});
+        let fake = Fake::new(vec![Reply::ok(&body.to_string())]);
+        let part = |anilist, season, part| ShowPart { anilist, season, part };
+        let show = [part(1, 1, None), part(2, 2, Some(1)), part(3, 2, Some(2))];
+        let ctx = MetaCtx { show: &show, ..MetaCtx::new(&fake) };
+        let details = AnilistMeta.details(&ctx, &TitleRef::new("stremio", "anilist:1", "series")).unwrap().unwrap();
+        let entries: Vec<_> = details.entries.iter().map(|entry| (entry.card.id.as_str(), entry.season, entry.part)).collect();
+        assert_eq!(entries, [("anilist:1", 1, None), ("anilist:3", 2, Some(2))], "one AniList does not name is left out");
+        assert_eq!(fake.requests(), 1);
+        assert_eq!(fake.variables(0)["show"], json!([1, 2, 3]));
+        let query = fake.query(0);
+        assert!(query.starts_with("query($id:Int,$show:[Int]){Media("), "{query}");
+        assert_eq!(query.matches('{').count(), query.matches('}').count(), "{query}");
     }
 }

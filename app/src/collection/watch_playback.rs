@@ -15,7 +15,7 @@ use gpui_kit::*;
 use heronite_data::paths::AppPaths;
 use heronite_data::CollectionGame;
 use heronite_i18n::{tr, trn};
-use heronite_watch::metadata::{Episode, TitleDetails, TitleRef};
+use heronite_watch::metadata::{Episode, SeasonEntry, TitleDetails, TitleRef};
 use heronite_watch::types::StreamChoice;
 
 use super::watch_service::Wanted;
@@ -209,6 +209,11 @@ pub(super) struct WatchPlayback {
     /// A title a rail's card opened, by IMDb id: the page turns to it once the
     /// library holds it (the press adds it and reloads).
     opening: Option<String>,
+    /// The seasons of the show on screen, when each is a title of its own: kept
+    /// while the page turns from one to the next, whose details are on the way.
+    show: Vec<SeasonEntry>,
+    /// The season the page is turning to, and how the page stood.
+    turning: Option<Turning>,
     /// Where the page's rails stand (see [`Rails`]).
     rails: Rails,
     /// "Full page" from Hero or Sheet: draw the Stage page until this page
@@ -219,6 +224,19 @@ pub(super) struct WatchPlayback {
     /// The focus of the sheet's rows (Hero's More, Sheet).
     sheet_nav: ListNav,
 }
+
+/// A page changing season: the next title takes the last one's place, so the pad
+/// stays on the season row instead of starting the page over.
+struct Turning {
+    /// The id of the title it turns to: another one opened meanwhile starts anew.
+    id: String,
+    tab: DetailTab,
+    pane: Pane,
+    full: bool,
+}
+
+/// The season row's place in the list, right under the primary action.
+const SEASON_ROW: usize = 1;
 
 impl WatchPlayback {
     /// The card of the rail the pad is on (clamped to `len`).
@@ -1301,6 +1319,39 @@ impl CollectionView {
         let (tab, pane) = watch_opening(style);
         self.watch.playback.tab = tab;
         self.watch.playback.pane = pane;
+        // A change of season keeps the page as it stood, the pad on its row.
+        if let Some(turning) = self.watch.playback.turning.take() {
+            let here = self.lib.as_ref().and_then(|lib| lib.get(key)).map(|game| crate::fork::watch::sources::id(game).to_owned());
+            if here.as_deref() == Some(turning.id.as_str()) {
+                self.watch.playback.tab = turning.tab;
+                self.watch.playback.pane = turning.pane;
+                self.watch.playback.full = turning.full;
+                self.console.game.list.focus = SEASON_ROW;
+            }
+        }
+    }
+
+    /// The page is about to turn to another season of its show (`id`).
+    pub(super) fn watch_turn_in_place(&mut self, id: &str) {
+        let playback = &mut self.watch.playback;
+        playback.turning = Some(Turning { id: id.to_owned(), tab: playback.tab, pane: playback.pane, full: playback.full });
+    }
+
+    /// The seasons of the show `id` is one of, itself included, when each is a
+    /// title of its own; empty otherwise. The last answer stands while the
+    /// season just turned to has none yet.
+    pub(super) fn watch_show_entries(&mut self, id: &str, details: Option<&TitleDetails>) -> Vec<SeasonEntry> {
+        if let Some(details) = details.filter(|details| !details.entries.is_empty()) {
+            if self.watch.playback.show != details.entries {
+                self.watch.playback.show = details.entries.clone();
+            }
+        }
+        let show = &self.watch.playback.show;
+        if show.iter().any(|entry| entry.card.id == id) {
+            show.clone()
+        } else {
+            Vec::new()
+        }
     }
 
     /// The watched mark the page last drew (`None` when the row has none), which

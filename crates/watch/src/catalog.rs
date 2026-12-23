@@ -16,6 +16,7 @@ use heronite_data::paths::AppPaths;
 use heronite_watch_animeids::list::{self, AnimeSet};
 use heronite_watch_core::catalog::CatalogCtx;
 use heronite_watch_core::http::{Transport, UreqTransport};
+use heronite_watch_core::metadata::ShowPart;
 use heronite_watch_state::collection;
 use heronite_watch_state::store::StoreCredentials;
 
@@ -177,13 +178,59 @@ fn page_reading(http: &dyn Transport, list: &dyn Transport, app: &AppPaths, sour
     let settings = heronite_watch_state::settings::read(app);
     let hide =
         matches!(request.kind.as_str(), "movie" | "series") && settings.hide_anime && anime_tab_has_a_source(&settings.catalog_sources);
-    let mut page = page_hiding(http, app, source, request, &mut || if hide { anime_set(list, app) } else { None })?;
-    if request.kind == ANIME_KIND {
-        if let Some(set) = anime_set(list, app) {
-            one_key_per_anime(&mut page, &set);
+    let anime = request.kind == ANIME_KIND;
+    // What the feed's earlier pages hold: a show they list is not listed again
+    // for another of its seasons.
+    let mut before: Option<Vec<String>> = None;
+    page_sifted(http, app, source, request, &mut |page| {
+        let Some(set) = (hide || anime).then(|| anime_set(list, app)).flatten() else { return false };
+        if anime {
+            one_key_per_anime(page, &set);
+            let before = before.get_or_insert_with(|| if request.skip > 0 { kept_feed(app, source, request) } else { Vec::new() });
+            one_card_per_show(page, &set, before);
+        } else {
+            page.items.retain(|title| !(title.key.id.is_imdb() && set.contains_imdb(&title.key.id.id)));
+        }
+        true
+    })
+}
+
+/// Lists a show once, by the season that comes first in the feed: the others are
+/// a switch on its page. The order chose that season (the one trending, the one
+/// airing), so it is kept rather than traded for the first.
+fn one_card_per_show(page: &mut CatalogPage, set: &AnimeSet, before: &[String]) {
+    // Which of its seasons stands for a show, by the show's first entry.
+    let mut shown: std::collections::HashMap<u64, String> = std::collections::HashMap::new();
+    for id in before {
+        if let Some(first) = set.show_of(id).first() {
+            shown.entry(first.anilist).or_insert_with(|| id.clone());
         }
     }
-    Ok(page)
+    page.items.retain(|title| {
+        let id = title.key.id.as_str();
+        let Some(first) = set.show_of(id).first() else { return true };
+        // One an earlier page already lists stays: it is that card again.
+        before.iter().any(|kept| kept == id) || shown.entry(first.anilist).or_insert_with(|| id.to_owned()) == id
+    });
+}
+
+/// The seasons of the show the anime `id` is one of, itself included, and its own
+/// AniList id; both empty for one that stands alone, or while no list is kept.
+/// `None` when the kept list is from a build that did not read the shows. Asks
+/// nothing of the network: the Anime tab is what downloads the list.
+pub(crate) fn show_of(app: &AppPaths, id: &str) -> Option<(Option<u64>, Vec<ShowPart>)> {
+    let dir = anime_dir(app);
+    // Not waited for: a download holds the memory, and the file is beside it.
+    let known = ANIME.try_lock().ok().and_then(|memo| memo.as_ref().filter(|(at, ..)| *at == dir).and_then(|(_, set, _)| set.clone()));
+    let set = known.or_else(|| match list::load(&dir) {
+        Ok(kept) => kept.map(|(set, _)| Arc::new(set)),
+        Err(error) => {
+            log::warn!("anime id cache: {error:#}");
+            None
+        }
+    });
+    let Some(set) = set else { return Some(Default::default()) };
+    set.knows_shows().then(|| (set.own_anilist(id), set.show_of(id).to_vec()))
 }
 
 /// The feed kind the Anime tab reads.
@@ -205,9 +252,6 @@ fn one_key_per_anime(page: &mut CatalogPage, set: &AnimeSet) {
     }
 }
 
-/// How many more pages a page the filter emptied may cost: an empty page is the
-/// end of a feed, so the next is asked for, a few times at most. Past that the
-/// empty page goes back saying `more`, and the feed's own paging carries on.
 /// Whether one of the enabled catalogue sources browses anime: anime leaves
 /// Movies and Series only once the Anime tab can show it (docs/WATCH-ANIME.md,
 /// A5). A source counts by what it declares, never by its id.
@@ -220,23 +264,27 @@ fn anime_tab_has_a_source(enabled: &[String]) -> bool {
 /// keeps this list honest.
 const ANIME_SOURCES: &[&str] = &["kitsu", "anilist"];
 
+/// How many more pages a page the filter emptied may cost: an empty page is the
+/// end of a feed, so the next is asked for, a few times at most. Past that the
+/// empty page goes back saying `more`, and the feed's own paging carries on.
 const REFILLS: usize = 3;
 
 /// [`page_with`] with the anime set supplied by `anime` (not asked at all when
 /// the page is not filtered).
-fn page_hiding(
+fn page_sifted(
     http: &dyn Transport,
     app: &AppPaths,
     source: &str,
     request: &CatalogRequest,
-    anime: &mut dyn FnMut() -> Option<Arc<AnimeSet>>,
+    sift: &mut dyn FnMut(&mut CatalogPage) -> bool,
 ) -> Result<CatalogPage> {
     let mut page = source_page(http, app, source, request)?;
-    let Some(set) = anime() else { return Ok(page) };
     let start = request.skip;
     let mut request = request.clone();
     for refill in 0..=REFILLS {
-        page.items.retain(|title| !(title.key.id.is_imdb() && set.contains_imdb(&title.key.id.id)));
+        if !sift(&mut page) {
+            break;
+        }
         // `consumed` keeps counting what was dropped: the feed pages by it.
         if !page.items.is_empty() || !page.more || page.consumed == 0 || refill == REFILLS {
             break;
@@ -891,5 +939,25 @@ mod tests {
         collection::append(&app.cache.join(collection::ROOT), &[page("tt1", &feed), page("tt2", &search)]).unwrap();
         assert_eq!(kept_feed(&app, "cinemeta", &feed), ["tt1"]);
         assert!(kept_feed(&app, "tmdb", &feed).is_empty(), "another source's feed is another feed");
+    }
+
+    #[test]
+    fn a_show_is_listed_once_by_the_season_the_feed_puts_first() {
+        use heronite_watch_core::title::{ProviderId, Title, TitleKey};
+        let set = AnimeSet::parse(
+            br#"[{"type":"TV","anilist_id":1,"tvdb_id":7,"season":{"tvdb":1}},{"type":"TV","anilist_id":2,"tvdb_id":7,"season":{"tvdb":2}}]"#,
+        )
+        .unwrap();
+        let listed = |ids: &[&str], before: &[&str]| {
+            let stremio = ProviderId::declared("stremio");
+            let items = ids.iter().map(|id| Title::new(TitleKey::of_source("series", id, &stremio), id)).collect();
+            let mut page = CatalogPage { items, more: true, consumed: 3 };
+            let before: Vec<String> = before.iter().map(|id| (*id).to_owned()).collect();
+            one_card_per_show(&mut page, &set, &before);
+            page.items.iter().map(|title| title.key.id.as_str().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(listed(&["anilist:2", "anilist:9", "anilist:1"], &[]), ["anilist:2", "anilist:9"]);
+        assert_eq!(listed(&["anilist:1", "anilist:9"], &["anilist:2"]), ["anilist:9"], "an earlier page has the show");
+        assert_eq!(listed(&["anilist:2"], &["anilist:2"]), ["anilist:2"], "the same card again is not another season");
     }
 }

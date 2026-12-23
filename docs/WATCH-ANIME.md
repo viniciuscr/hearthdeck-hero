@@ -353,9 +353,29 @@ Built (fork/main, 2026-12-06/07; anime metadata and rails added 2026-12-20):
   nothing else, only when it is turned on. A score says whose it is
   (`rating_source`): an AniList score was printed as IMDb's. The details cache
   shape is **9**.
+- **2026-12-23 — one show, its seasons a switch:** the anime databases list each
+  season (and each half of a split one) as a title of its own. A catalogue page
+  now shows a show **once**, by whichever of its seasons the feed puts first
+  (also against the feed's earlier pages), and the page's **Season** row lists
+  them all (`Season 3 · Part 2`): ◀ ▶ turns the page to that title, the pad
+  staying on the row. **Nothing is merged in the records**: AniList, MyAnimeList
+  and Simkl count episodes per entry, and the import keys progress that way, so
+  each season keeps its own episodes, progress and list status.
+  The grouping is Fribb's list, already downloaded daily (`tvdb_id`,
+  `season.tvdb`, `episode_offset.tvdb`): 731 shows of TV and ONA entries, checked
+  on 2026-12-23, of which 17 with two entries in one place (*Da Capo*, *Haruhi*)
+  are left apart rather than guessed at. AniBridge's mappings were not needed.
+  Films, OVAs and specials stay titles of their own, under **Similar**. The
+  cards come in AniList's one request (`TitleDetails.entries`); without AniList's
+  answer there is no switch. Details cache shape **10**.
+- **2026-12-23 — Kitsu's invented episodes:** its addon pads a running show with
+  nameless episodes that repeat the last one's date (*One Piece*: 1180 real, 241
+  invented). They are dropped, unless the season was released in one day.
 
 Left:
 
+- **Seasons, still open:** play does not carry over from a season's last episode
+  to the next season's first, and a finished season does not offer the next.
 - **Anime source map — the gaps still open:**
   - **AniList metadata** could still carry its streaming episodes. (Its licensed
     services are the page's "Where to watch" row, as text.)

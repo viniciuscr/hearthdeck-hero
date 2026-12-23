@@ -163,6 +163,7 @@
   "Search titles": "Rechercher des titres",
   "Season": "Saison",
   "Season {n}": "Saison {n}",
+  "Season {n} · Part {part}": "Saison {n} · Partie {part}",
   "Seasons": "Saisons",
   "Send what I watch to {provider}": "Envoyer ce que je regarde à {provider}",
   "Sent {n} watch events.": "{n} événements de visionnage envoyés.",

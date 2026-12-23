@@ -18,7 +18,7 @@
 //! id sets and cached in a few hundred kilobytes: one lookup per catalogue item
 //! afterwards, no request per title.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -26,6 +26,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 use heronite_watch_core::http::Transport;
+use heronite_watch_core::metadata::ShowPart;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
@@ -50,6 +51,10 @@ pub struct AnimeSet {
     /// catalogue listed it, so the same show is one record, not one per tab.
     #[serde(default)]
     anilist: HashMap<String, u64>,
+    /// The shows whose seasons are listed as titles of their own, each in order.
+    /// `None` in a cache kept before it was read.
+    #[serde(default)]
+    shows: Option<Vec<Vec<ShowPart>>>,
 }
 
 impl AnimeSet {
@@ -63,7 +68,7 @@ impl AnimeSet {
             Value::Object(entries) => entries.values().collect(),
             _ => anyhow::bail!("the anime id list is neither a list nor an object of entries"),
         };
-        let mut set = Self::default();
+        let mut set = Self { shows: Some(shows_of(&entries)), ..Self::default() };
         for entry in entries {
             let tmdb = entry.get("themoviedb_id");
             set.tmdb_movie.extend(ids_of(tmdb.and_then(|tmdb| tmdb.get("movie"))).iter().filter_map(|id| id.parse::<u64>().ok()));
@@ -94,10 +99,28 @@ impl AnimeSet {
         self.anilist.get(id).copied()
     }
 
-    /// Whether this set was kept before it carried the AniList map: such a
-    /// cache is refreshed now rather than in a day.
+    /// The AniList id of the anime `id` names, in whichever database.
+    pub fn own_anilist(&self, id: &str) -> Option<u64> {
+        self.anilist_of(id).or_else(|| id.strip_prefix("anilist:")?.parse().ok())
+    }
+
+    /// The seasons of the show the anime `id` (`anilist:21`, `kitsu:12`) is one
+    /// of, itself included; empty when it stands alone.
+    pub fn show_of(&self, id: &str) -> &[ShowPart] {
+        let Some(anilist) = self.own_anilist(id) else { return &[] };
+        let shows = self.shows.as_deref().unwrap_or_default();
+        shows.iter().find(|show| show.iter().any(|part| part.anilist == anilist)).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether this set knows the shows, or was kept by a build that did not.
+    pub fn knows_shows(&self) -> bool {
+        self.shows.is_some()
+    }
+
+    /// Whether this set was kept before it carried the AniList map or the shows:
+    /// such a cache is refreshed now rather than in a day.
     fn lacks_the_map(&self) -> bool {
-        self.anilist.is_empty() && !self.imdb.is_empty()
+        (self.anilist.is_empty() && !self.imdb.is_empty()) || !self.knows_shows()
     }
 
     pub fn contains_imdb(&self, id: &str) -> bool {
@@ -122,6 +145,44 @@ impl AnimeSet {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// The shows with more than one season listed: series that share a TheTVDB show
+/// and say which of its seasons they are, a split season's parts ordered by the
+/// episode each starts after. Films, OVAs and specials (season 0) stay titles of
+/// their own. A show where two entries claim the same place is several shows
+/// under one id (*Da Capo*) or a remake beside its original, so it is left apart
+/// rather than guessed at.
+fn shows_of(entries: &[&Value]) -> Vec<Vec<ShowPart>> {
+    let number = |value: Option<&Value>| ids_of(value).first().and_then(|id| id.parse::<u64>().ok());
+    // By TheTVDB show: (season, episodes before it, AniList id).
+    let mut shows: BTreeMap<u64, BTreeSet<(u32, u64, u64)>> = BTreeMap::new();
+    for entry in entries {
+        if !matches!(entry.get("type").and_then(Value::as_str), Some("TV" | "ONA")) {
+            continue;
+        }
+        let season = number(entry.get("season").and_then(|season| season.get("tvdb"))).and_then(|season| u32::try_from(season).ok());
+        let Some(season) = season.filter(|season| *season > 0) else { continue };
+        let (Some(show), Some(anilist)) = (number(entry.get("tvdb_id")), number(entry.get("anilist_id"))) else { continue };
+        let after = number(entry.get("episode_offset").and_then(|offset| offset.get("tvdb"))).unwrap_or(0);
+        shows.entry(show).or_default().insert((season, after, anilist));
+    }
+    let clear =
+        |show: &Vec<(u32, u64, u64)>| show.len() > 1 && show.windows(2).all(|pair| (pair[0].0, pair[0].1) != (pair[1].0, pair[1].1));
+    shows
+        .into_values()
+        .map(|show| show.into_iter().collect::<Vec<_>>())
+        .filter(clear)
+        .map(|show| {
+            let of = |season: u32| show.iter().filter(move |entry| entry.0 == season);
+            show.iter()
+                .map(|&(season, after, anilist)| {
+                    let part = of(season).position(|entry| entry.1 == after).and_then(|at| u32::try_from(at + 1).ok());
+                    ShowPart { anilist, season, part: part.filter(|_| of(season).count() > 1) }
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// An id field as the file writes it: a number, a string, a comma list, or a
@@ -348,5 +409,33 @@ mod tests {
         assert!(refresh(&Fake::down(), dir.path(), Duration::ZERO).is_err());
         assert!(refresh(&Fake::serving("nope"), dir.path(), Duration::ZERO).is_err(), "a bad body is not kept");
         assert!(load(dir.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_shows_seasons_are_grouped_in_order_and_an_unclear_show_is_not() {
+        let entry = |id: u64, kind: &str, show: u64, season: u64, after: u64| {
+            serde_json::json!({"type": kind, "anilist_id": id, "kitsu_id": id + 1000, "tvdb_id": show,
+                "season": {"tvdb": season}, "episode_offset": {"tvdb": after}})
+        };
+        let list = serde_json::json!([
+            entry(4, "TV", 7, 3, 12),
+            entry(3, "TV", 7, 3, 0),
+            entry(1, "TV", 7, 1, 0),
+            entry(9, "OVA", 7, 1, 0),
+            entry(8, "SPECIAL", 7, 0, 0),
+            entry(20, "TV", 8, 1, 0),
+            entry(30, "TV", 9, 1, 0),
+            entry(31, "TV", 9, 1, 0),
+            entry(32, "TV", 9, 2, 0),
+            {"type": "TV", "anilist_id": 40, "tvdb_id": 10},
+        ]);
+        let set = AnimeSet::parse(list.to_string().as_bytes()).unwrap();
+        let show = |id: &str| set.show_of(id).iter().map(|part| (part.anilist, part.season, part.part)).collect::<Vec<_>>();
+        let whole = [(1, 1, None), (3, 3, Some(1)), (4, 3, Some(2))];
+        assert_eq!(show("anilist:4"), whole);
+        assert_eq!(show("kitsu:1001"), whole, "found by another database's id too");
+        for alone in ["anilist:9", "anilist:8", "anilist:20", "anilist:30", "anilist:32", "anilist:40", "tt1"] {
+            assert!(show(alone).is_empty(), "{alone} is a title of its own");
+        }
     }
 }

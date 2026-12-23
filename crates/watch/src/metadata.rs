@@ -15,7 +15,7 @@ use heronite_watch_core::metadata::MetaCtx;
 use heronite_watch_state::details as cache;
 
 pub use heronite_watch_core::metadata::{
-    Episode, Fact, MetaDescriptor, Rail, Related, TitleDetails, TitleRef, Trailer, WatchMetadataSource,
+    Episode, Fact, MetaDescriptor, Rail, Related, SeasonEntry, TitleDetails, TitleRef, Trailer, WatchMetadataSource,
 };
 
 /// The library title a rail's card is, ready to be kept and opened.
@@ -101,6 +101,24 @@ fn anime_stills(ctx: &MetaCtx<'_>, title: &TitleRef) -> Vec<String> {
     })
 }
 
+/// Settles the page's season switch: without this title and another there is
+/// nothing to switch between, and with them the rails need not repeat a season
+/// the switch already reaches.
+fn keep_the_show_apart(details: &mut TitleDetails, own: Option<u64>, id: &str) {
+    // The switch knows the season on screen by the page's own id, which may be
+    // another database's than the cards'.
+    let card = own.map(|own| format!("anilist:{own}"));
+    if let Some(entry) = details.entries.iter_mut().find(|entry| Some(&entry.card.id) == card.as_ref()) {
+        entry.card.id = id.to_owned();
+    }
+    if details.entries.len() < 2 || !details.entries.iter().any(|entry| entry.card.id == id) {
+        details.entries.clear();
+    }
+    let listed: Vec<&str> = details.entries.iter().map(|entry| entry.card.id.as_str()).collect();
+    details.similar.retain(|card| !listed.contains(&card.id.as_str()));
+    details.recommended.retain(|card| !listed.contains(&card.id.as_str()));
+}
+
 /// What this machine already knows about `title`, however old, and whether that is
 /// still fresh. No network: a page draws this at once and asks behind it.
 pub fn kept(app: &AppPaths, title: &TitleRef) -> Option<(TitleDetails, bool)> {
@@ -157,14 +175,22 @@ pub fn details_with(http: &dyn Transport, app: &AppPaths, title: &TitleRef) -> R
     let credentials = heronite_watch_state::store::StoreCredentials::new(app);
     let ids = heronite_watch_state::settings::read(app).metadata_sources;
     let enabled = sources_for(&ids, title);
-    let ctx = MetaCtx::with(http, &credentials);
+    // An anime's other seasons are titles of their own; the list that says so is
+    // the catalogue's. One kept by an older build does not know: ask again soon.
+    let anime = is_anime(title);
+    let show = if anime { crate::catalog::show_of(app, &title.id) } else { Some(Default::default()) };
+    let show_unknown = show.is_none();
+    let (own, show) = show.unwrap_or_default();
+    let ctx = MetaCtx { show: &show, ..MetaCtx::with(http, &credentials) };
     match heronite_watch_metadata::answer(&enabled, &ctx, title) {
         Ok(Some(heronite_watch_metadata::Answer { details: mut answer, partial })) => {
             // What the missing source said last time still stands.
             if let Some(known) = cached.filter(|_| partial) {
                 answer.merge(known.details);
             }
-            if answer.images.is_empty() && is_anime(title) && ids.iter().any(|id| id == "tmdb") {
+            let partial = partial || show_unknown;
+            keep_the_show_apart(&mut answer, own, &title.id);
+            if answer.images.is_empty() && anime && ids.iter().any(|id| id == "tmdb") {
                 answer.images = anime_stills(&ctx, title);
             }
             let kept = cache::CachedDetails { schema: cache::SCHEMA, fetched_at: Utc::now(), partial, details: answer.clone() };
@@ -237,5 +263,28 @@ mod tests {
         assert!(!keep(false, chrono::Duration::days(30)), "drawn, and asked again behind it");
         assert!(keep(true, chrono::Duration::minutes(5)));
         assert!(!keep(true, chrono::Duration::days(1)), "an answer with a source missing is not kept for a week");
+    }
+
+    #[test]
+    fn the_season_switch_holds_the_page_itself_and_leaves_the_rails() {
+        let card = |id: &str| Related { id: id.into(), name: id.into(), ..Related::default() };
+        let entry = |season, id: &str| SeasonEntry { season, part: None, card: card(id) };
+        let answer = |entries| TitleDetails {
+            entries,
+            similar: vec![card("anilist:2"), card("anilist:5")],
+            recommended: vec![card("anilist:1"), card("anilist:6")],
+            ..TitleDetails::default()
+        };
+        let ids = |cards: &[Related]| cards.iter().map(|card| card.id.clone()).collect::<Vec<_>>();
+
+        let mut details = answer(vec![entry(1, "anilist:1"), entry(2, "anilist:2")]);
+        keep_the_show_apart(&mut details, Some(1), "kitsu:9");
+        assert_eq!(details.entries[0].card.id, "kitsu:9", "the page is known by its own id");
+        assert_eq!(ids(&details.similar), ["anilist:5"], "a season is not a similar title");
+
+        let mut alone = answer(vec![entry(2, "anilist:2")]);
+        keep_the_show_apart(&mut alone, Some(1), "anilist:1");
+        assert!(alone.entries.is_empty(), "nothing to switch from");
+        assert_eq!(ids(&alone.similar), ["anilist:2", "anilist:5"]);
     }
 }

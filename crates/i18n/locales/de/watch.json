@@ -165,6 +165,7 @@
   "Search titles": "Titel suchen",
   "Season": "Staffel",
   "Season {n}": "Staffel {n}",
+  "Season {n} · Part {part}": "Staffel {n} · Teil {part}",
   "Seasons": "Staffeln",
   "Send what I watch to {provider}": "Senden, was ich sehe, an {provider}",
   "Sent {n} watch events.": "{n} Seh-Ereignisse gesendet.",
