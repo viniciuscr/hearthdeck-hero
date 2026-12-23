@@ -116,12 +116,17 @@ pub fn present(theme: ConsoleTheme, space: Space) -> ConsoleTheme {
     }
     // Anime comes after the Shelf: a theme short of room keeps the person's own
     // list before a third catalogue (docs/WATCH-ANIME.md).
-    if theme.tabs.len() < MAX_TABS && !theme.tabs.iter().any(|tab| tab.source == "type:anime") {
-        theme.tabs.push(TabSpec::new(tr!("Anime"), Layout::Grid, "type:anime"));
-    }
+    add_anime_tab(&mut theme);
     // No shelves: Settings → Watch → Home owns the first page's rails, and a
     // theme brought here has none of them.
     theme
+}
+
+/// Adds the Anime tab when the theme has none and there is room.
+pub(super) fn add_anime_tab(theme: &mut ConsoleTheme) {
+    if theme.tabs.len() < MAX_TABS && !theme.tabs.iter().any(|tab| tab.source == "type:anime") {
+        theme.tabs.push(TabSpec::new(tr!("Anime"), Layout::Grid, "type:anime"));
+    }
 }
 
 /// The tab the space starts from when a theme has none it can draw.

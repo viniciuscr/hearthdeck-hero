@@ -13,12 +13,23 @@ use heronite_data::console_theme::{presets, ConsolePrefs, ConsoleTheme};
 use heronite_data::json_store;
 use heronite_data::paths::AppPaths;
 
-use super::space_theme::{present, validate};
+use super::space_theme::{add_anime_tab, present, validate};
 use crate::collection::Space;
 
 /// The upstream theme a fresh Watch lays out for itself: Classic's shelves and
 /// cover grid, with the watch tabs and rails added.
 const BASE: &str = "classic";
+
+/// Set once a file had its chance at the Anime tab. A theme is presented only
+/// when it is taken, so one saved before the tab existed never got it; after
+/// this, a tab the person removes stays removed.
+const ANIME_TAB: &str = "watchAnimeTab";
+
+fn offer_anime_tab(prefs: &mut ConsolePrefs) {
+    if prefs.extra.insert(ANIME_TAB.into(), true.into()).is_none() {
+        add_anime_tab(&mut prefs.theme);
+    }
+}
 
 pub fn path(app: &AppPaths) -> PathBuf {
     app.config.join("console-watch.json")
@@ -52,6 +63,7 @@ pub fn load(app: &AppPaths) -> ConsolePrefs {
     match saved {
         Some(mut prefs) => {
             prefs.theme = validate(prefs.theme.normalized(), Space::Watch);
+            offer_anime_tab(&mut prefs);
             prefs
         }
         None => {
@@ -70,6 +82,7 @@ pub fn defaults(app: &AppPaths) -> ConsolePrefs {
     // a fresh Watch file must not inherit a page choice it never made.
     super::page_config::clear(&mut prefs);
     prefs.theme = default_theme();
+    offer_anime_tab(&mut prefs);
     super::page_config::on_theme_taken(&mut prefs);
     prefs.based_on = base_id().into();
     prefs.last_tab = 0;
@@ -109,6 +122,23 @@ mod tests {
         assert_eq!(again.theme.tabs[0].name, "Films", "a renamed tab survives the next load");
         let drama = again.theme.tabs.iter().find(|tab| tab.source == "genre:Drama").expect("the added tab is kept");
         assert_eq!(drama.name, "Games", "a tab named like the games is not mistaken for a game file");
+    }
+
+    #[test]
+    fn a_theme_from_before_anime_gets_its_tab_once() {
+        let anime = |prefs: &ConsolePrefs| prefs.theme.tabs.iter().filter(|tab| tab.source == "type:anime").count();
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_paths(dir.path());
+        let mut old = defaults(&app);
+        old.theme.tabs.retain(|tab| tab.source != "type:anime");
+        old.extra.remove(ANIME_TAB);
+        save(&app, &old).unwrap();
+
+        let mut prefs = load(&app);
+        assert_eq!(anime(&prefs), 1, "the tab comes without taking a theme again");
+        prefs.theme.tabs.retain(|tab| tab.source != "type:anime");
+        save(&app, &prefs).unwrap();
+        assert_eq!(anime(&load(&app)), 0, "removed stays removed");
     }
 
     #[test]
