@@ -179,9 +179,8 @@ impl Titles {
             return;
         }
         for title in &mut self.items {
-            let record = title.providers.iter().find_map(|provider| local.for_title(provider.as_str(), title.key.id.as_str()));
-            if let Some(record) = record {
-                fold_watch(title, record);
+            if let Some(record) = local.of(title) {
+                fold_watch(title, &record);
             }
         }
     }
@@ -314,7 +313,8 @@ fn fold_watch(title: &mut Title, local: &MovieProgress) {
     }
     let minutes = provider.as_ref().map_or(0.0, |seen| seen.minutes);
     title.watched = Some(Watched {
-        at: Some(local.updated_at),
+        // When it was watched, not when an import wrote it down.
+        at: Some(local.observed_at()),
         minutes,
         position_ms: local.position_ms,
         duration_ms: local.duration_ms,
@@ -419,13 +419,12 @@ pub fn library(app: &AppPaths, include_hidden: bool) -> Result<Library> {
 }
 
 /// Folds this machine's records into `titles`, and says whether any changed.
-fn fold_records(titles: &mut [Title], local: &crate::progress::LocalProgress) -> bool {
+pub(crate) fn fold_records(titles: &mut [Title], local: &crate::progress::LocalProgress) -> bool {
     let mut changed = false;
     for title in titles {
-        let record = title.providers.iter().find_map(|provider| local.for_title(provider.as_str(), title.key.id.as_str()));
-        if let Some(record) = record {
+        if let Some(record) = local.of(title) {
             let before = title.watched.clone();
-            fold_watch(title, record);
+            fold_watch(title, &record);
             changed |= title.watched != before;
         }
     }

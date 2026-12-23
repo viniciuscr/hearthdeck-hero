@@ -20,6 +20,9 @@ pub struct RemoteWatch {
     pub view: TrackedView,
     /// The provider's own stamp, when it has one (Simkl's `last_watched_at`).
     pub at: Option<DateTime<Utc>>,
+    /// How long the film or the episode runs, when the provider says: what lets a
+    /// watch that did not happen here count as time.
+    pub minutes: Option<u32>,
 }
 
 /// One resume position a provider reports.

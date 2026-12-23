@@ -820,7 +820,8 @@ the rules that apply while building it.
 > games' page in the Games space. The Watch space's menu keeps the `statistics`
 > item for exactly that reason — `space_theme::validate` used to drop it. History
 > before this shipped exists only as Stremio's lifetime `totalPlayed`, which the
-> recap deliberately does not fold in.
+> recap deliberately does not fold in. Since 2026-12-23 what a service reports is in
+> it too, by the length of what was watched (`docs/WATCH-SYNC-RULES.md`, "The recap").
 >
 > **The recap wears the games' layout** (2026-11-29): `app/src/fork/watch/stats_page.rs`
 > now draws the same Overview as the games' Statistics — a hero with the window's

@@ -400,8 +400,10 @@ Left:
 - **Records played before the Anime tab keyed by AniList.** Anime-tab pages
   now key every title the anime list maps by its AniList id (Kitsu's
   `kitsu:12` becomes `anilist:21`), and import folds rows into any record that
-  shares an id. A record already played as `kitsu:12` stays apart from the
-  same show's `anilist:21`; titles the list does not map keep their own id.
+  shares an id. A record under another id (`kitsu:12`, or the show's IMDb id) is
+  read as the same anime everywhere since 2026-12-23
+  (`docs/WATCH-SYNC-RULES.md`, "Identity"); titles the list does not map keep their
+  own id.
 - **AniList's sign-in has no `state`.** A token the listener catches is held
   until the person confirms the account it names; a page on the same machine
   can still offer one during the wait (it is then discarded by the person).

@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod collections;
 pub mod continuing;
 pub mod games_library;
+mod identity;
 pub mod import;
 pub mod library;
 pub mod loopback;

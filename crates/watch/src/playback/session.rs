@@ -41,6 +41,9 @@ pub(super) fn record(app: &AppPaths, request: &PlaybackRequest, started_at: Date
         duration_ms: outcome.duration_ms,
         ended_at: Utc::now(),
         finished: super::finished(outcome.position_ms, outcome.duration_ms),
+        imported_at: None,
+        undated: false,
+        known_by: Vec::new(),
     };
     if let Err(error) = sessions::append(app, session) {
         // A recap is never worth failing a finished playback for.

@@ -308,6 +308,10 @@ skip, surfaced in the import report; they cannot be matched with confidence.
 Alternative considered: fuzzy title+year matching. Rejected: an import that
 silently attaches a watch to the wrong film is worse than one that misses it.
 
+**Anime** (2026-12-23) do not go by the IMDb id, which every season shares: they are
+kept under their AniList entry, found through the published id list
+(`docs/WATCH-SYNC-RULES.md`, "Identity").
+
 ### 7.4 Lists: the local list is *the* list, providers are inputs and outputs
 
 Nothing here is Simkl-specific. Every provider declares whether it **has a
@@ -589,16 +593,16 @@ action on that title, provider-agnostic.
   fresher progress wins), so a second provider cannot invent an owner.
 - The cursor is per provider; provider removal = delete one file + optionally its
   imported records.
-- **No cross-provider push of imported facts.** An imported watch is not
-  re-sent; the outbox only carries local actions. If the person later watches an
-  imported title here, that playback is what goes out (and Simkl's own dedupe —
-  409 "already recorded" — handles the overlap).
+- **Imported watches are passed on** (owner, 2026-12-23; until then they were not):
+  this machine holds everything, and each enabled tracker is owed what the others
+  knew. Never to one known to have it, and never something it cannot keep. See
+  `docs/WATCH-SYNC-RULES.md`, "From one service to the others".
 - **A list change is a local action**, so it *is* sent — by each provider's own
   pull, to **that provider only** (§7.4). The change is the difference between the
   shelf and that provider's list, so it says nothing about the others: a removal
   found against MyAnimeList must never reach Simkl, where it deletes the title's
   history. A service that is sent to but not imported from therefore hears no list
-  changes. Imports never queue an event.
+  changes.
 
 ## 11. Why not the alternatives
 

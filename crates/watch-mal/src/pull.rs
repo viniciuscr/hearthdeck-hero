@@ -18,7 +18,7 @@
 //! cannot send the token elsewhere. The token is never logged.
 
 use anyhow::{anyhow, Context, Result};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use url::Url;
@@ -41,7 +41,8 @@ const MAX_EPISODES: u32 = 3000;
 /// The list's first page. `nsfw=true` because without it MAL leaves adult
 /// titles out of the answer, and this pull claims to be the **whole** list: a
 /// title missing from it would read as removed (and filter nothing locally).
-const FIRST: &str = "/users/@me/animelist?fields=list_status,num_episodes,media_type,start_season&limit=1000&nsfw=true";
+const FIRST: &str =
+    "/users/@me/animelist?fields=list_status,num_episodes,media_type,start_season,average_episode_duration&limit=1000&nsfw=true";
 
 /// The pull side of one signed-in MyAnimeList account.
 pub struct MalPull;
@@ -149,6 +150,8 @@ struct Node {
     media_type: Option<String>,
     num_episodes: Option<u32>,
     start_season: Option<Season>,
+    /// Seconds; a film's is its length.
+    average_episode_duration: Option<u32>,
 }
 
 #[derive(Deserialize, Default)]
@@ -164,6 +167,8 @@ struct ListStatus {
     num_episodes_watched: u32,
     /// RFC 3339 with an offset.
     updated_at: Option<String>,
+    /// The day it was finished, as the person keeps it: `2019-09-24`, or less of it.
+    finish_date: Option<String>,
 }
 
 impl Row {
@@ -183,14 +188,23 @@ impl Row {
             year: node.start_season.and_then(|season| season.year).map(|year| year.to_string()),
             anime: Some(AnimeIds { mal: Some(node.id), ..AnimeIds::default() }),
         };
-        let at =
+        let minutes = node.average_episode_duration.map(|seconds| seconds.div_ceil(60)).filter(|minutes| *minutes > 0);
+        // The day it was finished, when it is kept: a score given later moves
+        // `updated_at`, and would date an old watch today.
+        let finished = list_status
+            .finish_date
+            .as_deref()
+            .filter(|_| list_status.status == "completed")
+            .and_then(|day| Some(day.trim().parse::<NaiveDate>().ok()?.and_hms_opt(12, 0, 0)?.and_utc()));
+        let updated =
             list_status.updated_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at.trim()).ok()).map(|at| at.with_timezone(&Utc));
+        let at = finished.or(updated);
         if !matches!(list_status.status.as_str(), "" | "plan_to_watch") {
             pulled.elsewhere.push(title.clone());
         }
         match list_status.status.as_str() {
             "plan_to_watch" => pulled.memberships.push(RemoteMembership { title, list: "watchlist".into(), member: true }),
-            "completed" if movie => pulled.watches.push(RemoteWatch { title, view: TrackedView::Movie, at }),
+            "completed" if movie => pulled.watches.push(RemoteWatch { title, view: TrackedView::Movie, at, minutes }),
             // A film is watched whole or not at all: a half-watched one is no fact.
             "watching" | "on_hold" if movie => {}
             status @ ("watching" | "completed" | "on_hold") => {
@@ -200,7 +214,12 @@ impl Row {
                     (_, watched, _) => watched,
                 };
                 for number in 1..=watched.min(MAX_EPISODES) {
-                    pulled.watches.push(RemoteWatch { title: title.clone(), view: TrackedView::Episode { season: 1, number }, at });
+                    pulled.watches.push(RemoteWatch {
+                        title: title.clone(),
+                        view: TrackedView::Episode { season: 1, number },
+                        at,
+                        minutes,
+                    });
                 }
             }
             // dropped, and a status MAL adds later: nothing to say.

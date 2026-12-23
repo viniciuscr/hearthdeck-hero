@@ -36,7 +36,7 @@ page's episode list. That is what a tracker is given — the provider's `video_i
 | File | Holds | Written by |
 |---|---|---|
 | `movies.json` | the title's position, length, `finished`, `video_id`, per-episode records | playback, and **a mark by hand** (`progress::set_watched`) |
-| `watch-sessions.json` | one record per playback: start, end, coverage, finished | playback only |
+| `watch-sessions.json` | one record per playback: start, end, coverage, finished; and one per watch a service reported, with its length and the services that have it (`known_by`) | playback and imports |
 | `watch-tracking.json` | the **outbox**: events not yet delivered to every enabled tracker | playback and marks, only when a tracker is enabled |
 
 Order is fixed: the record first, the outbox second. A failure to queue is a log
@@ -161,6 +161,19 @@ lands on **our** favourites shelf, not the watchlist. A free account answers
 plan") instead of failing every drain: Simkl grants Pro after the first month, and
 the switch starts working then with no change here. Custom lists stay out: their
 read side needs the account's user id, which nothing else here does.
+
+## Who is told what
+
+- **By id.** AniList and MyAnimeList get the anime entry's own ids and the episode
+  counted within it, whatever id the title was watched under (`identity::as_anime`).
+  An episode past the entry's last one is refused rather than guessed.
+- **Only what can be there.** A title that is no anime is settled for those two when
+  it is queued: not owed, not a failure. Without the id list (never downloaded) it
+  waits.
+- **What another service knew.** An import that brings something new owes it to the
+  other enabled trackers (`trackers::share`), except those known to have it. An
+  anime tracker gets one write per entry, the furthest episode. No deliverer lowers
+  what is there.
 
 ## When it runs
 

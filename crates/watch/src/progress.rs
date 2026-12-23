@@ -8,19 +8,32 @@
 //! the same record a playback would and then queues the tracker event, so a tick
 //! and an ending episode reach Simkl the same way.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use anyhow::Result;
 use chrono::Utc;
 use heronite_data::paths::AppPaths;
+use heronite_watch_animeids::list::AnimeSet;
 pub use heronite_watch_core::progress::WatchedState;
+use heronite_watch_core::title::Title;
 use heronite_watch_core::tracker::{AnimeIds, TrackedTitle, TrackedView, TrackedWatch};
 pub use heronite_watch_core::types::{EpisodeProgress, MovieProgress};
 use heronite_watch_state::store;
+
+use crate::identity::{canon, Slot};
 
 /// The stored record of `provider`'s `id`, if there is one. A series keeps its
 /// episode in `video_id`.
 pub fn local(app: &AppPaths, provider: &str, id: &str) -> Option<MovieProgress> {
     let movies = store::read_movies(app);
-    record_for(&movies, provider, id).cloned()
+    // Most titles go by one id: only an anime is worth looking up under others.
+    let set = crate::catalog::kept_anime_set(app).filter(|set| set.own_anilist(id).is_some() || !set.seats(id).is_empty());
+    match set {
+        Some(set) => LocalProgress::new(movies, Some(set)).for_title(provider, id).map(Cow::into_owned),
+        None => record_for(&movies, provider, id).cloned(),
+    }
 }
 
 /// The record for a title: the one its provider wrote, or the one another writer
@@ -42,21 +55,145 @@ fn record_for<'a>(movies: &'a store::MoviesFile, provider: &str, id: &str) -> Op
 /// or a playback the provider has not been told about yet lives only here, and
 /// a cover that read the provider alone would say "Not watched" under a page
 /// that says "Watched".
-pub struct LocalProgress(store::MoviesFile);
+///
+/// An anime is found under every id it goes by: what a tracker reported as
+/// `anilist:1535` is what a page of `tt0877057` asks about.
+pub struct LocalProgress {
+    movies: store::MoviesFile,
+    set: Option<Arc<AnimeSet>>,
+    /// Every anime's film and episodes, by its AniList id, whatever id the record
+    /// they are in goes by.
+    anime: HashMap<u64, Vec<(Option<u32>, EpisodeProgress)>>,
+}
 
 impl LocalProgress {
     pub fn read(app: &AppPaths) -> Self {
-        Self(store::read_movies(app))
+        Self::new(store::read_movies(app), crate::catalog::kept_anime_set(app))
+    }
+
+    fn new(movies: store::MoviesFile, set: Option<Arc<AnimeSet>>) -> Self {
+        let mut anime: HashMap<u64, Vec<(Option<u32>, EpisodeProgress)>> = HashMap::new();
+        for record in &movies.progress {
+            for (id, slot, fact) in facts(record) {
+                let (key, slot) = canon(set.as_deref(), id, slot);
+                if let Some(anilist) = key.strip_prefix("anilist:").and_then(|id| id.parse().ok()) {
+                    anime.entry(anilist).or_default().push((slot.map(|(_, number)| number), fact));
+                }
+            }
+        }
+        Self { movies, set, anime }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.progress.is_empty()
+        self.movies.progress.is_empty()
+    }
+
+    /// The record of a title, for whichever provider plays it. A title nothing here
+    /// plays has one too: it was watched somewhere.
+    pub fn of(&self, title: &Title) -> Option<Cow<'_, MovieProgress>> {
+        let id = title.key.id.as_str();
+        title.providers.iter().find_map(|provider| self.for_title(provider.as_str(), id)).or_else(|| self.for_title("", id))
     }
 
     /// The record for a title `provider` plays: the same lookup [`local`] makes,
     /// without the file read.
-    pub fn for_title(&self, provider: &str, id: &str) -> Option<&MovieProgress> {
-        record_for(&self.0, provider, id)
+    pub fn for_title(&self, provider: &str, id: &str) -> Option<Cow<'_, MovieProgress>> {
+        let own = record_for(&self.movies, provider, id);
+        let Some(set) = &self.set else { return own.map(Cow::Borrowed) };
+        // Where each anime entry's episodes stand in this title.
+        let seats = match set.own_anilist(id) {
+            Some(anilist) => vec![(anilist, Some((1, 0)))],
+            None => set.seats(id),
+        };
+        let mut merged: Option<MovieProgress> = None;
+        for (anilist, seat) in seats {
+            for (number, fact) in self.anime.get(&anilist).into_iter().flatten().filter(|(_, fact)| fact.finished) {
+                let known = merged.as_ref().or(own);
+                let slot = match (number, seat) {
+                    (Some(number), Some((season, after))) => Some((season, number + after)),
+                    (Some(_), None) => continue,
+                    (None, _) => None,
+                };
+                // What this title's own record says of it stands.
+                let said = known.is_some_and(|record| match slot {
+                    Some((season, number)) => record.episode("", season, number).is_some(),
+                    None => record.finished || record.unwatched,
+                });
+                if said {
+                    continue;
+                }
+                let record = merged.get_or_insert_with(|| {
+                    own.cloned().unwrap_or_else(|| MovieProgress {
+                        provider: provider.to_owned(),
+                        id: id.to_owned(),
+                        imdb: id.starts_with("tt").then(|| id.to_owned()),
+                        origin: fact.origin,
+                        imported_from: fact.imported_from.clone(),
+                        ..MovieProgress::default()
+                    })
+                });
+                if own.is_none() {
+                    let at = fact.remote_updated_at.unwrap_or(fact.updated_at);
+                    record.updated_at = record.updated_at.max(at);
+                }
+                match slot {
+                    Some((season, number)) => {
+                        let key = crate::import::episode_key(id, season, number);
+                        let fact = EpisodeProgress { season: Some(season), number: Some(number), ..fact.clone() };
+                        record.episodes.insert(key, fact);
+                    }
+                    None => record.finished = true,
+                }
+            }
+        }
+        merged.map(Cow::Owned).or_else(|| own.map(Cow::Borrowed))
+    }
+}
+
+/// What a record says about each thing it is about: the film, or every episode it
+/// can place, under the id the record goes by.
+fn facts(record: &MovieProgress) -> impl Iterator<Item = (&str, Slot, EpisodeProgress)> {
+    let id = record.imdb.as_deref().filter(|_| AnimeIds::of_id(&record.id).is_none()).unwrap_or(&record.id);
+    let film = (record.episodes.is_empty() && (record.finished || record.unwatched)).then(|| EpisodeProgress {
+        updated_at: record.updated_at,
+        finished: record.finished,
+        unwatched: record.unwatched,
+        origin: record.origin,
+        imported_from: record.imported_from.clone(),
+        remote_updated_at: record.remote_updated_at,
+        ..EpisodeProgress::default()
+    });
+    let episodes = record.episodes.iter().filter_map(move |(key, episode)| {
+        let own = AnimeIds::episode_of(key).map(|number| (1, number));
+        Some((id, Some(own.or_else(|| Some((episode.season?, episode.number?)))?), episode.clone()))
+    });
+    film.map(|film| (id, None, film)).into_iter().chain(episodes)
+}
+
+/// Every film and episode the records settle, by its one name ([`canon`]): whether
+/// it was watched, or marked "not watched" by hand.
+pub(crate) fn settled(movies: &store::MoviesFile, set: Option<&AnimeSet>) -> HashMap<(String, Slot), bool> {
+    let facts = movies.progress.iter().flat_map(facts).filter(|(_, _, fact)| fact.finished || fact.unwatched);
+    facts.map(|(id, slot, fact)| (canon(set, id, slot), fact.finished)).collect()
+}
+
+/// Gives the mark to the same anime's record under another id, when there is one:
+/// a tick taken away on one page must not still stand on the other.
+fn mark_others(movies: &mut store::MoviesFile, set: &AnimeSet, id: &str, slot: Slot, watched: bool) {
+    let target = canon(Some(set), id, slot);
+    for record in movies.progress.iter_mut().filter(|record| record.id != id && record.imdb.as_deref() != Some(id)) {
+        let known = record.imdb.clone().filter(|_| AnimeIds::of_id(&record.id).is_none()).unwrap_or_else(|| record.id.clone());
+        if record.episodes.is_empty() && record.finished != watched && canon(Some(set), &known, None) == target {
+            record.finished = watched;
+            record.unwatched = !watched;
+        }
+        for (key, episode) in &mut record.episodes {
+            let own = AnimeIds::episode_of(key).map(|number| (1, number)).or(episode.season.zip(episode.number));
+            if own.is_some() && canon(Some(set), &known, own) == target {
+                episode.finished = watched;
+                episode.unwatched = !watched;
+            }
+        }
     }
 }
 
@@ -154,6 +291,9 @@ pub fn set_watched(app: &AppPaths, mark: &Mark<'_>, watched: bool) -> Result<()>
             .or_else(|| progress.imdb.clone())
             .or_else(|| mark.id.starts_with("tt").then(|| mark.id.to_owned()));
         store::upsert_progress(movies, progress);
+        if let Some(set) = crate::catalog::kept_anime_set(app) {
+            mark_others(movies, &set, mark.id, crate::identity::slot(&mark.target.view()), watched);
+        }
         Ok(())
     })?;
 

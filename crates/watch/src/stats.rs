@@ -64,6 +64,9 @@ mod tests {
                 position_to_ms: 3_600_000,
                 duration_ms: 7_200_000,
                 finished: false,
+                imported_at: None,
+                undated: false,
+                known_by: Vec::new(),
             },
         )
         .unwrap();

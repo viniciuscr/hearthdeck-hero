@@ -330,8 +330,23 @@ fn anime_dir(app: &AppPaths) -> PathBuf {
 /// The anime set, read at most once a day per process. `None` (and a warning)
 /// when no list can be had: the catalogue is shown whole rather than failing
 /// because a mapping file is down.
-fn anime_set(http: &dyn Transport, app: &AppPaths) -> Option<Arc<AnimeSet>> {
+pub(crate) fn anime_set(http: &dyn Transport, app: &AppPaths) -> Option<Arc<AnimeSet>> {
     anime_set_in(&ANIME, http, &anime_dir(app))
+}
+
+/// The list as it is kept here, whatever its age: no request, so any lookup of a
+/// record may ask. `None` until something downloaded it.
+pub(crate) fn kept_anime_set(app: &AppPaths) -> Option<Arc<AnimeSet>> {
+    static KEPT: Mutex<Option<(PathBuf, std::time::SystemTime, Arc<AnimeSet>)>> = Mutex::new(None);
+    let dir = anime_dir(app);
+    let at = std::fs::metadata(dir.join(list::FILE)).and_then(|meta| meta.modified()).ok()?;
+    let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((_, _, set)) = kept.as_ref().filter(|(path, stamp, _)| *path == dir && *stamp == at) {
+        return Some(set.clone());
+    }
+    let set = Arc::new(list::load(&dir).ok().flatten()?.0);
+    *kept = Some((dir, at, set.clone()));
+    Some(set)
 }
 
 fn anime_set_in(memo: &Mutex<Memo>, http: &dyn Transport, dir: &Path) -> Option<Arc<AnimeSet>> {
@@ -386,8 +401,9 @@ pub fn keep_related(app: &AppPaths, page: &str, related: Vec<heronite_watch_core
     use heronite_watch_core::title::RailMark;
 
     let catalog = format!("{RELATED_CATALOG}:{page}");
-    let marked: Vec<_> =
+    let mut marked: Vec<_> =
         related.iter().map(|card| crate::metadata::related_title(card).listed(RailMark::feed(card_source(card), &catalog))).collect();
+    crate::library::fold_records(&mut marked, &crate::progress::LocalProgress::read(app));
     let root = app.cache.join(collection::ROOT);
     // The page being looked at is never taken away, even when it is itself one of
     // the last page's recommendations: that is the title on screen.
@@ -445,7 +461,9 @@ pub fn more(app: &AppPaths, source: &str, request: &CatalogRequest) -> Result<(C
 /// Returns the page (its ids are what a search shows) and how many items were
 /// new; an empty page means the catalog has no more.
 pub fn more_with(http: &dyn Transport, app: &AppPaths, source: &str, request: &CatalogRequest) -> Result<(CatalogPage, usize)> {
-    let page = page_with(http, app, source, request)?;
+    let mut page = page_with(http, app, source, request)?;
+    // What was watched is known before the page is drawn, not at the next change.
+    crate::library::fold_records(&mut page.items, &crate::progress::LocalProgress::read(app));
     let root = app.cache.join(collection::ROOT);
     let added = collection::append(&root, &page.items)?;
     Ok((page, added))
@@ -460,7 +478,9 @@ pub fn replace(app: &AppPaths, source: &str, request: &CatalogRequest) -> Result
 /// filter had put in the library for that kind. Returns the page and how many
 /// items are new.
 pub fn replace_with(http: &dyn Transport, app: &AppPaths, source: &str, request: &CatalogRequest) -> Result<(CatalogPage, usize)> {
-    let page = page_with(http, app, source, request)?;
+    let mut page = page_with(http, app, source, request)?;
+    // What was watched is known before the page is drawn, not at the next change.
+    crate::library::fold_records(&mut page.items, &crate::progress::LocalProgress::read(app));
     let root = app.cache.join(collection::ROOT);
     let added = collection::replace(&root, &request.kind, &page.items)?;
     Ok((page, added))

@@ -293,8 +293,7 @@ fn held_elsewhere(status: &str) -> bool {
 struct ShowRow {
     #[serde(default)]
     status: String,
-    /// Anime only: `tv`, `movie`, `ova`… — what tells a film from a series when
-    /// the row has no IMDb id to say so.
+    /// Anime only: `tv`, `movie`, `ova`… — what tells a film from a series.
     #[serde(default)]
     anime_type: Option<String>,
     #[serde(default)]
@@ -334,7 +333,8 @@ impl ShowRow {
     /// An episode nobody watched is **not** a skipped row: it is simply not a fact.
     fn into_parts(self) -> (Option<RemoteMembership>, Option<TrackedTitle>, Vec<RemoteWatch>, usize) {
         let ShowRow { status, anime_type, last_watched_at, show, seasons } = self;
-        let film = show.ids.imdb.as_deref().is_none_or(|imdb| imdb.trim().is_empty()) && anime_type.as_deref() == Some("movie");
+        let film = anime_type.as_deref() == Some("movie");
+        let minutes = show.minutes();
         let Some(mut title) = series_title(show) else {
             // Without a title anybody can be shown, its episodes are not facts we
             // can place: counted, not guessed.
@@ -351,7 +351,7 @@ impl ShowRow {
         let mut missing = 0;
         if film {
             if status == "completed" {
-                watches.push(RemoteWatch { title, view: TrackedView::Movie, at: at(last_watched_at.as_deref()) });
+                watches.push(RemoteWatch { title, view: TrackedView::Movie, at: at(last_watched_at.as_deref()), minutes });
             }
             return (membership, elsewhere, watches, missing);
         }
@@ -366,6 +366,7 @@ impl ShowRow {
                         title: title.clone(),
                         view: TrackedView::Episode { season: season_number, number },
                         at: Some(stamp),
+                        minutes,
                     }),
                     // A stamp without a number cannot be placed.
                     (None, Some(_)) => missing += 1,
@@ -388,17 +389,18 @@ impl ShowRow {
 fn series_title(media: Media) -> Option<TrackedTitle> {
     let imdb = media.ids.imdb.as_deref().map(str::trim).unwrap_or_default().to_owned();
     let anime = media.ids.anime();
+    let year = media.year.map(|year| year.to_string());
     if !imdb.is_empty() {
         // Both sets: the Anime tab and the anime trackers key by the anime ids.
         let anime = (!anime.is_empty()).then_some(anime);
-        return Some(TrackedTitle { imdb: Some(imdb), kind: "series".into(), title: media.title, year: None, anime });
+        return Some(TrackedTitle { imdb: Some(imdb), kind: "series".into(), title: media.title, year, anime });
     }
     let name = media.title.trim();
     (!anime.is_empty() && !name.is_empty()).then(|| TrackedTitle {
         imdb: None,
         kind: "series".into(),
         title: name.to_owned(),
-        year: None,
+        year,
         anime: Some(anime),
     })
 }
@@ -419,8 +421,9 @@ impl MovieRow {
         if self.status != "completed" {
             return None;
         }
+        let minutes = self.movie.minutes();
         let (title, view) = self.movie.into_title_and_view()?;
-        Some(RemoteWatch { title, view, at: at(self.last_watched_at.as_deref()) })
+        Some(RemoteWatch { title, view, at: at(self.last_watched_at.as_deref()), minutes })
     }
 
     /// A plan-to-watch film as a watchlist membership.
@@ -434,6 +437,11 @@ impl MovieRow {
 struct Media {
     #[serde(default)]
     title: String,
+    #[serde(default, deserialize_with = "number")]
+    year: Option<u64>,
+    /// Minutes: a film's length, or an episode's.
+    #[serde(default, deserialize_with = "number")]
+    runtime: Option<u64>,
     #[serde(default)]
     ids: Ids,
 }
@@ -471,13 +479,20 @@ fn number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Res
 }
 
 impl Media {
+    fn minutes(&self) -> Option<u32> {
+        self.runtime.and_then(|minutes| u32::try_from(minutes).ok())
+    }
+
     fn into_title_and_view(self) -> Option<(TrackedTitle, TrackedView)> {
         let anime = Some(self.ids.anime()).filter(|anime| !anime.is_empty());
         let imdb = self.ids.imdb?.trim().to_owned();
         if imdb.is_empty() {
             return None;
         }
-        Some((TrackedTitle { imdb: Some(imdb), kind: "movie".into(), title: self.title, year: None, anime }, TrackedView::Movie))
+        Some((
+            TrackedTitle { imdb: Some(imdb), kind: "movie".into(), title: self.title, year: self.year.map(|year| year.to_string()), anime },
+            TrackedView::Movie,
+        ))
     }
 }
 

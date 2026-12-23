@@ -121,6 +121,49 @@ fn on_local_watched(t)   { t.finished = true;  t.unwatched_local = false }
 
 `1970-01-01T00:00:01Z` → `finished = true`, `at = None`, sort last.
 
+### Identity
+
+```rust
+canon(id, slot) = own_anilist(id) ?? seat(id, season, number) ?? (id, slot)
+// tt0877057 S1E5 == anilist:1535 E5;  tt2560140 S2E3 == anilist:20958 E3
+```
+
+`crates/watch/src/identity.rs`, from the published id list: never by name. Two
+entries that claim one episode answer nothing. An imported anime is recorded under
+its own entry (each season is one); a record is found under every id of its title
+(`LocalProgress`), and a mark by hand reaches the same episode's other records.
+
+### The history (`watch-sessions.json`)
+
+```rust
+on_remote_watched(t, minutes) {
+    if no local record { create it, films too }        // the placeholder stays as well
+    match session(canon(t)) {
+        None       => add { imported_at: now, duration: minutes, known_by: [provider] },
+        bare       => replace,                          // from before lengths were kept
+        Some(s)    => s.known_by += provider,           // no second one
+    }
+}
+```
+
+One date for a whole entry (AniList, MyAnimeList) is the furthest episode's; the
+others are `undated`.
+
+### The recap
+
+An imported watch counts by its length. It is in no figure that needs a clock (hours
+of the day, early/evening, longest session). `undated` ones, and those of a day
+holding more than 16 h of imports (a library typed in one afternoon), are only in
+**All**: in its total and titles, on no day or bar. `Recap::undated` says how many.
+
+### From one service to the others
+
+```rust
+after_import(from) if learned > 0 { for t in enabled - from { owe(t, learned since its last backfill) } }
+send(t) = history.filter(!known_by(t))
+          |> if anime_only(t) { as_anime; drop what is none; furthest episode per entry }
+```
+
 ---
 
 ## Position (resume)

@@ -29,7 +29,7 @@ pub fn continuing(app: &AppPaths, titles: &[Title]) -> HashMap<String, String> {
         let id = title.key.id.as_str();
         let provider = title.providers.iter().next().map(|provider| provider.as_str()).unwrap_or_default();
         let details = || details_of(app, provider, id, title.key.kind.as_str());
-        if continues(title, record_of(&local, title), details, now) {
+        if continues(title, local.of(title).as_deref(), details, now) {
             listed.insert(id.to_owned(), id.to_owned());
         }
     }
@@ -81,9 +81,9 @@ fn seasons_after(app: &AppPaths, titles: &[Title], local: &LocalProgress) -> Vec
     let started: HashSet<&str> = titles.iter().map(|title| title.key.id.as_str()).collect();
     let after = |title: &Title| {
         let id = title.key.id.as_str();
-        let record = record_of(local, title).filter(|_| title.key.kind.as_str() == "series")?;
+        let record = local.of(title).filter(|_| title.key.kind.as_str() == "series")?;
         let details = details_of(app, title.providers.iter().next()?.as_str(), id, "series")?;
-        let next = season_after(&details.entries, id).filter(|_| caught_up(record, &details))?;
+        let next = season_after(&details.entries, id).filter(|_| caught_up(&record, &details))?;
         let new = next.card.kind == "series" && !started.contains(next.card.id.as_str());
         new.then(|| (id.to_owned(), next.card.clone()))
     };
@@ -100,10 +100,6 @@ pub fn season_after<'a>(entries: &'a [SeasonEntry], id: &str) -> Option<&'a Seas
 /// an announced season is not taken for one to watch.
 fn has_aired(details: &TitleDetails, now: DateTime<Utc>) -> bool {
     details.episodes.iter().any(|episode| episode.released.as_deref().is_some_and(|date| !date.trim().is_empty()) && is_out(episode, now))
-}
-
-fn record_of<'a>(local: &'a LocalProgress, title: &Title) -> Option<&'a MovieProgress> {
-    title.providers.iter().find_map(|provider| local.for_title(provider.as_str(), title.key.id.as_str()))
 }
 
 /// What a season's details are kept under: the title its card becomes.

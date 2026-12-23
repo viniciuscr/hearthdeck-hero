@@ -238,6 +238,9 @@ pub struct Recap {
     pub day_parts: [f64; 4],
     /// Seconds watched on Saturday and Sunday.
     pub weekend_seconds: f64,
+    /// Watches counted with no day to put them on: the service gave none, or gave
+    /// one day more than fits in it. Only all time has them.
+    pub undated: usize,
     /// The providers that played the window, most watched first.
     pub providers: Vec<ProviderShare>,
     /// Seconds spent on films and on series.
@@ -318,15 +321,17 @@ pub fn compute(sessions: &[WatchSession], period: Period) -> Recap {
     // Chart columns, keyed by their first day. `All` gets its empty years after
     // the pass, when the first and last watched years are known.
     let mut buckets: BTreeMap<NaiveDate, BucketAcc> = bucket_skeleton(period);
-    for session in sessions.iter().filter(|session| inside(session, period)) {
+    let crowded = crowded_days(sessions);
+    let mut undated = 0;
+    for session in sessions {
+        let dated = has_a_day(session, &crowded);
+        if !(dated && inside(session, period) || !dated && period.span == Span::All) {
+            continue;
+        }
         let local = session.started_at.with_timezone(&chrono::Local);
         let date = local.date_naive();
-        let secs = session.elapsed_seconds.max(0.);
+        let secs = session.seconds();
         let title = title_of(session);
-        let day = days.entry(date).or_insert(Day { date, seconds: 0., sessions: 0 });
-        day.seconds += secs;
-        day.sessions += 1;
-        watched.insert(date);
         totals.sessions += 1;
         totals.seconds += secs;
         if session.finished {
@@ -334,17 +339,33 @@ pub fn compute(sessions: &[WatchSession], period: Period) -> Recap {
         } else {
             totals.unfinished += 1;
         }
-        let hour = local.hour() as usize;
-        let weekday = local.weekday().num_days_from_monday() as usize;
-        heat[weekday][hour] += secs;
-        day_parts[hour / 6] += secs;
-        if weekday >= 5 {
-            weekend_seconds += secs;
+        if dated {
+            let day = days.entry(date).or_insert(Day { date, seconds: 0., sessions: 0 });
+            day.seconds += secs;
+            day.sessions += 1;
+            watched.insert(date);
+            let column = buckets.entry(bucket_start(date, period.span)).or_default();
+            column.seconds += secs;
+            column.sessions += 1;
+            *column.top.entry((session.provider.clone(), session.id.clone())).or_default() += secs;
+        } else {
+            undated += 1;
         }
-        if hour < 6 {
-            early += 1;
-        } else if hour >= 18 {
-            evening += 1;
+        // The hour is this machine's to know: a service's stamp is when the watch
+        // was written down there.
+        if !session.imported() {
+            let hour = local.hour() as usize;
+            let weekday = local.weekday().num_days_from_monday() as usize;
+            heat[weekday][hour] += secs;
+            day_parts[hour / 6] += secs;
+            if weekday >= 5 {
+                weekend_seconds += secs;
+            }
+            if hour < 6 {
+                early += 1;
+            } else if hour >= 18 {
+                evening += 1;
+            }
         }
         let entry = providers.entry(session.provider.clone()).or_insert((0., 0));
         entry.0 += secs;
@@ -354,7 +375,7 @@ pub fn compute(sessions: &[WatchSession], period: Period) -> Recap {
         } else {
             film_seconds += secs;
         }
-        if longest.as_ref().is_none_or(|row| secs > row.seconds) {
+        if !session.imported() && longest.as_ref().is_none_or(|row| secs > row.seconds) {
             longest = Some(SessionRecord {
                 provider: session.provider.clone(),
                 kind: session.kind.clone(),
@@ -365,11 +386,6 @@ pub fn compute(sessions: &[WatchSession], period: Period) -> Recap {
                 seconds: secs,
             });
         }
-        let bucket = bucket_start(date, period.span);
-        let column = buckets.entry(bucket).or_default();
-        column.seconds += secs;
-        column.sessions += 1;
-        *column.top.entry((session.provider.clone(), session.id.clone())).or_default() += secs;
         match by_title.iter_mut().find(|row| row.provider == session.provider && row.id == session.id) {
             Some(row) => {
                 row.seconds += secs;
@@ -408,8 +424,9 @@ pub fn compute(sessions: &[WatchSession], period: Period) -> Recap {
         Span::All => watched.first().map_or(0, |first| (today - *first).num_days().max(0) as usize + 1),
         _ => (period.end - period.start).num_days().max(0) as usize,
     };
-    let previous_seconds = previous_to_date(period, today)
-        .map(|window| sessions.iter().filter(|session| inside(session, window)).map(|session| session.elapsed_seconds.max(0.)).sum());
+    let previous_seconds = previous_to_date(period, today).map(|window| {
+        sessions.iter().filter(|session| has_a_day(session, &crowded) && inside(session, window)).map(WatchSession::seconds).sum()
+    });
     let longest_break = longest_break(&watched);
     let buckets = fold_buckets(buckets, period, today);
 
@@ -422,6 +439,7 @@ pub fn compute(sessions: &[WatchSession], period: Period) -> Recap {
         heat,
         day_parts,
         weekend_seconds,
+        undated,
         providers,
         film_seconds,
         series_seconds,
@@ -448,8 +466,30 @@ fn title_of(session: &WatchSession) -> String {
     }
 }
 
+/// More than this in one day was not watched that day: it was marked that day.
+const FITS_IN_A_DAY: f64 = 16. * 3600.;
+
+/// The days that hold more imported watching than a day can: a library entered by
+/// hand in an afternoon, whose dates say when it was typed.
+fn crowded_days(sessions: &[WatchSession]) -> BTreeSet<NaiveDate> {
+    let mut days: BTreeMap<NaiveDate, f64> = BTreeMap::new();
+    for session in sessions.iter().filter(|session| session.imported()) {
+        *days.entry(day_of(session)).or_default() += session.seconds();
+    }
+    days.into_iter().filter(|(_, seconds)| *seconds > FITS_IN_A_DAY).map(|(day, _)| day).collect()
+}
+
+/// Whether the day a session carries is the day it was watched.
+fn has_a_day(session: &WatchSession, crowded: &BTreeSet<NaiveDate>) -> bool {
+    !session.imported() || !(session.undated || crowded.contains(&day_of(session)))
+}
+
+fn day_of(session: &WatchSession) -> NaiveDate {
+    session.started_at.with_timezone(&chrono::Local).date_naive()
+}
+
 fn inside(session: &WatchSession, period: Period) -> bool {
-    let date = session.started_at.with_timezone(&chrono::Local).date_naive();
+    let date = day_of(session);
     date >= period.start && date < period.end
 }
 
@@ -626,7 +666,36 @@ mod tests {
             position_to_ms: 0,
             duration_ms: 0,
             finished,
+            imported_at: None,
+            undated: false,
+            known_by: Vec::new(),
         }
+    }
+
+    #[test]
+    fn what_was_watched_elsewhere_counts_by_its_length_and_only_on_a_day_it_fits() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 23, 12, 0, 0).unwrap();
+        let today = now.with_timezone(&chrono::Local).date_naive();
+        let import = |id: &str, at: DateTime<Utc>, minutes: u64, undated: bool| WatchSession {
+            duration_ms: minutes * 60_000,
+            imported_at: Some(now),
+            undated,
+            ..session(id, "movie", at, 0., true)
+        };
+        let mut all = vec![session("here", "movie", now, 3600., true), import("film", now, 120, false), import("old", now, 90, true)];
+        // Two hundred films entered on one afternoon of last year.
+        all.extend((0..200).map(|n| import(&format!("bulk{n}"), now - Duration::days(400), 100, false)));
+
+        let year = compute(&all, period(Span::Year, today));
+        assert_eq!((year.totals.sessions, year.totals.seconds, year.undated), (2, 3. * 3600., 0));
+        assert_eq!(year.longest.as_ref().map(|record| record.id.as_str()), Some("here"), "nobody timed the other");
+        assert_eq!(year.day_parts.iter().sum::<f64>(), 3600., "nor knows its hour");
+
+        let life = compute(&all, period(Span::All, today));
+        assert_eq!((life.totals.films, life.undated), (203, 201));
+        assert!((life.totals.seconds - (3600. * 3. + 90. * 60. + 200. * 6000.)).abs() < 1e-6);
+        assert_eq!(life.days_played, 1, "the afternoon of typing is no day of watching");
+        assert_eq!(life.buckets.iter().map(|bucket| bucket.sessions).sum::<usize>(), 2);
     }
 
     #[test]

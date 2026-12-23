@@ -90,6 +90,10 @@ pub struct Backfill {
     /// imported sessions share one time, so the time alone would skip some.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<(DateTime<Utc>, String, String)>,
+    /// What played here is part of it only up to this moment: the tracker was on
+    /// and heard the rest as it happened. Absent: all of it up to `until`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub played_until: Option<DateTime<Utc>>,
 }
 
 /// Why, and until when, a tracker is not asked.

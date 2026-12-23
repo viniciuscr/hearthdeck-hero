@@ -22,7 +22,7 @@
 use std::collections::HashSet;
 
 use anyhow::{anyhow, Context, Result};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -47,7 +47,7 @@ const MAX_CHUNKS: u32 = 10;
 const MAX_EPISODES: u32 = 3000;
 
 const QUERY: &str = "query($user:Int,$chunk:Int,$per:Int){MediaListCollection(userId:$user,type:ANIME,chunk:$chunk,perChunk:$per){\
-hasNextChunk lists{entries{status progress updatedAt media{id idMal format episodes seasonYear title{english userPreferred romaji}}}}}}";
+hasNextChunk lists{entries{status progress updatedAt completedAt{year month day} media{id idMal format episodes duration seasonYear title{english userPreferred romaji}}}}}}";
 
 /// The pull side of one signed-in AniList account.
 pub struct AnilistPull;
@@ -140,7 +140,26 @@ struct Entry {
     /// Seconds since the epoch.
     #[serde(rename = "updatedAt")]
     updated_at: Option<i64>,
+    /// The day it was finished, as the person keeps it.
+    #[serde(rename = "completedAt")]
+    completed_at: Option<Day>,
     media: Media,
+}
+
+/// AniList's own date, any part of which may be missing.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Day {
+    year: Option<i32>,
+    month: Option<u32>,
+    day: Option<u32>,
+}
+
+impl Day {
+    /// Its noon: the same day on every clock but the furthest ones.
+    fn noon(&self) -> Option<DateTime<Utc>> {
+        Some(NaiveDate::from_ymd_opt(self.year?, self.month?, self.day?)?.and_hms_opt(12, 0, 0)?.and_utc())
+    }
 }
 
 impl Entry {
@@ -157,14 +176,18 @@ impl Entry {
             year: self.media.year(),
             anime: Some(AnimeIds { anilist: Some(self.media.id), mal: self.media.id_mal, ..AnimeIds::default() }),
         };
-        let at = self.updated_at.filter(|at| *at > 0).and_then(|at| DateTime::<Utc>::from_timestamp(at, 0));
+        // The day it was finished, when it is kept: a note or a score written later
+        // moves `updatedAt`, and would date an old watch today.
+        let finished = self.completed_at.as_ref().and_then(Day::noon).filter(|_| self.status.as_deref() == Some("COMPLETED"));
+        let at = finished.or_else(|| self.updated_at.filter(|at| *at > 0).and_then(|at| DateTime::<Utc>::from_timestamp(at, 0)));
+        let minutes = self.media.duration.filter(|minutes| *minutes > 0);
         let movie = self.media.kind() == "movie";
         if self.status.as_deref().is_some_and(|status| !status.is_empty() && status != "PLANNING") {
             pulled.elsewhere.push(title.clone());
         }
         match self.status.as_deref() {
             Some("PLANNING") => pulled.memberships.push(RemoteMembership { title, list: "watchlist".into(), member: true }),
-            Some("COMPLETED") if movie => pulled.watches.push(RemoteWatch { title, view: TrackedView::Movie, at }),
+            Some("COMPLETED") if movie => pulled.watches.push(RemoteWatch { title, view: TrackedView::Movie, at, minutes }),
             // A film is watched whole or not at all: a half-watched one is no fact.
             Some("CURRENT" | "REPEATING" | "PAUSED") if movie => {}
             Some(status @ ("CURRENT" | "REPEATING" | "COMPLETED" | "PAUSED")) => {
@@ -175,7 +198,12 @@ impl Entry {
                     _ => progress,
                 };
                 for number in 1..=watched.min(MAX_EPISODES) {
-                    pulled.watches.push(RemoteWatch { title: title.clone(), view: TrackedView::Episode { season: 1, number }, at });
+                    pulled.watches.push(RemoteWatch {
+                        title: title.clone(),
+                        view: TrackedView::Episode { season: 1, number },
+                        at,
+                        minutes,
+                    });
                 }
             }
             // DROPPED, and a status AniList adds later: nothing to say.

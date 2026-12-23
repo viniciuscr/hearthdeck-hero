@@ -5,15 +5,17 @@
 //! outbox, and never overwrites a position the person set here since the last pull.
 //! The provider's snapshot is saved last, and only if every write landed.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Serialize};
 
 use heronite_data::paths::AppPaths;
 use heronite_watch_anilist::AnilistPull;
+use heronite_watch_animeids::list::AnimeSet;
 use heronite_watch_core::http::{http_status, Transport, UreqTransport};
 use heronite_watch_core::personal::ShelfTitle;
 use heronite_watch_core::personal::{ListDecision, Membership, PersonalLibrary, FAVOURITES, WATCHLIST};
@@ -31,6 +33,7 @@ use heronite_watch_state::store;
 use heronite_watch_state::store::StoreCredentials;
 use heronite_watch_state::tracking;
 
+use crate::identity::{self, canon, slot, Slot};
 use crate::trackers;
 use crate::turn::Kind;
 
@@ -49,7 +52,11 @@ const ECHO: chrono::Duration = chrono::Duration::minutes(5);
 /// 3: titles held under another status are remembered ([`ELSEWHERE`]), and rows
 /// earlier pulls dropped (the anime ids of a row with an IMDb id, the episodes of a
 /// completed show, everything after one bad row) are asked for again.
-pub const CURSOR_SCHEMA: u32 = 3;
+///
+/// 4: a film nothing here plays became a placeholder and no record of being
+/// watched, a watch kept no length, and an anime was kept by whichever id the
+/// service gave: the whole history is read once more, which mends all three.
+pub const CURSOR_SCHEMA: u32 = 4;
 
 /// Beside the lists in a cursor's `list_ids`: every id of the titles the provider
 /// holds as watching, watched, on hold or dropped. "Plan to watch" sent for one
@@ -73,6 +80,8 @@ pub struct Report {
     /// Things left alone on purpose: unwatched markers, finished records, a
     /// pending push, our own echo, a local position newer than the pull.
     pub blocked: usize,
+    /// Watches the history did not have: what the other trackers are owed.
+    pub learned: usize,
     /// The change query said nothing moved: no pull, no writes.
     pub unchanged: bool,
     /// List membership applied here: added, removed, and what a local change
@@ -140,6 +149,10 @@ pub fn run(app: &AppPaths, sync: &dyn WatchSync, pressed: bool) -> Result<Report
         }
         result => result?,
     };
+    // One service's news is the others' too.
+    if report.learned > 0 {
+        trackers::share(app, sync.id());
+    }
     // The list changes the reconciliation derived, delivered here rather than in
     // an outbox: a failure stays owed (the ledger still says `in`/`out`) and the
     // next tick derives it again.
@@ -492,18 +505,33 @@ fn apply_with(
     let mut present: Vec<(String, String)> = Vec::new();
     // A pull is a playback this machine missed. Each watched title also becomes a
     // session, so the recap and anything else reading sessions sees it like a watch
-    // made here. `covered` is what a session already holds: a re-pull adds none.
-    let mut notes = Notes::new(app, &watches);
+    // made here.
+    let mut notes = Notes::new(provider);
 
     store::update_movies(app, |movies| {
+        // What is settled here under any id: an anime the media provider played by
+        // its IMDb id is not news under its AniList one.
+        let settled = crate::progress::settled(movies, bridge.set.as_deref());
         for watch in &watches {
-            let Some(key) = key_of(&watch.title, &bridge, |ids| local_match(&bridge, ids, movies.progress.iter().map(|r| r.id.as_str())))
-            else {
-                continue;
-            };
+            let local = |ids: &AnimeIds| local_match(&bridge, ids, movies.progress.iter().map(|r| r.id.as_str()));
+            let Some((key, view)) = watch_key(&watch.title, &watch.view, &bridge, local) else { continue };
             let imdb = key.as_str();
             let anime = is_anime_key(imdb);
-            let (kind, view) = view_of(&watch.view);
+            let (kind, view) = view_of(&view);
+            if anime && find(movies, imdb).is_none() {
+                match settled.get(&canon(bridge.set.as_deref(), imdb, slot(&view))) {
+                    Some(true) => {
+                        notes.note(watch, imdb, &view, now);
+                        held += 1;
+                        continue;
+                    }
+                    Some(false) => {
+                        held += 1;
+                        continue;
+                    }
+                    None => {}
+                }
+            }
             let Some(record) = find(movies, imdb) else {
                 // The library does not have this title, but the watch is still a
                 // fact: a placeholder draws the title, and an episode record is what
@@ -513,17 +541,23 @@ fn apply_with(
                 // An anime has no placeholder to wait for: its id is the one the
                 // Anime tab opens (`anilist:21`), so the record **is** the title —
                 // that is what lets Continue and the shelf show it and a click open it.
+                // A film's record is what ticks it in a catalogue.
                 if !anime {
                     log::info!("{provider}: {} has no record here yet; kept as a placeholder too", watch.title.title);
                     missing.push((imdb.to_owned(), kind, watch.title.title.clone(), watch.title.year.clone()));
                 }
-                if anime && view == TrackedView::Movie {
-                    let mut record = MovieProgress { provider: media_provider(), id: imdb.to_owned(), ..MovieProgress::default() };
+                if view == TrackedView::Movie {
+                    let mut record = MovieProgress {
+                        provider: media_provider(),
+                        id: imdb.to_owned(),
+                        imdb: (!anime).then(|| imdb.to_owned()),
+                        ..MovieProgress::default()
+                    };
                     record.finished = true;
                     stamp(&mut record, provider, now, watch.at);
                     log::info!("{provider}: {} watched (its first record here)", watch.title.title);
                     movies.progress.push(record);
-                    notes.note(watch, imdb, now);
+                    notes.note(watch, imdb, &view, now);
                     watched += 1;
                 } else if let TrackedView::Episode { season, number } = view {
                     let mut record = MovieProgress {
@@ -549,7 +583,7 @@ fn apply_with(
                     );
                     log::info!("{provider}: {} S{season}E{number} watched (its first record here)", watch.title.title);
                     movies.progress.push(record);
-                    notes.note(watch, imdb, now);
+                    notes.note(watch, imdb, &view, now);
                     watched += 1;
                 }
                 continue;
@@ -571,14 +605,14 @@ fn apply_with(
                 TrackedView::Movie => {
                     if record.finished {
                         log::info!("{provider}: {} left alone (already watched here)", watch.title.title);
-                        notes.note(watch, imdb, now);
+                        notes.note(watch, imdb, &view, now);
                         held += 1;
                         continue;
                     }
                     record.finished = true;
                     stamp(record, provider, now, watch.at);
                     log::info!("{provider}: {} watched", watch.title.title);
-                    notes.note(watch, imdb, now);
+                    notes.note(watch, imdb, &view, now);
                     watched += 1;
                 }
                 TrackedView::Episode { season, number } => {
@@ -597,7 +631,7 @@ fn apply_with(
                     let episode = record.episodes.entry(key).or_default();
                     if episode.unwatched || episode.finished {
                         if episode.finished && !episode.unwatched {
-                            notes.note(watch, imdb, now);
+                            notes.note(watch, imdb, &view, now);
                         }
                         held += 1;
                         continue;
@@ -613,7 +647,7 @@ fn apply_with(
                     episode.imported_at = Some(now);
                     episode.remote_updated_at = watch.at;
                     log::info!("{provider}: {} S{season}E{number} watched", watch.title.title);
-                    notes.note(watch, imdb, now);
+                    notes.note(watch, imdb, &view, now);
                     watched += 1;
                 }
             }
@@ -666,8 +700,9 @@ fn apply_with(
 
     // A title no source here has becomes a library entry of its own: it appears
     // where titles appear, greyed, and leaves when the library gains it.
-    if let Err(error) = sessions::append_all(app, notes.played) {
-        log::warn!("import: keeping the sessions of what was imported: {error:#}");
+    match notes.keep(app, bridge.set.as_deref()) {
+        Ok(learned) => report.learned = learned,
+        Err(error) => log::warn!("import: keeping the sessions of what was imported: {error:#}"),
     }
     let found = missing
         .into_iter()
@@ -899,6 +934,30 @@ fn key_of(title: &TrackedTitle, bridge: &Bridge, local: impl Fn(&AnimeIds) -> Op
         .find_map(|(space, id)| id.map(|id| format!("{space}:{id}")))
 }
 
+/// The id a watched fact is recorded under, and what it is there. An anime goes by
+/// its own entry, which is how every anime service and the Anime tab count it: a
+/// show's third season is not its first again. A record the library already has for
+/// that entry keeps its id.
+fn watch_key(
+    title: &TrackedTitle,
+    view: &TrackedView,
+    bridge: &Bridge,
+    local: impl Fn(&AnimeIds) -> Option<String>,
+) -> Option<(String, TrackedView)> {
+    let imdb = title.imdb.as_deref().map(str::trim).filter(|imdb| !imdb.is_empty());
+    let ids = title.anime.as_ref().map(|ids| bridge.enrich(ids)).filter(|ids| !ids.is_empty());
+    if let Some(ids) = ids.filter(|_| matches!(view, TrackedView::Movie | TrackedView::Episode { season: 1, .. })) {
+        if let Some(key) = local(&ids).or_else(|| ids.anilist.map(|id| format!("anilist:{id}"))) {
+            return Some((key, view.clone()));
+        }
+    }
+    if let Some((anilist, seat)) = imdb.and_then(|imdb| bridge.set.as_ref()?.seat(imdb, view)) {
+        let ids = bridge.enrich(&AnimeIds { anilist: Some(anilist), ..AnimeIds::default() });
+        return Some((local(&ids).unwrap_or_else(|| format!("anilist:{anilist}")), seat));
+    }
+    key_of(title, bridge, |_| None).map(|key| (key, view.clone()))
+}
+
 /// The local anime key (a record's or a shelf entry's id) that names the same
 /// anime as `ids`: they share an id in one database, after each is completed with
 /// what the import has learned.
@@ -916,6 +975,11 @@ struct Bridge {
     ids: BTreeMap<String, AnimeIds>,
     #[serde(skip)]
     dirty: bool,
+    /// The published list: no request per anime, and it knows nearly all of them.
+    #[serde(skip)]
+    set: Option<Arc<AnimeSet>>,
+    #[serde(skip)]
+    known: HashMap<u64, AnimeIds>,
 }
 
 /// ARM lookups one pull may make: a first pull of a long list spreads them over
@@ -931,6 +995,12 @@ impl Bridge {
     /// the rows that match no local entry. Failures only cost a lookup.
     fn prepare(app: &AppPaths, pulled: &Pulled, http: Option<&dyn Transport>) -> Self {
         let mut bridge: Bridge = heronite_data::json_store::read(&Self::path(app)).unwrap_or_default();
+        let anything = !(pulled.watches.is_empty() && pulled.memberships.is_empty() && pulled.positions.is_empty());
+        bridge.set = match http.filter(|_| anything) {
+            Some(http) => crate::catalog::anime_set(http, app),
+            None => crate::catalog::kept_anime_set(app),
+        };
+        bridge.known = bridge.set.as_ref().map(|set| set.by_anilist()).unwrap_or_default();
         let rows = || {
             let titles = pulled.watches.iter().map(|w| &w.title).chain(pulled.positions.iter().map(|p| &p.title));
             titles.chain(pulled.memberships.iter().map(|m| &m.title))
@@ -977,6 +1047,12 @@ impl Bridge {
                 out.fill(known);
             }
         }
+        if out.anilist.is_none() {
+            out.anilist = self.set.as_ref().and_then(|set| Self::spaces(&out).iter().find_map(|id| set.anilist_of(id)));
+        }
+        if let Some(known) = out.anilist.and_then(|id| self.known.get(&id)) {
+            out.fill(known);
+        }
         out
     }
 
@@ -1022,22 +1098,17 @@ fn is_anime_key(key: &str) -> bool {
     AnimeIds::of_id(key).is_some()
 }
 
-/// The key a pulled title would be kept under, with nothing local to prefer.
-fn plain_key(title: &TrackedTitle) -> Option<String> {
-    key_of(title, &Bridge::default(), |_| None)
-}
-
 /// A pull of a provider that keeps anime and nothing else. It can say nothing
 /// about a film or a series known by its IMDb id, so those are not its to
 /// reconcile: a local entry it never holds would otherwise be "owed" to every
 /// tracker on every tick.
 fn anime_only(provider: &str) -> bool {
-    matches!(provider, heronite_watch_anilist::PROVIDER | heronite_watch_mal::PROVIDER)
+    identity::anime_only(provider)
 }
 
 /// The episode key every writer uses (`tt1:1:2`). An anime counts its episodes
 /// within the entry, as the Anime tab's own ids do (`kitsu:12:5`).
-fn episode_key(key: &str, season: u32, number: u32) -> String {
+pub(crate) fn episode_key(key: &str, season: u32, number: u32) -> String {
     if is_anime_key(key) {
         format!("{key}:{number}")
     } else {
@@ -1054,19 +1125,20 @@ fn video_id_of(view: &TrackedView, key: &str) -> Option<String> {
 }
 
 /// A watched fact as the session a playback would have written.
-fn session_of(watch: &RemoteWatch, key: &str, now: DateTime<Utc>) -> WatchSession {
-    let at = watch.at.unwrap_or(now);
-    let (video_id, season, number, title) = match watch.view {
-        TrackedView::Movie => (None, None, None, watch.title.title.clone()),
-        TrackedView::Episode { season, number } => {
-            (video_id_of(&watch.view, key), Some(season), Some(number), format!("S{season}E{number} · {}", watch.title.title))
-        }
+fn session_of(watch: &RemoteWatch, key: &str, view: &TrackedView, provider: &str, now: DateTime<Utc>) -> WatchSession {
+    // Simkl writes a watch nobody dated as the first second of 1970.
+    let dated = watch.at.filter(|at| at.year() > 1970);
+    let at = dated.unwrap_or(now);
+    let (season, number) = slot(view).unzip();
+    let title = match slot(view) {
+        None => watch.title.title.clone(),
+        Some((season, number)) => format!("S{season}E{number} · {}", watch.title.title),
     };
     WatchSession {
         provider: media_provider(),
-        kind: if watch.title.kind == "series" { "series".into() } else { "movie".into() },
+        kind: if *view == TrackedView::Movie { "movie".into() } else { "series".into() },
         id: key.to_owned(),
-        video_id,
+        video_id: video_id_of(view, key),
         season,
         number,
         name: watch.title.title.clone(),
@@ -1074,54 +1146,103 @@ fn session_of(watch: &RemoteWatch, key: &str, now: DateTime<Utc>) -> WatchSessio
         title,
         started_at: at,
         ended_at: at,
-        // How long it ran is the provider's business and it does not say: the
-        // session records that it happened, which is what a recap counts.
+        // Nobody counted it: what a recap goes by is the length of what was watched.
         elapsed_seconds: 0.0,
         position_from_ms: 0,
         position_to_ms: 0,
-        duration_ms: 0,
+        duration_ms: watch.minutes.map_or(0, |minutes| u64::from(minutes) * 60_000),
         finished: true,
+        imported_at: Some(now),
+        undated: dated.is_none(),
+        known_by: vec![provider.to_owned()],
     }
 }
 
-/// The sessions a pull adds: one per watched fact, once.
-struct Notes {
-    /// What a session already holds: a re-pull adds none.
-    covered: std::collections::HashSet<(String, Option<String>)>,
-    /// The highest episode each anime has in this pull.
-    latest: BTreeMap<String, u32>,
+/// What a pull tells the history: one session per watched fact, once.
+struct Notes<'a> {
+    provider: &'a str,
     played: Vec<WatchSession>,
 }
 
-impl Notes {
-    fn new(app: &AppPaths, watches: &[&RemoteWatch]) -> Self {
-        let covered = sessions::read(app).sessions.iter().map(|session| (session.id.clone(), session.video_id.clone())).collect();
-        // A list tracker says "episodes 1 to N" with one date, and the pull sends
-        // each episode as a fact so the page can tick them. Only the latest is
-        // something that *happened* at that date: a session for each would put a
-        // hundred and fifty episodes into one afternoon of a recap.
-        let mut latest: BTreeMap<String, u32> = BTreeMap::new();
-        for watch in watches {
-            if let (Some(key), TrackedView::Episode { number, .. }) = (plain_key(&watch.title), &watch.view) {
-                if is_anime_key(&key) {
-                    let top = latest.entry(key).or_default();
-                    *top = (*top).max(*number);
+impl<'a> Notes<'a> {
+    fn new(provider: &'a str) -> Self {
+        Self { provider, played: Vec::new() }
+    }
+
+    fn note(&mut self, watch: &RemoteWatch, key: &str, view: &TrackedView, now: DateTime<Utc>) {
+        self.played.push(session_of(watch, key, view, self.provider, now));
+    }
+
+    /// Adds what the history does not have, and notes on what it has that this
+    /// service has it too. Returns how many it did not have.
+    fn keep(&mut self, app: &AppPaths, set: Option<&AnimeSet>) -> Result<usize> {
+        if anime_only(self.provider) {
+            // One date for the whole entry: it is the day of the furthest episode.
+            // When the others were watched nobody says.
+            let mut furthest: HashMap<String, Option<u32>> = HashMap::new();
+            for played in &self.played {
+                let last = furthest.entry(played.id.clone()).or_default();
+                *last = (*last).max(played.number);
+            }
+            for played in &mut self.played {
+                played.undated |= furthest[&played.id] != played.number;
+            }
+        }
+        let learned = std::cell::Cell::new(0);
+        sessions::change(app, |history| {
+            let (added, changed) = self.merge(history, set);
+            learned.set(added);
+            changed
+        })?;
+        Ok(learned.get())
+    }
+
+    fn merge(&self, history: &mut Vec<WatchSession>, set: Option<&AnimeSet>) -> (usize, bool) {
+        let name = |session: &WatchSession| canon(set, &session.id, session.season.zip(session.number));
+        let mut at: HashMap<(String, Slot), Vec<usize>> = HashMap::new();
+        for (index, session) in history.iter().enumerate().filter(|(_, session)| session.finished) {
+            at.entry(name(session)).or_default().push(index);
+        }
+        let (mut added, mut changed) = (0, false);
+        let mut gone: HashSet<usize> = HashSet::new();
+        for played in &self.played {
+            let known = at.entry(name(played)).or_default();
+            // An import from before lengths and origins were kept: this is the same
+            // watch, told in full. It may have been kept more than once.
+            let bare: Vec<usize> = known.iter().copied().filter(|index| history[*index].bare()).collect();
+            if let Some((first, rest)) = bare.split_first() {
+                gone.extend(rest);
+                known.retain(|index| !rest.contains(index));
+                history[*first] = played.clone();
+                added += 1;
+                changed = true;
+                continue;
+            }
+            if known.is_empty() {
+                known.push(history.len());
+                history.push(played.clone());
+                added += 1;
+                changed = true;
+                continue;
+            }
+            for index in known.iter() {
+                let session = &mut history[*index];
+                if !session.known_by.iter().any(|id| id == self.provider) {
+                    session.known_by.push(self.provider.to_owned());
+                    changed = true;
+                }
+                if session.imported() && session.duration_ms == 0 && played.duration_ms > 0 {
+                    session.duration_ms = played.duration_ms;
+                    changed = true;
                 }
             }
         }
-        Self { covered, latest, played: Vec::new() }
-    }
-
-    /// Records the session for a watched fact, once.
-    fn note(&mut self, watch: &RemoteWatch, key: &str, now: DateTime<Utc>) {
-        if let TrackedView::Episode { number, .. } = watch.view {
-            if plain_key(&watch.title).and_then(|plain| self.latest.get(&plain).copied()).is_some_and(|top| number < top) {
-                return;
-            }
-        }
-        if self.covered.insert((key.to_owned(), video_id_of(&watch.view, key))) {
-            self.played.push(session_of(watch, key, now));
-        }
+        let mut index = 0;
+        history.retain(|_| {
+            index += 1;
+            !gone.contains(&(index - 1))
+        });
+        (added, changed)
     }
 }
 
@@ -1285,13 +1406,9 @@ mod tests {
 
     fn record(app: &AppPaths, imdb: &str, duration_ms: u64) {
         store::update_movies(app, |movies| {
-            movies.progress.push(MovieProgress {
-                provider: "stremio".into(),
-                id: imdb.into(),
-                duration_ms,
-                imdb: Some(imdb.into()),
-                ..Default::default()
-            });
+            let record =
+                MovieProgress { provider: "stremio".into(), id: imdb.into(), duration_ms, imdb: Some(imdb.into()), ..Default::default() };
+            store::upsert_progress(movies, record);
             Ok(())
         })
         .unwrap();
@@ -1302,7 +1419,7 @@ mod tests {
     }
 
     fn watch(imdb: &str) -> RemoteWatch {
-        RemoteWatch { title: title(imdb), view: TrackedView::Movie, at: Some(Utc::now()) }
+        RemoteWatch { title: title(imdb), view: TrackedView::Movie, at: Some(Utc::now()), minutes: Some(100) }
     }
 
     fn position(imdb: &str, percent: f64) -> RemotePosition {
@@ -1404,7 +1521,10 @@ mod tests {
         let app = app(root.path());
         let report = apply(&app, "simkl", &Pulled { watches: vec![watch("tt9")], ..Default::default() }, None, &BTreeMap::new()).unwrap().0;
         assert_eq!(report.no_local, 1);
-        assert!(store::read_movies(&app).progress.is_empty(), "no watch record is invented");
+        let film = stored(&app, "tt9");
+        assert!(film.finished && import_only(&film), "watched, though nothing here plays it: {film:?}");
+        let history = sessions::read(&app).sessions;
+        assert_eq!((history.len(), history[0].seconds()), (1, 6000.), "and it counts, by its length");
         let placeholders = placeholders::read(&app).items;
         assert_eq!(placeholders.len(), 1);
         assert_eq!(placeholders[0].imdb, "tt9");
@@ -1540,7 +1660,7 @@ mod tests {
     }
 
     fn episode(imdb: &str, season: u32, number: u32) -> RemoteWatch {
-        RemoteWatch { title: title(imdb), view: TrackedView::Episode { season, number }, at: Some(Utc::now()) }
+        RemoteWatch { title: title(imdb), view: TrackedView::Episode { season, number }, at: Some(Utc::now()), minutes: Some(25) }
     }
 
     #[test]
@@ -1894,10 +2014,16 @@ mod tests {
         }
     }
 
+    /// The anime id list is down; nothing else may be asked.
+    fn only_the_list(url: &url::Url) -> Result<Vec<u8>> {
+        assert!(url.as_str().contains("anime-list"), "{url}");
+        anyhow::bail!("no list today")
+    }
+
     struct NoNet;
     impl Transport for NoNet {
-        fn get(&self, _: &url::Url) -> Result<Vec<u8>> {
-            unreachable!()
+        fn get(&self, url: &url::Url) -> Result<Vec<u8>> {
+            only_the_list(url)
         }
         fn post_json(&self, _: &url::Url, _: &Value) -> Result<Vec<u8>> {
             unreachable!()
@@ -2017,8 +2143,8 @@ mod tests {
     struct AnilistAnswers(&'static str);
 
     impl Transport for AnilistAnswers {
-        fn get(&self, _: &url::Url) -> Result<Vec<u8>> {
-            unreachable!()
+        fn get(&self, url: &url::Url) -> Result<Vec<u8>> {
+            only_the_list(url)
         }
         fn post_json(&self, _: &url::Url, _: &Value) -> Result<Vec<u8>> {
             unreachable!()
@@ -2080,16 +2206,16 @@ mod tests {
         assert_eq!((shelf.id.as_str(), shelf.provider.as_str(), shelf.kind.as_str()), ("anilist:16498", "stremio", "series"));
         assert_eq!(shelf.name, "Attack on Titan");
 
-        // One session for what happened (the latest episode), not one per tick.
+        // Every episode counts; the entry's one date is the day of the furthest.
         let sessions = sessions::read(&app).sessions;
-        assert_eq!(sessions.len(), 1, "{sessions:?}");
-        assert_eq!((sessions[0].id.as_str(), sessions[0].video_id.as_deref()), ("anilist:21", Some("anilist:21:3")));
+        let days: Vec<_> = sessions.iter().map(|session| (session.video_id.as_deref().unwrap(), session.undated)).collect();
+        assert_eq!(days, [("anilist:21:1", true), ("anilist:21:2", true), ("anilist:21:3", false)]);
 
         // The same list again changes nothing.
         let again = pull_anilist(&app, ANILIST_LIST);
         assert_eq!((again.watched, again.lists_added, again.lists_removed), (0, 0, 0), "{again:?}");
         assert_eq!(store::read_movies(&app).progress.len(), 1);
-        assert_eq!(sessions::read(&app).sessions.len(), 1);
+        assert_eq!(sessions::read(&app).sessions.len(), 3);
     }
 
     #[test]
@@ -2141,6 +2267,7 @@ mod tests {
             title: TrackedTitle { imdb: None, kind: "series".into(), title: "One Piece".into(), year: None, anime: Some(ids) },
             view: TrackedView::Episode { season: 1, number: 1 },
             at: None,
+            minutes: None,
         };
         apply(&app, "simkl", &Pulled { watches: vec![watch], ..Default::default() }, None, &BTreeMap::new()).unwrap();
         let movies = store::read_movies(&app);
@@ -2194,7 +2321,10 @@ mod tests {
     struct Arm(&'static str, std::sync::atomic::AtomicUsize);
 
     impl Transport for Arm {
-        fn get(&self, _: &url::Url) -> Result<Vec<u8>> {
+        fn get(&self, url: &url::Url) -> Result<Vec<u8>> {
+            if url.as_str().contains("anime-list") {
+                return only_the_list(url);
+            }
             self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(self.0.as_bytes().to_vec())
         }
@@ -2301,7 +2431,7 @@ mod tests {
         .unwrap();
         let mut title = anime(ids(None, None, Some(12)));
         title.imdb = Some("tt0388629".into());
-        let watch = RemoteWatch { title, view: TrackedView::Episode { season: 1, number: 2 }, at: None };
+        let watch = RemoteWatch { title, view: TrackedView::Episode { season: 1, number: 2 }, at: None, minutes: None };
         apply(&app, "simkl", &Pulled { watches: vec![watch], ..Default::default() }, None, &BTreeMap::new()).unwrap();
         let movies = store::read_movies(&app);
         assert_eq!(movies.progress.len(), 1, "no tt0388629 record beside kitsu:12");
@@ -2407,5 +2537,90 @@ mod tests {
         let seen = cursor::read(&app, "simkl").list_ids;
         let (report, _) = apply(&app, "simkl", &Pulled::default(), None, &seen).unwrap();
         assert_eq!(report.pushes.len(), 1, "{report:?}");
+    }
+
+    /// Answers with a list of three anime, two of them seasons of one show.
+    struct List;
+    impl Transport for List {
+        fn get(&self, url: &url::Url) -> Result<Vec<u8>> {
+            assert!(url.as_str().contains("anime-list"), "{url}");
+            Ok(br#"[{"type":"TV","anilist_id":1535,"mal_id":1535,"imdb_id":["tt0877057"],"season":{"tvdb":1}},
+                {"type":"TV","anilist_id":16498,"mal_id":16498,"imdb_id":["tt2560140"],"season":{"tvdb":1}},
+                {"type":"TV","anilist_id":20958,"mal_id":25777,"imdb_id":["tt2560140"],"season":{"tvdb":2}}]"#
+                .to_vec())
+        }
+        fn post_json(&self, _: &url::Url, _: &Value) -> Result<Vec<u8>> {
+            unreachable!()
+        }
+    }
+
+    /// An episode as Simkl reports an anime: every id, counted within its entry.
+    fn simkl_anime(imdb: &str, anilist: u64, number: u32) -> RemoteWatch {
+        let mut watch = episode(imdb, 1, number);
+        watch.title.anime = Some(ids(Some(anilist), None, None));
+        watch
+    }
+
+    #[test]
+    fn every_service_and_every_page_mean_the_same_anime() {
+        let root = tempfile::tempdir().unwrap();
+        let app = app(root.path());
+        let simkl = Pulled {
+            watches: vec![simkl_anime("tt0877057", 1535, 1), simkl_anime("tt2560140", 16498, 1), simkl_anime("tt2560140", 20958, 1)],
+            ..Default::default()
+        };
+        let (first, _) = apply_http(&app, "simkl", &simkl, &List);
+        assert_eq!((first.watched, first.learned), (3, 3), "the second season is not the first again: {first:?}");
+
+        // MyAnimeList says the same with its own ids.
+        let mal_row = |mal| RemoteWatch { title: anime(ids(None, Some(mal), None)), ..episode("", 1, 1) };
+        let mal = Pulled { watches: vec![mal_row(1535), mal_row(25777)], ..Default::default() };
+        let (second, _) = apply_http(&app, "mal", &mal, &List);
+        assert_eq!((second.watched, second.learned), (0, 0), "{second:?}");
+        let history = sessions::read(&app).sessions;
+        assert_eq!(history.len(), 3);
+        assert_eq!(history.iter().filter(|session| session.known_by == ["simkl", "mal"]).count(), 2);
+
+        // A page opened by IMDb id, and one by the anime's own.
+        let show = crate::progress::local(&app, "stremio", "tt2560140").unwrap();
+        assert!(show.episode("", 1, 1).unwrap().finished && show.episode("", 2, 1).unwrap().finished);
+        assert!(show.episode("", 2, 2).is_none());
+        assert!(crate::progress::local(&app, "stremio", "anilist:1535").unwrap().episode("", 1, 1).unwrap().finished);
+
+        // Taken away on one page, it is gone from the other, and stays gone.
+        use crate::progress::{set_watched, Mark, MarkTarget};
+        let target = MarkTarget::Episode { video_id: "tt0877057:1:1", season: 1, number: 1 };
+        let mark = Mark { provider: "stremio", id: "tt0877057", imdb: Some("tt0877057"), kind: "series", name: "D", year: None, target };
+        set_watched(&app, &mark, false).unwrap();
+        for _ in 0..2 {
+            for id in ["tt0877057", "anilist:1535"] {
+                let record = crate::progress::local(&app, "stremio", id);
+                assert!(!record.is_some_and(|record| record.episode("", 1, 1).is_some_and(|episode| episode.finished)), "{id}");
+            }
+            apply_http(&app, "simkl", &simkl, &List);
+        }
+    }
+
+    #[test]
+    fn a_history_from_before_lengths_were_kept_is_told_again_in_full_once() {
+        let root = tempfile::tempdir().unwrap();
+        let app = app(root.path());
+        let pulled = Pulled { watches: vec![episode("tt9", 1, 1), watch("tt8")], ..Default::default() };
+        apply(&app, "simkl", &pulled, None, &BTreeMap::new()).unwrap();
+        // As the older build left it.
+        sessions::change(&app, |history| {
+            for session in history.iter_mut() {
+                (session.duration_ms, session.imported_at, session.known_by) = (0, None, Vec::new());
+            }
+            true
+        })
+        .unwrap();
+        let (report, _) = apply(&app, "simkl", &pulled, None, &BTreeMap::new()).unwrap();
+        assert_eq!((report.watched, report.learned), (0, 2), "{report:?}");
+        let history = sessions::read(&app).sessions;
+        assert_eq!(history.iter().map(|session| session.seconds()).sum::<f64>(), (25. + 100.) * 60.);
+        assert_eq!(history.len(), 2, "not a second time");
+        let (report, _) = apply(&app, "simkl", &pulled, None, &BTreeMap::new()).unwrap();
+        assert_eq!((report.learned, sessions::read(&app).sessions.len()), (0, 2));
     }
 }

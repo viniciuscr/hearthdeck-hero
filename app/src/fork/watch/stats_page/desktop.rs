@@ -519,6 +519,10 @@ impl WatchStatsPage {
             group_thousands(recap.totals.sessions as u64),
             if recap.totals.sessions == 1 { tr!("session").into() } else { tr!("sessions").into() },
         ));
+        // In the total and on no day of the chart: said, or the two seem to disagree.
+        if recap.undated > 0 {
+            story = story.child(sep()).child(fact(group_thousands(recap.undated as u64), tr!("without a date").into()));
+        }
         div().mt_auto().pb(px(30.)).child(eyebrow(eyebrow_text, 0.7)).child(number).child(story)
     }
 

@@ -135,6 +135,12 @@ fn observed_at(origin: Origin, remote: Option<DateTime<Utc>>, updated_at: DateTi
 }
 
 impl MovieProgress {
+    /// When the record says the title was watched: the service's own date for an
+    /// import, which stamps `updated_at` with the time it ran.
+    pub fn observed_at(&self) -> DateTime<Utc> {
+        observed_at(self.origin, self.remote_updated_at, self.updated_at)
+    }
+
     /// Where the film (`video_id` is `None`) or one episode stands in this record.
     ///
     /// An episode answers from its own entry. The title's position belongs to

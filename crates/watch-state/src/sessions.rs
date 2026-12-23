@@ -74,12 +74,42 @@ pub struct WatchSession {
     /// Reached the finished threshold (Stremio's 70 %, see `finished`).
     #[serde(default)]
     pub finished: bool,
+    /// When this machine learned it from a service; absent for what played here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_at: Option<DateTime<Utc>>,
+    /// The service gave no date: `started_at` only says when it was learned.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undated: bool,
+    /// The services that have it: it is never sent to one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_by: Vec<String>,
 }
 
 impl WatchSession {
+    /// Whether it happened elsewhere. An import from before that was kept says so
+    /// by having no clock at all, which a playback never does.
+    pub fn imported(&self) -> bool {
+        self.imported_at.is_some() || self.bare()
+    }
+
+    /// An import that kept neither its length nor where it came from.
+    pub fn bare(&self) -> bool {
+        self.imported_at.is_none() && self.elapsed_seconds == 0. && self.duration_ms == 0 && self.position_to_ms == 0
+    }
+
+    /// The time it stands for: what the player counted, or for a watch that
+    /// happened elsewhere the length of what was watched (0 when nobody said).
+    pub fn seconds(&self) -> f64 {
+        if self.imported() {
+            self.duration_ms as f64 / 1000.
+        } else {
+            self.elapsed_seconds.max(0.)
+        }
+    }
+
     /// Watch this session covered, in hours.
     pub fn hours(&self) -> f64 {
-        self.elapsed_seconds / 3600.
+        self.seconds() / 3600.
     }
 }
 
@@ -128,6 +158,21 @@ pub fn append_all(app: &AppPaths, sessions: Vec<WatchSession>) -> Result<()> {
         file.sessions.extend(sessions);
         cap(file);
         Ok(())
+    })
+}
+
+/// Changes the history with `edit`, which says whether it did: nothing is written
+/// when it did not.
+pub fn change(app: &AppPaths, edit: impl Fn(&mut Vec<WatchSession>) -> bool) -> Result<bool> {
+    if !edit(&mut read(app).sessions) {
+        return Ok(false);
+    }
+    let path = path(app);
+    set_aside_unreadable(&path)?;
+    json_store::update(&path, |file: &mut SessionsFile| {
+        let changed = edit(&mut file.sessions);
+        cap(file);
+        Ok(changed)
     })
 }
 
@@ -196,6 +241,9 @@ mod tests {
             position_to_ms: (elapsed * 1000.) as u64,
             duration_ms: 0,
             finished: false,
+            imported_at: None,
+            undated: false,
+            known_by: Vec::new(),
         }
     }
 

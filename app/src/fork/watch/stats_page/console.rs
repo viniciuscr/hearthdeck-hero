@@ -265,7 +265,9 @@ impl WatchStatsPage {
                     .child(tile(
                         tr!("Days watched"),
                         if all { recap.days_played.to_string() } else { format!("{} / {}", recap.days_played, recap.days_elapsed) },
-                        if recap.current_streak > 1 {
+                        if recap.undated > 0 {
+                            format!("{} {}", recap.undated, tr!("without a date"))
+                        } else if recap.current_streak > 1 {
                             format!("{} {}", tr!("{n}-day", n = recap.current_streak), tr!("streak"))
                         } else {
                             tr!("No streak yet").to_string()
