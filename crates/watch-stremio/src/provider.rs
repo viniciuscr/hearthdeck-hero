@@ -5,6 +5,8 @@
 //! the addon URLs the person added: they come through the credentials port.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use url::Url;
@@ -53,8 +55,12 @@ fn key(ctx: &Ctx<'_>) -> Result<Option<AuthKey>> {
 /// URLs under; the protocol crate reads them through `Ctx` and no file of its own.
 const OWN_ADDONS: &str = "addons";
 
-/// How many addons are asked at the same time.
-const AT_ONCE: usize = 8;
+/// How many requests to addons run at the same time: enough that a few addons that
+/// never answer, each asked by every id, do not keep the others waiting.
+const AT_ONCE: usize = 16;
+
+/// How long the other addons get once one has found something to play.
+const GRACE: Duration = Duration::from_secs(1);
 
 /// An addon to ask for streams: its transport URL, which is only ever handed to
 /// `AddonClient`, and the name the account knows it by. One added by URL has no
@@ -138,29 +144,75 @@ fn ask(http: &dyn Transport, addon: &Candidate, kind: &str, id: &str) -> Option<
     })
 }
 
+/// One answer: which ask it is for (an addon's for each id, then the next
+/// addon's), and what [`ask`] said.
+type Answer = (usize, Option<Vec<StreamChoice>>);
+
 /// [`ask`]s every addon for every id, [`AT_ONCE`] at a time, so a slow one does
-/// not hold back the others. The answers come in the order asked: an addon's for
-/// each id, then the next addon's. It returns when all have answered, each
-/// request bounded by the transport's own timeout.
-fn ask_all(http: &dyn Transport, addons: &[Candidate], kind: &str, ids: &[String]) -> Vec<Option<Vec<StreamChoice>>> {
+/// not hold back the others. It returns when all have answered, each request
+/// bounded by the transport's own timeout. `early` hears the answers so far, once,
+/// when something can be played and [`GRACE`] has passed with asks still out.
+fn ask_all(http: &dyn Transport, addons: &[Candidate], kind: &str, ids: &[String], early: &mut dyn FnMut(&[Answer])) -> Vec<Answer> {
     let asks: Vec<(&Candidate, &str)> = addons.iter().flat_map(|addon| ids.iter().map(move |id| (addon, id.as_str()))).collect();
     let next = AtomicUsize::new(0);
-    let work = || {
-        let mut done = Vec::new();
-        loop {
-            let index = next.fetch_add(1, Ordering::Relaxed);
-            let Some((addon, id)) = asks.get(index) else {
-                return done;
-            };
-            done.push((index, ask(http, addon, kind, id)));
+    let (tx, rx) = mpsc::channel();
+    let work = |tx: mpsc::Sender<Answer>| {
+        while let Some((index, (addon, id))) = Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|i| Some((i, asks.get(i)?))) {
+            // The receiver outlives every worker.
+            let _ = tx.send((index, ask(http, addon, kind, id)));
         }
     };
-    let mut answers: Vec<_> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..asks.len().min(AT_ONCE)).map(|_| scope.spawn(work)).collect();
-        workers.into_iter().flat_map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
-    });
+    std::thread::scope(|scope| {
+        for _ in 0..asks.len().min(AT_ONCE) {
+            let tx = tx.clone();
+            scope.spawn(|| work(tx));
+        }
+        drop(tx);
+        let mut answers: Vec<Answer> = Vec::new();
+        let mut due: Option<Instant> = None;
+        let mut told = false;
+        loop {
+            let answer = match due.filter(|_| !told) {
+                Some(due) => rx.recv_timeout(due.saturating_duration_since(Instant::now())),
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match answer {
+                Ok(answer) => {
+                    if due.is_none() && answer.1.iter().flatten().any(StreamChoice::is_playable) {
+                        due = Some(Instant::now() + GRACE);
+                    }
+                    answers.push(answer);
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    told = true;
+                    early(&answers);
+                }
+                Err(RecvTimeoutError::Disconnected) => return answers,
+            }
+        }
+    })
+}
+
+/// The playable streams of `answers`, best first, without those in `known`. A
+/// stream an addon gives under two ids is listed once.
+fn playable(answers: &[Answer], ids: usize, known: &[StreamChoice]) -> Vec<StreamChoice> {
+    let mut answers: Vec<&Answer> = answers.iter().collect();
     answers.sort_by_key(|(index, _)| *index);
-    answers.into_iter().map(|(_, answer)| answer).collect()
+    let mut choices: Vec<StreamChoice> = Vec::new();
+    for stream in answers.into_iter().filter_map(|(_, streams)| streams.as_ref()).flatten().filter(|stream| stream.is_playable()) {
+        let twice = |listed: &[StreamChoice]| listed.iter().any(|listed| same_stream(listed, stream));
+        if !twice(known) && (ids == 1 || !twice(&choices)) {
+            choices.push(stream.clone());
+        }
+    }
+    choices.sort_by(|a, b| {
+        b.seeders
+            .unwrap_or(0)
+            .cmp(&a.seeders.unwrap_or(0))
+            .then_with(|| b.size_bytes.unwrap_or(0).cmp(&a.size_bytes.unwrap_or(0)))
+            .then_with(|| a.addon.cmp(&b.addon))
+    });
+    choices
 }
 
 /// The addon URLs the person added. An unreadable list is no list: the account's
@@ -236,7 +288,7 @@ impl WatchProvider for Stremio {
         Ok(vec![Rail { catalog: CONTINUE_WATCHING, items: continue_watching(ctx, &endpoints)? }])
     }
 
-    fn streams_by(&self, ctx: &Ctx<'_>, kind: &str, ids: &[String]) -> Result<Vec<StreamChoice>> {
+    fn streams_by(&self, ctx: &Ctx<'_>, kind: &str, ids: &[String], early: &mut dyn FnMut(&[StreamChoice])) -> Result<Vec<StreamChoice>> {
         let endpoints = Endpoints::default();
         endpoints.validate()?;
         // Two lists, asked the same way: the linked account's addons (when there
@@ -258,18 +310,12 @@ impl WatchProvider for Stremio {
         }
 
         let mut choices: Vec<StreamChoice> = Vec::new();
-        let mut answers = 0;
-        let mut offered = 0;
-        for streams in ask_all(ctx.http, &asked, kind, ids).into_iter().flatten() {
-            answers += 1;
-            offered += streams.len();
-            for stream in streams {
-                // An addon that knows the title by two ids answers twice.
-                if ids.len() == 1 || !choices.iter().any(|known| same_stream(known, &stream)) {
-                    choices.push(stream);
-                }
-            }
-        }
+        let answered = ask_all(ctx.http, &asked, kind, ids, &mut |answers| {
+            choices = playable(answers, ids.len(), &[]);
+            early(&choices);
+        });
+        let answers = answered.iter().filter(|(_, streams)| streams.is_some()).count();
+        let offered: usize = answered.iter().filter_map(|(_, streams)| streams.as_ref()).map(Vec::len).sum();
 
         if answers == 0 {
             // With nobody else to ask, the account's failure is the answer.
@@ -278,18 +324,14 @@ impl WatchProvider for Stremio {
             }
             bail!("No addon that provides streams is set up. Add one in Settings → Watch, or link a Stremio account.");
         }
-        choices.retain(StreamChoice::is_playable);
+        // What came after an early answer goes under it: the person may already be
+        // picking from it.
+        let late = playable(&answered, ids.len(), &choices);
+        choices.extend(late);
         // Why a search came back empty is the one thing a report about "no
         // stream" needs: what was asked, what answered, what the picker refused.
         let id = ids.join(", ");
         log::debug!("watch streams: {kind} {id}: {answers} answer(s), {offered} stream(s) offered, {} playable", choices.len());
-        choices.sort_by(|a, b| {
-            b.seeders
-                .unwrap_or(0)
-                .cmp(&a.seeders.unwrap_or(0))
-                .then_with(|| b.size_bytes.unwrap_or(0).cmp(&a.size_bytes.unwrap_or(0)))
-                .then_with(|| a.addon.cmp(&b.addon))
-        });
         Ok(choices)
     }
 
@@ -432,7 +474,7 @@ mod tests {
         let fake = Fake::default();
         let credentials = own(&["https://movies.example.invalid"]);
         let ids = ["anilist:114129".to_owned(), "kitsu:43683".to_owned()];
-        let choices = Stremio.streams_by(&Ctx { http: &fake, credentials: &credentials }, "movie", &ids).unwrap();
+        let choices = Stremio.streams_by(&Ctx { http: &fake, credentials: &credentials }, "movie", &ids, &mut |_| {}).unwrap();
         assert_eq!(choices.len(), 1, "the same torrent under both ids");
         let asked = fake.asked.lock().unwrap();
         for id in &ids {
@@ -551,6 +593,54 @@ mod tests {
         // Nothing for the sort to tell apart, so this is the order asked.
         let names: Vec<_> = choices.iter().filter_map(|choice| choice.name.as_deref()).collect();
         assert_eq!(names, ["first.example.invalid", "second.example.invalid"]);
+    }
+
+    /// `quick` answers at once; `slow` only once the early list was heard, or after
+    /// a bounded wait.
+    #[derive(Default)]
+    struct OneSlow {
+        heard: Mutex<bool>,
+        changed: Condvar,
+    }
+
+    impl Transport for OneSlow {
+        fn get(&self, url: &Url) -> Result<Vec<u8>> {
+            let host = url.host_str().unwrap_or_default();
+            if url.path().ends_with("/manifest.json") {
+                return Ok(serde_json::to_vec(&json!({"name": host, "resources": ["stream"], "types": ["movie"]}))?);
+            }
+            let slow = host.starts_with("slow");
+            if slow {
+                let heard = self.heard.lock().unwrap();
+                let (_heard, wait) = self.changed.wait_timeout_while(heard, Duration::from_secs(10), |heard| !*heard).unwrap();
+                anyhow::ensure!(!wait.timed_out(), "the quick addon's streams waited for the slow one");
+            }
+            // The slow one is the better one, which must not put it first.
+            let title = if slow { "👤 900" } else { "👤 10" };
+            Ok(serde_json::to_vec(&json!({"streams": [{"title": title, "infoHash": "dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c"}]}))?)
+        }
+        fn post_json(&self, _: &Url, _: &Value) -> Result<Vec<u8>> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn a_slow_addon_does_not_hold_back_the_others_and_its_streams_come_after() {
+        let http = OneSlow::default();
+        let credentials = own(&["https://slow.example.invalid", "https://quick.example.invalid"]);
+        let mut early = Vec::new();
+        let choices = Stremio
+            .streams_by(&Ctx { http: &http, credentials: &credentials }, "movie", &["tt1".to_owned()], &mut |streams| {
+                early.push(streams.to_vec());
+                *http.heard.lock().unwrap() = true;
+                http.changed.notify_all();
+            })
+            .unwrap();
+        assert_eq!(early.len(), 1, "told once");
+        assert_eq!(early[0].len(), 1);
+        assert_eq!(choices[..1], early[0][..], "a row the person may be on keeps its place");
+        let addons: Vec<_> = choices.iter().map(|choice| choice.addon.as_str()).collect();
+        assert_eq!(addons, ["quick.example.invalid", "slow.example.invalid"]);
     }
 
     /// A datastore that answers one record to a read of one id, and refuses a

@@ -8,6 +8,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use futures::channel::mpsc::unbounded;
+use futures::StreamExt;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::paths::AppPaths;
@@ -897,55 +899,70 @@ impl CollectionView {
         let kind = crate::fork::watch::sources::kind(game).to_owned();
         let title_id = crate::fork::watch::sources::id(game).to_owned();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    // The search itself is logged by the facade (info found, warn
-                    // not found, warn refused); this records its answer.
-                    let answer = heronite_watch::playback::streams(&app, &provider, &kind, &id);
-                    // What the addons answered is the only proof a title can be
-                    // played: the projection keeps it so a card can dim a title
-                    // no source here has. A film's answer is the title's own; a
-                    // series' is one episode's and says nothing about the show.
-                    if kind == "movie" {
-                        if let Ok(streams) = &answer {
-                            if let Err(error) = heronite_watch::streams::note(&app, &provider, &kind, &title_id, streams.len()) {
-                                log::warn!("recording the stream probe for {provider}:{title_id}: {error:#}");
-                            }
+            let (tx, mut early) = unbounded();
+            let search = cx.background_spawn(async move {
+                // The search itself is logged by the facade (info found, warn
+                // not found, warn refused); this records its answer.
+                let answer = heronite_watch::playback::streams(&app, &provider, &kind, &id, &mut |streams| {
+                    let _ = tx.unbounded_send(streams.to_vec());
+                });
+                // What the addons answered is the only proof a title can be
+                // played: the projection keeps it so a card can dim a title
+                // no source here has. A film's answer is the title's own; a
+                // series' is one episode's and says nothing about the show.
+                if kind == "movie" {
+                    if let Ok(streams) = &answer {
+                        if let Err(error) = heronite_watch::streams::note(&app, &provider, &kind, &title_id, streams.len()) {
+                            log::warn!("recording the stream probe for {provider}:{title_id}: {error:#}");
                         }
-                    } else if answer.is_ok() {
-                        // Kept out of the probe on purpose, which is worth a line
-                        // in a debug log when a person asks why nothing greys.
-                        log::debug!("watch streams: {provider}:{title_id} is a series; its answer is one episode's, so no probe is kept");
                     }
-                    answer
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                // Another title or episode took the page while this one loaded.
-                if this.watch.playback.item.as_deref() != Some(key.as_str()) || this.watch.playback.video != video {
-                    return;
+                } else if answer.is_ok() {
+                    // Kept out of the probe on purpose, which is worth a line
+                    // in a debug log when a person asks why nothing greys.
+                    log::debug!("watch streams: {provider}:{title_id} is a series; its answer is one episode's, so no probe is kept");
                 }
-                this.watch.playback.state = match result {
-                    Ok(streams) => StreamsState::Ready(streams),
-                    Err(error) => StreamsState::Error(tr!("Could not load streams: {error}", error = format!("{error:#}")).to_string()),
-                };
-                // A on an episode, or Play: the best stream starts as soon as it
-                // is known.
-                let play_now = this.watch.playback.pending.take() == Some(this.watch.playback.video.clone());
-                let has_streams = matches!(&this.watch.playback.state, StreamsState::Ready(streams) if !streams.is_empty());
-                cx.notify();
-                if play_now {
-                    match (has_streams, this.lib.as_ref().and_then(|lib| lib.get(&key)).cloned()) {
-                        (true, Some(game)) => this.watch_play_stream(&game, 0, cx),
-                        (false, _) => this.watch_loading_failed(tr!("No streams found for this title."), cx),
-                        (true, None) => {}
-                    }
-                }
-                this.watch_loading_settle();
-            })
-            .ok();
+                answer
+            });
+            // What the quick addons gave, while a slow one is still waited for.
+            while let Some(streams) = early.next().await {
+                this.update(cx, |this, cx| this.watch_streams_arrived(&key, &video, Ok(streams), cx)).ok();
+            }
+            let result = search.await;
+            this.update(cx, |this, cx| this.watch_streams_arrived(&key, &video, result, cx)).ok();
         })
         .detach();
+    }
+
+    /// Streams of the title or episode the page asked for: the list so far, or the
+    /// whole of it, which starts with the same rows. A press waiting for them plays
+    /// the best one.
+    fn watch_streams_arrived(
+        &mut self,
+        key: &str,
+        video: &Option<String>,
+        result: anyhow::Result<Vec<StreamChoice>>,
+        cx: &mut Context<Self>,
+    ) {
+        // Another title or episode took the page while this one loaded.
+        if self.watch.playback.item.as_deref() != Some(key) || self.watch.playback.video != *video {
+            return;
+        }
+        self.watch.playback.state = match result {
+            Ok(streams) => StreamsState::Ready(streams),
+            Err(error) => StreamsState::Error(tr!("Could not load streams: {error}", error = format!("{error:#}")).to_string()),
+        };
+        // A on an episode, or Play: the best stream starts as soon as it is known.
+        let play_now = self.watch.playback.pending.take() == Some(self.watch.playback.video.clone());
+        let has_streams = matches!(&self.watch.playback.state, StreamsState::Ready(streams) if !streams.is_empty());
+        cx.notify();
+        if play_now {
+            match (has_streams, self.lib.as_ref().and_then(|lib| lib.get(key)).cloned()) {
+                (true, Some(game)) => self.watch_play_stream(&game, 0, cx),
+                (false, _) => self.watch_loading_failed(tr!("No streams found for this title."), cx),
+                (true, None) => {}
+            }
+        }
+        self.watch_loading_settle();
     }
 
     /// Opening a title's page: a film asks for its streams now; a series waits

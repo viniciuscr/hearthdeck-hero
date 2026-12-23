@@ -1306,6 +1306,9 @@ Envelope, source `stremio-core`:
   an anime is asked by its own, its Kitsu and its IMDb one (docs/WATCH-ANIME.md, D4),
   and a stream an addon gives under two of them is listed once.
 - An entry's `sources` (its trackers) go to the streaming service's `peerSearch`.
+- One second after the first playable stream, the list shows without waiting for the
+  addons still out (each has 8 s); what they give later goes under it, so no row
+  moves and Play does not wait for an addon that never answers.
 - Order by seeders, then size; the first entry is what Play starts when the
   person has not picked another.
 - An empty list is a valid answer. No stream addon at all is an error that

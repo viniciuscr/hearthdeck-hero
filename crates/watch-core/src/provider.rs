@@ -79,13 +79,17 @@ pub trait WatchProvider: Send + Sync {
 
     /// The playable streams of one title, best first.
     fn streams(&self, ctx: &Ctx<'_>, kind: &str, id: &str) -> Result<Vec<StreamChoice>> {
-        self.streams_by(ctx, kind, &[id.to_owned()])
+        self.streams_by(ctx, kind, &[id.to_owned()], &mut |_| {})
     }
 
     /// [`streams`](Self::streams) of one title known by several `ids`: an anime
     /// has one per database, and a source answers only for the ones it knows. A
     /// stream found under two of them is listed once.
-    fn streams_by(&self, ctx: &Ctx<'_>, kind: &str, ids: &[String]) -> Result<Vec<StreamChoice>>;
+    ///
+    /// `early` hears, at most once, what is known while a slow source is still
+    /// being waited for. The answer then starts with those same streams in the same
+    /// order, and what came later follows them.
+    fn streams_by(&self, ctx: &Ctx<'_>, kind: &str, ids: &[String], early: &mut dyn FnMut(&[StreamChoice])) -> Result<Vec<StreamChoice>>;
 
     /// The URL the player opens for a picked stream, and where it points.
     fn resolve(&self, ctx: &Ctx<'_>, stream: &StreamChoice) -> Result<ResolvedStream>;

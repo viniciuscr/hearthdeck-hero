@@ -105,15 +105,17 @@ pub fn play_trailer(_url: &str, _title: Option<&str>, _stop: &AtomicBool, _showi
 /// Every ask is logged here, once: a title with nothing to play is a warning
 /// (it is what the person sees), a found list is info with its size, and the
 /// per-addon detail behind either is the provider's own (`debug`).
-pub fn streams(app: &AppPaths, provider: &str, kind: &str, id: &str) -> Result<Vec<StreamChoice>> {
+///
+/// `early` hears, at most once, the streams known while a slow addon is still
+/// being waited for; the answer starts with the same ones.
+pub fn streams(app: &AppPaths, provider: &str, kind: &str, id: &str, early: &mut dyn FnMut(&[StreamChoice])) -> Result<Vec<StreamChoice>> {
     if let Err(error) = enabled(app, provider) {
         log::warn!("watch streams: {provider} is off: {error:#}");
         return Err(error);
     }
-    // Addons are asked together, so the slowest is what the person waits for.
     let http = UreqTransport::with_limits(ADDON_WAIT, 8 << 20);
     let ids = crate::stream_ids::of(&UreqTransport::with_limits(IDS_WAIT, 8 << 20), kind, id);
-    let answer = streams_by(&http, app, provider, kind, &ids);
+    let answer = streams_by(&http, app, provider, kind, &ids, early);
     match &answer {
         Ok(streams) if streams.is_empty() => log::warn!("watch streams: {provider}:{kind}:{id} — no stream"),
         Ok(streams) => log::info!("watch streams: {provider}:{kind}:{id} — {} stream(s)", streams.len()),
@@ -134,13 +136,20 @@ pub fn enabled(app: &AppPaths, provider: &str) -> Result<()> {
 
 /// [`streams`] with an injected transport, for tests.
 pub fn streams_with(http: &dyn Transport, app: &AppPaths, provider: &str, kind: &str, id: &str) -> Result<Vec<StreamChoice>> {
-    streams_by(http, app, provider, kind, &[id.to_owned()])
+    streams_by(http, app, provider, kind, &[id.to_owned()], &mut |_| {})
 }
 
-fn streams_by(http: &dyn Transport, app: &AppPaths, provider: &str, kind: &str, ids: &[String]) -> Result<Vec<StreamChoice>> {
+fn streams_by(
+    http: &dyn Transport,
+    app: &AppPaths,
+    provider: &str,
+    kind: &str,
+    ids: &[String],
+    early: &mut dyn FnMut(&[StreamChoice]),
+) -> Result<Vec<StreamChoice>> {
     let credentials = StoreCredentials::new(app);
     let ctx = Ctx { http, credentials: &credentials };
-    registry::find(provider).ok_or_else(|| anyhow!("Unknown Watch provider: {provider}"))?.streams_by(&ctx, kind, ids)
+    registry::find(provider).ok_or_else(|| anyhow!("Unknown Watch provider: {provider}"))?.streams_by(&ctx, kind, ids, early)
 }
 
 /// Plays `request` to the end (or until `stop`), then records the position.
