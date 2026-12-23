@@ -31,7 +31,7 @@ use heronite_data::text::DateLocale;
 use heronite_data::CollectionGame;
 use heronite_i18n::tr;
 use heronite_images::{ImageRef, Variant};
-use heronite_watch::metadata::{Rail, Related, TitleDetails};
+use heronite_watch::metadata::{Rail, Related, SeasonEntry, TitleDetails};
 use heronite_watch::progress::WatchedState;
 
 mod engine;
@@ -41,7 +41,7 @@ mod gallery;
 
 mod sections;
 use sections::details::{detail_lines, facts_line, title_status, watched_line};
-use sections::episode::{episode_card, episode_row, season_label};
+use sections::episode::{episode_card, episode_label, episode_row, season_label};
 use sections::extensions::Slot;
 
 mod style;
@@ -298,6 +298,15 @@ fn home_pane(style: PageStyle) -> Pane {
 
 /// The season row's place in the list, right under the primary action.
 const SEASON_ROW: usize = 1;
+
+/// The row that opens the show's next season, once this one is watched.
+const NEXT_SEASON: &str = "next-season";
+
+/// The season after `id` in its show, when each is a title of its own.
+fn season_after<'a>(entries: &'a [SeasonEntry], id: &str) -> Option<&'a SeasonEntry> {
+    let here = entries.iter().position(|entry| entry.card.id == id)?;
+    entries.get(here + 1)
+}
 
 /// The wheel and the right stick over a list: they move it a row, as ↑ ↓ do.
 fn as_row_step(pad: Pad) -> Pad {
@@ -1016,6 +1025,13 @@ impl CollectionView {
         let Some(details) = details.filter(|details| !details.episodes.is_empty()) else {
             return rows;
         };
+        // Everything out was watched: the way on is the show's next season.
+        if progress.as_ref().is_some_and(|progress| heronite_watch::continuing::caught_up(progress, details)) {
+            if let Some(next) = season_after(&entries, crate::fork::watch::sources::id(game)) {
+                let label = tr!("Next: {title}", title = season_label(next.season, next.part));
+                rows.push(Row::action(NEXT_SEASON, label).icon(Icon::PlayArrow));
+            }
+        }
         let selection = self.watch_ensure_selection(&game.key, details);
         let seasons = details.seasons();
         let season = seasons.get(selection.season).copied().unwrap_or(1);
@@ -1040,6 +1056,37 @@ impl CollectionView {
             rows.push(episode_row(episode, index, state, resuming, apart, locale));
         }
         rows
+    }
+
+    /// An episode of `key` played to its end: the page goes on to the next one,
+    /// with the pad on Play, or to the row of the show's next season. Nothing
+    /// starts by itself.
+    pub(in crate::collection) fn watch_after_the_end(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(game) = self.lib.as_ref().and_then(|lib| lib.get(key)).cloned() else { return };
+        let Some(details) = self.watch_details(key).filter(|details| !details.episodes.is_empty()) else { return };
+        let id = crate::fork::watch::sources::id(&game);
+        let Some(progress) = heronite_watch::progress::local(&self.app_paths, &game.runner, id) else { return };
+        if heronite_watch::continuing::caught_up(&progress, &details) {
+            let entries = self.watch_show_entries(id, Some(&details));
+            if let Some(next) = season_after(&entries, id) {
+                self.console.game.list.focus = SEASON_ROW + 1;
+                self.console.game.list.reveal_focus();
+                let season = season_label(next.season, next.part);
+                self.watch_notify(tr!("Season finished. Next: {season}", season = season), false, cx);
+            }
+            return;
+        }
+        let next = heronite_watch::continuing::opens_on(&progress, &details);
+        let Some(episode) = next.as_deref().and_then(|video| details.episode_with_id(video)) else { return };
+        // The record still points at what just played when nothing follows it.
+        if progress.video_id.as_deref() == Some(episode.id.as_str()) {
+            return;
+        }
+        let label = episode_label(episode);
+        self.watch_go_on_to(key, &details, episode.id.clone());
+        self.console.game.list.focus = 0;
+        self.console.game.list.reveal_focus();
+        self.watch_notify(tr!("Next: {title}", title = label), false, cx);
     }
 
     /// ◀ ▶ on the season row. A show's season that is a title of its own opens
@@ -1137,6 +1184,13 @@ impl CollectionView {
         if id == "primary" {
             let video = self.watch_picked_video(game);
             self.watch_play_picked(game, video.as_deref(), cx);
+            return;
+        }
+        if id == NEXT_SEASON {
+            let entries = self.watch_show_entries(crate::fork::watch::sources::id(game), None);
+            if let Some(next) = season_after(&entries, crate::fork::watch::sources::id(game)) {
+                self.watch_open_related(&next.card, cx);
+            }
             return;
         }
         if let Some(index) = id.strip_prefix("episode:").and_then(|index| index.parse::<usize>().ok()) {
@@ -1691,7 +1745,7 @@ fn watch_later_press(pad: Pad) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::sections::episode::{episode_code, episode_desc, episode_label, episode_name};
+    use super::sections::episode::{episode_code, episode_desc, episode_name};
     use super::*;
     use heronite_i18n::trn;
     use heronite_watch::metadata::Episode;
@@ -1828,6 +1882,15 @@ mod tests {
         assert_eq!(episode_code(&first, true), "Episode 1", "the page's own Season row says which season");
         assert_eq!(season_label(3, None), "Season 3");
         assert_eq!(season_label(3, Some(2)), "Season 3 \u{b7} Part 2");
+    }
+
+    #[test]
+    fn the_season_after_the_last_one_is_none() {
+        let entry = |id: &str| SeasonEntry { card: Related { id: id.into(), ..Related::default() }, ..SeasonEntry::default() };
+        let show = [entry("anilist:1"), entry("anilist:2")];
+        assert_eq!(season_after(&show, "anilist:1").map(|next| next.card.id.as_str()), Some("anilist:2"));
+        assert_eq!(season_after(&show, "anilist:2"), None);
+        assert_eq!(season_after(&show, "anilist:9"), None, "another show's");
     }
 
     #[test]

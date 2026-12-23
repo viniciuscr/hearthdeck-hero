@@ -513,7 +513,10 @@ impl CollectionView {
             let answer = move |details: Option<TitleDetails>, app: &AppPaths, title: &TitleRef| {
                 // Where the person stopped, read from the local records: offline
                 // and free, and what the picker opens on.
-                let resume = heronite_watch::progress::local(app, &title.provider, &title.id).and_then(|progress| progress.video_id);
+                let resume = heronite_watch::progress::local(app, &title.provider, &title.id).and_then(|progress| match &details {
+                    Some(details) => heronite_watch::continuing::opens_on(&progress, details),
+                    None => progress.video_id,
+                });
                 let art = details.as_ref().is_some_and(|details| adopt_art(app, title, &drawn, details));
                 Answered { details, resume, art }
             };
@@ -1549,6 +1552,13 @@ impl CollectionView {
         selection
     }
 
+    /// The page goes on to `video`, the episode after the one that just ended.
+    pub(super) fn watch_go_on_to(&mut self, key: &str, details: &TitleDetails, video: String) {
+        let selection = default_selection(details, Some(&video));
+        self.watch.playback.pick = Pick { item: Some(key.to_owned()), selection };
+        self.watch.playback.info.resume = Some(video);
+    }
+
     /// The episode the stored progress points at: the picker ticks it.
     pub(super) fn watch_resume(&self) -> Option<&str> {
         self.watch.playback.info.resume.as_deref()
@@ -1701,7 +1711,10 @@ impl CollectionView {
         self.refresh_focus();
         match result {
             // What the session left in the tracker outbox goes out now.
-            Ok(Ok(_)) => {
+            Ok(Ok(outcome)) => {
+                if heronite_watch::continuing::ended(outcome.position_ms, outcome.duration_ms) {
+                    self.watch_after_the_end(key, cx);
+                }
                 // The library takes in what was played: a finished title leaves
                 // Continue watching now, not at the next refresh.
                 self.watch_reload_soon(cx);

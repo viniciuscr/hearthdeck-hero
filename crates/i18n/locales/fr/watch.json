@@ -31,6 +31,8 @@
   "Hide anime in Movies and Series": "Masquer les animes dans Films et Séries",
   "Music": "Musique",
   "Next episode": "Prochain épisode",
+  "Next: {title}": "Suivant : {title}",
+  "Season finished. Next: {season}": "Saison terminée. Suivant : {season}",
   "No recommendations yet": "Pas encore de recommandations",
   "No source knows anything similar for this title.": "Aucune source ne connaît de titre similaire à celui-ci.",
   "Nobody has recommended a title beside this one.": "Personne n'a recommandé de titre à côté de celui-ci.",

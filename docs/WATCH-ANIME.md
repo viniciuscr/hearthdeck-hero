@@ -371,11 +371,16 @@ Built (fork/main, 2026-12-06/07; anime metadata and rails added 2026-12-20):
 - **2026-12-23 — Kitsu's invented episodes:** its addon pads a running show with
   nameless episodes that repeat the last one's date (*One Piece*: 1180 real, 241
   invented). They are dropped, unless the season was released in one day.
+- **2026-12-23 — going on:** any series opens on the episode left part-way, else
+  the next one to watch (`continuing::opens_on`), also when it was watched
+  elsewhere. When an episode ends, the page goes on to the next with the pad on
+  Play; nothing starts by itself. Once everything out is watched, an anime whose
+  show has another season gets a **Next: Season N** row, which opens it.
 
 Left:
 
-- **Seasons, still open:** play does not carry over from a season's last episode
-  to the next season's first, and a finished season does not offer the next.
+- **Seasons, still open:** a finished season leaves Continue watching even when
+  the show has a next one: the rail knows titles, not shows.
 - **Anime source map — the gaps still open:**
   - **AniList metadata** could still carry its streaming episodes. (Its licensed
     services are the page's "Where to watch" row, as text.)

@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use chrono::{DateTime, Utc};
 use heronite_data::paths::AppPaths;
 use heronite_watch_core::metadata::{Episode, TitleDetails, TitleRef};
-use heronite_watch_core::progress::ended;
+pub use heronite_watch_core::progress::ended;
 use heronite_watch_core::title::Title;
 use heronite_watch_core::types::MovieProgress;
 
@@ -56,11 +56,8 @@ fn continues(title: &Title, record: Option<&MovieProgress>, details: impl FnOnce
     }
     // The same account write that follows a play here lands a moment later, so the
     // episode is this record's either way.
-    let pointer = record.video_id.as_deref().and_then(|video| Some((video, record.episodes.get(video)?)));
-    if let Some((video, episode)) = pointer {
-        if record.spot(Some(video), episode.season, episode.number).is_some_and(|spot| spot.resume_ms().is_some()) {
-            return true;
-        }
+    if stopped_in(record).is_some() {
+        return true;
     }
     if !record.episodes.values().any(|episode| episode.finished) {
         return false;
@@ -69,6 +66,29 @@ fn continues(title: &Title, record: Option<&MovieProgress>, details: impl FnOnce
         Some(details) => next_episode(record, &details.episodes, now).is_some(),
         None => true,
     }
+}
+
+/// The episode a series was left part-way through.
+fn stopped_in(record: &MovieProgress) -> Option<&str> {
+    let video = record.video_id.as_deref()?;
+    let episode = record.episodes.get(video)?;
+    record.spot(Some(video), episode.season, episode.number)?.resume_ms().map(|_| video)
+}
+
+/// The episode a series' page opens on: the one left part-way, else the next one
+/// to watch, else the last one played.
+pub fn opens_on(record: &MovieProgress, details: &TitleDetails) -> Option<String> {
+    let next = || next_episode(record, &details.episodes, Utc::now()).map(|episode| episode.id.as_str());
+    stopped_in(record).or_else(next).or(record.video_id.as_deref()).map(str::to_owned)
+}
+
+/// Whether everything out was watched: what is left of the show, if anything, is
+/// another title (an anime's next season).
+pub fn caught_up(record: &MovieProgress, details: &TitleDetails) -> bool {
+    !details.episodes.is_empty()
+        && stopped_in(record).is_none()
+        && record.episodes.values().any(|episode| episode.finished)
+        && next_episode(record, &details.episodes, Utc::now()).is_none()
 }
 
 /// The episode to play after the last one watched: the first after it that is out
@@ -204,6 +224,22 @@ mod tests {
 
         let synced = title("series", now() + chrono::Duration::seconds(2), HOUR);
         assert!(!continues(&synced, Some(&show(&[1, 2, 3], 3)), || episodes(&aired), now()), "the account's copy of the same play");
+    }
+
+    #[test]
+    fn a_series_opens_where_it_was_left_or_on_the_next_episode() {
+        let details = episodes(&["2026-01-01", "2026-01-08", "2026-01-15"]).unwrap();
+        let opens = |record: &MovieProgress| (opens_on(record, &details), caught_up(record, &details));
+        let at = |number: u32| Some(format!("tt1:1:{number}"));
+        assert_eq!(opens(&show(&[1], 1)), (at(2), false), "the first was watched");
+        assert_eq!(opens(&MovieProgress { video_id: None, ..show(&[1, 2], 0) }), (at(3), false), "watched elsewhere, nothing played here");
+        assert_eq!(opens(&show(&[1, 2, 3], 3)), (at(3), true), "nothing after the last");
+        assert_eq!(opens(&show(&[], 2)), (at(2), false), "nothing watched yet");
+
+        let mut stopped = show(&[1], 2);
+        let half = EpisodeProgress { position_ms: HOUR / 2, duration_ms: HOUR, season: Some(1), number: Some(2), ..Default::default() };
+        stopped.episodes.insert("tt1:1:2".into(), half);
+        assert_eq!(opens(&stopped), (at(2), false));
     }
 
     #[test]
