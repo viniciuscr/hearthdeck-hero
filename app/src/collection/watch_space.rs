@@ -12,9 +12,11 @@
 //! (`watch_jobs_tick`, on each render of the Watch space), cost nothing until
 //! they are due, and run off the UI thread one at a time.
 
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use gpui_kit::prelude::*;
+use heronite_data::Library;
 
 use super::{watch_catalog, watch_loading, watch_playback, watch_service, CollectionView, Space};
 
@@ -60,6 +62,8 @@ pub(super) struct WatchJobs {
     rails_running: bool,
     import_at: Option<Instant>,
     send_at: Option<Instant>,
+    /// The library the games' fill was last kept clear of titles for.
+    fill_checked: Option<Weak<Library>>,
 }
 
 impl WatchJobs {
@@ -77,11 +81,24 @@ impl WatchJobs {
     fn send_wanted(&self) -> bool {
         self.send_at.is_none_or(|at| at.elapsed() >= SEND_EVERY)
     }
+
+    /// Whether `lib` is a load not seen yet; it is from now on.
+    fn new_load(&mut self, lib: &Arc<Library>) -> bool {
+        let seen = self.fill_checked.as_ref().is_some_and(|last| std::ptr::eq(last.as_ptr(), Arc::as_ptr(lib)));
+        if !seen {
+            self.fill_checked = Some(Arc::downgrade(lib));
+        }
+        !seen
+    }
 }
 
 impl CollectionView {
     /// Starts whichever Watch job is due. Cheap when none is: two clock reads.
     pub(super) fn watch_jobs_tick(&mut self, cx: &mut Context<Self>) {
+        // In either space: the games' fill also runs while Games is on screen.
+        if self.lib.as_ref().is_some_and(|lib| self.watch.jobs.new_load(lib)) {
+            self.watch_leave_games_fill(cx);
+        }
         if !matches!(self.space, Space::Watch) {
             return;
         }
@@ -96,6 +113,21 @@ impl CollectionView {
             self.watch.jobs.send_at = Some(Instant::now());
             self.watch_send_due(cx);
         }
+    }
+
+    /// Keeps the titles a status was set on out of the games' automatic metadata
+    /// fill (`heronite_watch::games_library`). After every load: the first one
+    /// comes before the idle fill, and setting a status reloads.
+    fn watch_leave_games_fill(&self, cx: &mut Context<Self>) {
+        let games = self.data_paths.clone();
+        cx.background_spawn(async move {
+            match heronite_watch::games_library::leave_titles_out_of_the_fill(&games) {
+                Ok(0) => {}
+                Ok(n) => log::info!("watch: {n} title(s) kept out of the games' metadata fill"),
+                Err(error) => log::warn!("watch: titles in the games' library: {error:#}"),
+            }
+        })
+        .detach();
     }
 
     /// Asks the sources for the rails when they are due, and reloads the library
