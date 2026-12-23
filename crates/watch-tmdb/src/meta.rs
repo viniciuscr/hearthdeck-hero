@@ -197,9 +197,9 @@ fn get_record(ctx: &MetaCtx<'_>, url: &str, key: &str) -> Result<Vec<u8>> {
     get(ctx, &url)
 }
 
-/// The stills `images` names, as wide pictures the page can draw.
+/// The stills `images` names, wide enough to open over the whole window.
 fn gallery(images: Option<Images>) -> Vec<String> {
-    images.into_iter().flat_map(|images| images.backdrops).filter_map(|row| image(&row.file_path, "w780")).take(GALLERY).collect()
+    images.into_iter().flat_map(|images| images.backdrops).filter_map(|row| image(&row.file_path, "w1280")).take(GALLERY).collect()
 }
 
 fn get(ctx: &MetaCtx<'_>, url: &Url) -> Result<Vec<u8>> {
@@ -538,10 +538,10 @@ mod tests {
         assert_eq!(
             details.images,
             [
-                "https://image.tmdb.org/t/p/w780/matrix-1.jpg",
-                "https://image.tmdb.org/t/p/w780/matrix-2.jpg",
-                "https://image.tmdb.org/t/p/w780/matrix-3.jpg",
-                "https://image.tmdb.org/t/p/w780/matrix-4.jpg",
+                "https://image.tmdb.org/t/p/w1280/matrix-1.jpg",
+                "https://image.tmdb.org/t/p/w1280/matrix-2.jpg",
+                "https://image.tmdb.org/t/p/w1280/matrix-3.jpg",
+                "https://image.tmdb.org/t/p/w1280/matrix-4.jpg",
             ],
             "TMDB's backdrops are the gallery, in its own order"
         );

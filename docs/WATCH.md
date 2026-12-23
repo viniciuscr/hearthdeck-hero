@@ -147,6 +147,27 @@ the rules that apply while building it.
 > A–Z/Newest) — and cycle the Watch filters instead of the games' hidden ones, so
 > a press on Genre or Provider does what its label says.
 >
+> **Revision 2026-12-23 — every arrangement scrolls, the stills open, and a
+> related title says its name.**
+> In **Tabs** the details card stood in a plain block, so it grew to its content
+> and nothing in it scrolled; it is now as tall as the page leaves it. The wheel
+> and the right stick also move the stream list, the episodes beside it and the
+> sheet's rows. On **Hero**, and past the last row of a **Sheet**, scrolling down
+> opens the Full page, and B there goes back to the arrangement instead of
+> leaving the title. In Tabs ◀ walks a grid's cards (it always jumped to Streams)
+> and ↑ from the top reaches the marks.
+> The stills are always the **Images** card, however few they are: no row in the
+> details any more. The pad walks the grid and A (or a click) opens the still
+> over the window, where ◀ ▶, the bumpers, the wheel or the two arrows browse and
+> A, B or a click closes. TMDB's are asked for at `w1280`, so an enlarged one is
+> sharp, and the details cache shape is **8**.
+> A card of **Community** and **Similar** always carries its name, also in a
+> theme that hides its tiles' names. The grid measures the room its own
+> arrangement gives it (it used Stage's everywhere, which ran out of the panel in
+> Stage Wide and left Tabs half empty) and the cards take the whole row, up to a
+> quarter wider than the theme's. A click acts on the card or mark itself instead
+> of replaying the presses that lead there.
+>
 > **Revision 2026-11-28 — the film page's stills: a row in the details, a card
 > of their own when there are many.**
 > Metadata now carries a gallery: `TitleDetails::images`, filled from TMDB's

@@ -201,8 +201,11 @@ pub(super) struct WatchPlayback {
     /// Play was pressed on a series whose episode list had not arrived (the
     /// desktop never opens the page that loads it): it plays with it.
     series_pending: Option<String>,
-    /// The card of the "Similar" / "Community" rail the pad is on.
+    /// The card of the grid on screen (the stills, Similar, Community) the pad
+    /// is on.
     rail: usize,
+    /// The still open over the window.
+    viewer: Option<usize>,
     /// A title a rail's card opened, by IMDb id: the page turns to it once the
     /// library holds it (the press adds it and reloads).
     opening: Option<String>,
@@ -292,8 +295,8 @@ pub(super) enum DetailTab {
     #[default]
     Details,
     Streams,
-    /// The source's stills. A card of its own only when there are more than
-    /// [`INLINE_IMAGES`]: one to three fit in the details, under the overview.
+    /// The source's stills, a grid whose pictures open over the window. Drawn
+    /// only for a title that has any.
     Images,
     /// Titles people recommend alongside this one (Simkl's community list,
     /// AniList's recommendations).
@@ -310,6 +313,11 @@ impl DetailTab {
         matches!(self, Self::Community | Self::Similar)
     }
 
+    /// Whether the card is a grid the pad walks: the stills or a rail.
+    pub(super) fn is_grid(self) -> bool {
+        self == Self::Images || self.is_rail()
+    }
+
     /// The card beside this one in the tab bar, wrapping at either end: RB walks
     /// it forwards, LB back.
     pub(super) fn next(self, forward: bool, images: usize) -> Self {
@@ -319,21 +327,15 @@ impl DetailTab {
         tabs[next]
     }
 
-    /// The cards a title with `images` stills draws: the gallery is a page of
-    /// its own only when there are more than [`INLINE_IMAGES`], because one to
-    /// three fit in the details under the overview.
+    /// The cards a title with `images` stills draws: no gallery without a picture.
     pub(super) fn tabs(images: usize) -> Vec<Self> {
-        DETAIL_TABS.iter().copied().filter(|tab| *tab != Self::Images || images > INLINE_IMAGES).collect()
+        DETAIL_TABS.iter().copied().filter(|tab| *tab != Self::Images || images > 0).collect()
     }
 }
 
-/// How many stills the details card holds before the gallery is a card of its
-/// own.
-pub(super) const INLINE_IMAGES: usize = 3;
-
 /// The page's cards, in the order the tab bar draws them and LB / RB walk them.
-/// `Images` is filtered by [`DetailTab::tabs`] when the title has too few
-/// pictures for a page of them.
+/// `Images` is filtered by [`DetailTab::tabs`] when the title has no
+/// picture.
 pub(super) const DETAIL_TABS: [DetailTab; 5] =
     [DetailTab::Details, DetailTab::Streams, DetailTab::Images, DetailTab::Community, DetailTab::Similar];
 
@@ -1066,8 +1068,7 @@ impl CollectionView {
     }
 
     /// The card the page draws for a title with `images` stills: the tab it
-    /// remembers, or the details when the gallery is not a card of its own (one
-    /// to three stills fit in them, under the overview).
+    /// remembers, or the details when that is the gallery and it has no picture.
     pub(super) fn watch_tab_for(&self, images: usize) -> DetailTab {
         DetailTab::tabs(images).into_iter().find(|tab| *tab == self.watch.playback.tab).unwrap_or(DetailTab::Details)
     }
@@ -1103,6 +1104,16 @@ impl CollectionView {
     /// The card of a rail's grid the pad is on.
     pub(super) fn watch_set_rail(&mut self, index: usize) {
         self.watch.playback.rail = index;
+    }
+
+    /// The still open over the window.
+    pub(super) fn watch_viewer(&self) -> Option<usize> {
+        self.watch.playback.viewer
+    }
+
+    /// Opens a still over the window, or closes the one that is.
+    pub(super) fn watch_view_image(&mut self, index: Option<usize>) {
+        self.watch.playback.viewer = index;
     }
 
     /// A rail's card was pressed: the page turns to that title once the library
@@ -1217,6 +1228,7 @@ impl CollectionView {
         self.watch_drop_held_plays();
         self.watch_loading_settle();
         self.watch.playback.page = None;
+        self.watch.playback.viewer = None;
         self.watch.playback.full = false;
         self.watch.playback.more = false;
     }
@@ -1272,6 +1284,7 @@ impl CollectionView {
         // Another title opens on the list's first row, at the first card of any
         // rail, with the details card showing.
         self.watch.playback.rail = 0;
+        self.watch.playback.viewer = None;
         self.watch.playback.pane = Pane::List;
         self.watch.playback.mark = 0;
         // Until this title is drawn, the row's shape is the previous title's.
@@ -1305,6 +1318,12 @@ impl CollectionView {
     /// The mark of the icon row the pad is on (clamped to `len`).
     pub(super) fn watch_mark_focus(&self, len: usize) -> usize {
         self.watch.playback.mark.min(len.saturating_sub(1))
+    }
+
+    /// A click on the icon row: the pad's focus goes to that mark.
+    pub(super) fn watch_focus_mark(&mut self, index: usize) {
+        self.watch.playback.pane = Pane::Marks;
+        self.watch.playback.mark = index;
     }
 
     /// ◀ ▶ on the icon row: the mark beside it, around the ends.
@@ -2021,11 +2040,10 @@ mod tests {
 
     #[test]
     fn the_tab_bar_walks_the_cards_a_title_has_and_wraps() {
-        // One to three stills fit the details: no Images card of their own.
+        // No picture, no Images card.
         assert_eq!(DetailTab::tabs(0), [DetailTab::Details, DetailTab::Streams, DetailTab::Community, DetailTab::Similar]);
-        assert_eq!(DetailTab::tabs(INLINE_IMAGES), [DetailTab::Details, DetailTab::Streams, DetailTab::Community, DetailTab::Similar]);
         assert_eq!(
-            DetailTab::tabs(INLINE_IMAGES + 1),
+            DetailTab::tabs(1),
             [DetailTab::Details, DetailTab::Streams, DetailTab::Images, DetailTab::Community, DetailTab::Similar]
         );
         assert_eq!(DETAIL_TABS, [DetailTab::Details, DetailTab::Streams, DetailTab::Images, DetailTab::Community, DetailTab::Similar]);
@@ -2039,9 +2057,9 @@ mod tests {
         assert_eq!(order, [DetailTab::Streams, DetailTab::Images, DetailTab::Community, DetailTab::Similar, DetailTab::Details]);
         assert_eq!(DetailTab::Details.next(false, 4), DetailTab::Similar, "LB walks back from the first card");
 
-        // Without a gallery of its own, the Images card is skipped entirely.
-        assert_eq!(DetailTab::Streams.next(true, INLINE_IMAGES), DetailTab::Community);
-        assert_eq!(DetailTab::Details.next(false, INLINE_IMAGES), DetailTab::Similar);
+        // Without a picture, the Images card is skipped entirely.
+        assert_eq!(DetailTab::Streams.next(true, 0), DetailTab::Community);
+        assert_eq!(DetailTab::Details.next(false, 0), DetailTab::Similar);
     }
 
     #[test]

@@ -26,6 +26,7 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use heronite_data::console_theme::TileTitles;
 use heronite_data::text::DateLocale;
 use heronite_data::CollectionGame;
 use heronite_i18n::tr;
@@ -34,7 +35,9 @@ use heronite_watch::metadata::{Rail, Related, TitleDetails};
 use heronite_watch::progress::WatchedState;
 
 mod engine;
-use engine::{focused_episode, mark_at, mark_route, marks_len, rail_press, rail_route};
+use engine::{focused_episode, mark_at, marks_len, rail_press};
+
+mod gallery;
 
 mod sections;
 use sections::details::{detail_lines, facts_line, title_status, watched_line};
@@ -44,7 +47,7 @@ use sections::extensions::Slot;
 mod style;
 
 use super::super::watch_personal::Flag;
-use super::super::watch_playback::{picked_episode, DetailTab, Pane, Selection, INLINE_IMAGES};
+use super::super::watch_playback::{picked_episode, DetailTab, Pane, Selection};
 use super::super::CollectionView;
 use super::game::facts_table;
 use super::hero::{card_surface, fitted_title, pill_button, PillSize};
@@ -52,7 +55,6 @@ use crate::collection::focus_left::STAR;
 use crate::console::kit::{self, u};
 use crate::console::list::{Outcome, Row, Value};
 use crate::console::motion;
-use crate::console::pointer::Clickable;
 use crate::console::{hint, Btn, Hint, Pad};
 use crate::fork::watch::page_config::PageStyle;
 use crate::icons::Icon;
@@ -71,11 +73,20 @@ const WIDE_LIST_W: f32 = 460.;
 /// The details panel's corners and its own padding, design px.
 const PANEL_RADIUS: f32 = 20.;
 const PANEL_PAD: f32 = 26.;
+/// The panel's room from which the facts take two columns, design px.
+const FACTS_WIDE: f32 = 708.;
 /// The gaps between two of a rail's tiles, side by side and row under row. The
-/// tile itself is the theme's own (`console_tile_size`), never a size of this
-/// page's.
+/// tile's shape is the theme's own (`console_tile_size`), and its size too, but
+/// for what fills the row ([`grid_in`]).
 const RAIL_GAP: f32 = 16.;
 const RAIL_ROW_GAP: f32 = 18.;
+/// The room around a grid of cards inside its scroll area, design px: the
+/// focused card grows (or wears a ring), and the area cuts what leaves it.
+const GRID_EDGE: f32 = 12.;
+/// How much wider than the theme's a card may get to fill its row.
+const GRID_GROW: f32 = 1.25;
+/// The room a card's name takes under it, design px (the tiles' own).
+const NAME_ROOM: f32 = 26.;
 
 /// One label / value line of the page's card.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,36 +228,81 @@ fn rail_of(tab: DetailTab) -> Rail {
     }
 }
 
-/// The room the details panel really has inside it, design px: the page's
-/// width after its own margins, the title's column and the panel's padding.
+/// The room the details panel really has inside it, design px: the page's width
+/// after its own margins, the panel's padding and what stands beside the panel
+/// in this arrangement — the title's column, the list's card, or nothing (Tabs).
 /// That width is the body's, never the window's: a theme whose menu is a Rail
 /// keeps it on screen and insets the page by it (`layouts::body_width`), so a
 /// panel measured from the window would claim room it does not have.
-fn panel_room(window: &Window) -> f32 {
-    super::layouts::body_width(window) - 2. * PAGE_PAD - LEFT_W - COLUMN_GAP - 2. * PANEL_PAD
+fn panel_room(style: PageStyle, window: &Window) -> f32 {
+    super::layouts::body_width(window) - 2. * PAGE_PAD - beside_panel(style) - 2. * PANEL_PAD
 }
 
-/// How many of the theme's tiles fit a row of `room` design px: as many as
-/// the row of `tile_w`-wide tiles, `RAIL_GAP` apart, holds.
-fn columns_in(room: f32, tile_w: f32) -> usize {
-    let fit = ((room + RAIL_GAP) / (tile_w + RAIL_GAP)).floor();
-    (fit as usize).max(1)
+/// What an arrangement keeps beside the details panel, with the gap between
+/// them, design px. Hero and Sheet draw no panel; their Full page is Stage's.
+fn beside_panel(style: PageStyle) -> f32 {
+    match style {
+        PageStyle::Tabs => 0.,
+        PageStyle::StageWide => WIDE_LIST_W + COLUMN_GAP,
+        PageStyle::Stage | PageStyle::Hero | PageStyle::Sheet => LEFT_W + COLUMN_GAP,
+    }
 }
 
-/// How many of the theme's tiles a rail's row holds: as many as fit the
-/// panel's real room (`panel_room`). The tile's width is the theme's
-/// (`console_tile_size`), so a square or wide tile makes fewer columns. Never
-/// fewer than one and never so many that a row runs out of the panel — the
-/// grid scrolls down, not across.
-fn rail_columns(window: &Window, tile_w: f32) -> usize {
-    columns_in(panel_room(window), tile_w)
+/// How a grid of cards fills the panel: so many to a row, each so wide.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GridShape {
+    columns: usize,
+    /// A card's width, design px.
+    tile: f32,
 }
 
-/// The width a rail's full row takes, design px: `columns` tiles with the gap
-/// between them. A shorter last row keeps it too, so its cards stay in their
-/// columns, and the whole block is centred in the panel.
-fn rail_line_width(columns: usize, tile_w: f32) -> f32 {
-    columns as f32 * tile_w + columns.saturating_sub(1) as f32 * RAIL_GAP
+impl GridShape {
+    /// The width a full row takes, design px. A shorter last row keeps it too,
+    /// so its cards stay in their columns.
+    fn line_w(self) -> f32 {
+        self.columns as f32 * self.tile + (self.columns - 1) as f32 * RAIL_GAP
+    }
+}
+
+/// The grid of cards about `want` wide in `room` design px. The row takes the
+/// number of cards nearest to that width and the cards take the row, a little
+/// narrower or wider than asked for: whole cards that end where the panel ends,
+/// never one cut at its edge or a gap where another almost fits.
+fn grid_in(room: f32, want: f32) -> GridShape {
+    let room = (room - 2. * GRID_EDGE).max(1.);
+    let columns = (((room + RAIL_GAP) / (want + RAIL_GAP)).round() as usize).max(1);
+    let fit = (room - (columns - 1) as f32 * RAIL_GAP) / columns as f32;
+    GridShape { columns, tile: fit.min(want * GRID_GROW) }
+}
+
+/// Whether the page writes a rail card's name itself. The theme says where its
+/// tiles carry their name, and one that hides it (or shows only the focused
+/// one's) is fine for a shelf a person knows; these are titles they may not.
+fn names_card(titles: TileTitles, focused: bool) -> bool {
+    match titles {
+        TileTitles::Never => true,
+        TileTitles::Focused => !focused,
+        TileTitles::Always | TileTitles::Bar => false,
+    }
+}
+
+/// The pane that holds the page when nothing more particular does: the list,
+/// or the card itself in Tabs, which has no list beside it.
+fn home_pane(style: PageStyle) -> Pane {
+    if style == PageStyle::Tabs {
+        Pane::Card
+    } else {
+        Pane::List
+    }
+}
+
+/// The wheel and the right stick over a list: they move it a row, as ↑ ↓ do.
+fn as_row_step(pad: Pad) -> Pad {
+    match pad {
+        Pad::ScrollUp => Pad::Up,
+        Pad::ScrollDown => Pad::Down,
+        other => other,
+    }
 }
 
 impl CollectionView {
@@ -260,8 +316,17 @@ impl CollectionView {
         // Before the style is read: a new page starts on its own saved style,
         // not on the last page's "Full page".
         self.watch_open_page(key);
-        let layout = if self.watch_full() { PageStyle::Stage } else { style::current(&self.app_paths) };
+        let layout = self.watch_style();
         self.render_watch_page(layout, key, window, cx)
+    }
+
+    /// The arrangement on screen: the space's own, or Stage's for "Full page".
+    fn watch_style(&self) -> PageStyle {
+        if self.watch_full() {
+            PageStyle::Stage
+        } else {
+            style::current(&self.app_paths)
+        }
     }
 
     fn render_watch_page(
@@ -372,7 +437,8 @@ impl CollectionView {
 
         let s = kit::scale();
         let still = picked.as_ref().and_then(|episode| episode.thumbnail.as_deref()).and_then(|url| self.episode_still(url, 420., 236., s));
-        let columns = if card_is_wide(window, s) { 2 } else { 1 };
+        let room = panel_room(layout, window);
+        let columns = if room > FACTS_WIDE { 2 } else { 1 };
 
         // The marks: icons, not rows. ◀ ▶ move along them, A presses one; ↑ from
         // the first row of the list arrives here, ↓ (or B) goes back.
@@ -382,10 +448,22 @@ impl CollectionView {
             .gap(u(10.))
             .children(marks.into_iter().enumerate().map(|(index, state)| {
                 let focused = pane == Pane::Marks && index == mark_focus;
+                let (mark, key) = (state.mark, key.clone());
                 pill_button(focused, state.mark.icon(state.on), None, state.mark.tint(state.on), PillSize::MARK)
                     .id(SharedString::from(format!("watch-mark-{}", state.mark.rank())))
                     .tooltip(crate::ui::tooltip(state.label))
-                    .on_pads(mark_route(pane, list_focus, mark_focus, index))
+                    // The mark itself, not the presses that lead to it: what they
+                    // would cross on the way differs with the arrangement.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let Some(game) = this.lib.as_ref().and_then(|lib| lib.get(&key)).cloned() else { return };
+                            this.watch_focus_mark(index);
+                            this.watch_press_mark(&game, mark, cx);
+                            cx.notify();
+                        }),
+                    )
             }))
             .children(marks_label.map(|(rank, label)| {
                 motion::fade_in(
@@ -398,8 +476,7 @@ impl CollectionView {
         // The card's two sides: what the title or the picked episode is, and the
         // streams it can be played from. The trailer is not a card: it is a press
         // of L3 (the left stick's click), offered in the hint bar while there is
-        // one. The stills are a card of their own only when there are more than
-        // fit the details.
+        // one. The stills are a card of their own when there are any.
         let body = match tab {
             DetailTab::Details => {
                 let mut extensions = self.watch_ext_sections(&g.key, cx);
@@ -420,11 +497,6 @@ impl CollectionView {
                     );
                 }
                 about = about.children(extensions.take(Slot::AfterOverview));
-                // One to three stills sit here, under the overview; four or more
-                // are the Images card (`DetailTab::tabs`).
-                if !images.is_empty() {
-                    about = about.child(self.watch_gallery_row(images, window));
-                }
                 about = about.children(extensions.take(Slot::AfterImages));
                 if !lines.is_empty() {
                     let table: Vec<(SharedString, String)> = lines.iter().map(|line| (line.label.clone(), line.value.clone())).collect();
@@ -447,9 +519,9 @@ impl CollectionView {
                 let list = self.watch_streams_nav().render("console-watch-streams", &rows, focused);
                 list.flex_1().min_h_0().into_any_element()
             }
-            DetailTab::Images => self.watch_gallery(images, window),
-            DetailTab::Community => self.watch_rail(Rail::Community, details.as_deref(), window),
-            DetailTab::Similar => self.watch_rail(Rail::Similar, details.as_deref(), window),
+            DetailTab::Images => self.watch_gallery(images, room, cx),
+            DetailTab::Community => self.watch_rail(Rail::Community, details.as_deref(), room, window, cx),
+            DetailTab::Similar => self.watch_rail(Rail::Similar, details.as_deref(), room, window, cx),
         };
 
         // Each arrangement assembles the same pieces its own way: the title and
@@ -540,7 +612,10 @@ impl CollectionView {
                         .child(list.flex_1().min_h_0())
                         .into_any_element()
                 } else {
+                    // A flex row: the card is as tall as the page leaves it. In a
+                    // plain block it grew to its content, and had nothing to scroll.
                     div()
+                        .flex()
                         .flex_1()
                         .min_h_0()
                         .px(u(PAGE_PAD))
@@ -575,7 +650,7 @@ impl CollectionView {
                         .inset_0()
                         .occlude()
                         .child(div().absolute().inset_0().bg(kit::ink(0.55)))
-                        .child(div().absolute().right(u(PAGE_PAD)).top(u(90.)).bottom(u(40.)).child(panel))
+                        .child(div().absolute().right(u(PAGE_PAD)).top(u(90.)).bottom(u(40.)).flex().flex_col().child(panel))
                 });
                 div()
                     .relative()
@@ -622,15 +697,16 @@ impl CollectionView {
                             .child(header)
                             .child(marks_row),
                     )
-                    .child(div().absolute().right(u(PAGE_PAD)).top(u(230.)).bottom(u(40.)).child(sheet))
+                    .child(div().absolute().right(u(PAGE_PAD)).top(u(230.)).bottom(u(40.)).flex().flex_col().child(sheet))
             }
         };
-        page.child(self.console.game.about.driver()).into_any_element()
+        let viewer = self.watch_viewer_layer(images, window);
+        page.child(self.console.game.about.driver()).children(viewer).into_any_element()
     }
 
     /// One of the page's two rails: the cards a source's list holds, with the pad
     /// on one of them. An empty list says so instead of drawing nothing.
-    fn watch_rail(&mut self, rail: Rail, details: Option<&TitleDetails>, window: &Window) -> AnyElement {
+    fn watch_rail(&mut self, rail: Rail, details: Option<&TitleDetails>, room: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let items = details.map_or(&[][..], |details| details.rail(rail));
         if items.is_empty() {
             let (title, hint) = match rail {
@@ -656,14 +732,17 @@ impl CollectionView {
             return kit::empty(Icon::GridView, tr!("Loading titles…"), tr!("Asking the metadata sources for related titles."))
                 .into_any_element();
         }
-        let (tile_w, tile_h) = self.console_tile_size();
-        let room = super::tile::label_room();
-        // One list for the render and for the pad: the focus count, the routes
-        // and the cards drawn all read it, so they cannot disagree.
+        let (theme_w, theme_h) = self.console_tile_size();
+        let shape = grid_in(room, theme_w);
+        let (tile_w, tile_h) = (shape.tile, theme_h * shape.tile / theme_w);
+        let titles = crate::console::look::theme().tiles.titles;
+        // A tile with a bar carries the name inside it; every other card has it
+        // underneath, whatever the theme does on its shelves.
+        let name_room = if titles == TileTitles::Bar { 0. } else { NAME_ROOM };
+        // One list for the render and for the pad: the focus count and the cards
+        // drawn both read it, so they cannot disagree.
         let keyed = self.rail_cards(rail, details);
         let focus = self.watch_rail_focus(keyed.len());
-        let columns = rail_columns(window, tile_w);
-        let line_w = rail_line_width(columns, tile_w);
         let pane = self.watch_pane();
         // A browser page, not a shelf: the theme's tiles fill the panel row
         // under row, and the panel scrolls (the right stick, or the pad moving
@@ -684,26 +763,45 @@ impl CollectionView {
             .flex_col()
             .items_center()
             .gap(u(RAIL_ROW_GAP))
+            .p(u(GRID_EDGE))
             .overflow_y_scroll()
             .track_scroll(self.console.game.about.handle());
-        for (row, chunk) in keyed.chunks(columns).enumerate() {
+        for (row, chunk) in keyed.chunks(shape.columns).enumerate() {
             let mut tiles: Vec<AnyElement> = Vec::with_capacity(chunk.len());
             for (in_row, (key, related)) in chunk.iter().enumerate() {
-                let index = row * columns + in_row;
+                let index = row * shape.columns + in_row;
                 let on = pane == Pane::Card && index == focus;
                 let face = self.console_tile(key, tile_w, tile_h, on, true, window);
+                let name = names_card(titles, on).then(|| {
+                    let name =
+                        self.lib.as_ref().and_then(|lib| lib.get(key)).map_or_else(|| related.name.clone(), |game| game.title.clone());
+                    // Where and how the theme's own tiles write it.
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(u(tile_h + if on { 12. } else { 8. }))
+                        .truncate()
+                        .text_size(u(14.))
+                        .when(on, |d| d.font_weight(theme::W_BOLD).text_color(theme::text_primary()))
+                        .when(!on, |d| d.text_color(theme::text_muted()))
+                        .child(name)
+                });
                 tiles.push(
                     div()
                         .id(SharedString::from(format!("watch-rail-{}", related.id)))
+                        .relative()
                         .flex_none()
                         .w(u(tile_w))
-                        .h(u(tile_h + room))
-                        .on_pads(rail_route(pane, focus, index, columns))
+                        .h(u(tile_h + name_room))
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, self.watch_card_click(index, cx))
                         .child(face)
+                        .children(name)
                         .into_any_element(),
                 );
             }
-            grid = grid.child(div().flex_none().w(u(line_w)).flex().gap(u(RAIL_GAP)).children(tiles));
+            grid = grid.child(div().flex_none().w(u(shape.line_w())).flex().gap(u(RAIL_GAP)).children(tiles));
         }
         grid.flex_1().min_h_0().into_any_element()
     }
@@ -1033,63 +1131,15 @@ impl CollectionView {
         self.images.get_or_request(&id, || vec![chain], pw, ph, Variant::Cover, 200).map(ImageSource::Render)
     }
 
-    /// One of the gallery's stills at `w` design px, 16:9 and rounded like the
-    /// page's other pictures.
-    fn watch_picture(&mut self, url: &str, w: f32, scale: f32) -> AnyElement {
-        let h = w * 9. / 16.;
-        let still = self.episode_still(url, w, h, scale);
-        div()
-            .flex_none()
-            .w(u(w))
-            .h(u(h))
-            .rounded(u(12.))
-            .overflow_hidden()
-            .bg(kit::ink(0.08))
-            .children(still.map(|still| img(still).size_full().object_fit(ObjectFit::Cover)))
-            .into_any_element()
-    }
-
-    /// The Images card: every still the source knows, two to a row when the
-    /// panel is wide enough for it, scrolling down like a rail.
-    fn watch_gallery(&mut self, images: &[String], window: &Window) -> AnyElement {
-        let s = kit::scale();
-        let room = panel_room(window).max(f32::from(u(240.)));
-        let columns = if room >= f32::from(u(720.)) { 2 } else { 1 };
-        let gap = f32::from(u(RAIL_GAP));
-        let picture_w = ((room - gap * (columns - 1) as f32) / columns as f32).max(f32::from(u(160.)));
-        let mut grid = div()
-            .id("console-watch-images")
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(u(RAIL_ROW_GAP))
-            .overflow_y_scroll()
-            .track_scroll(self.console.game.about.handle());
-        for row in images.chunks(columns) {
-            let pictures: Vec<AnyElement> = row.iter().map(|url| self.watch_picture(url, picture_w, s)).collect();
-            grid = grid.child(div().flex_none().flex().gap(u(RAIL_GAP)).children(pictures));
-        }
-        grid.flex_1().min_h_0().into_any_element()
-    }
-
-    /// The one to three stills the details card holds, under the overview: the
-    /// same row width split between them, so a single still is as wide as the
-    /// panel and three share it.
-    fn watch_gallery_row(&mut self, images: &[String], window: &Window) -> AnyElement {
-        let s = kit::scale();
-        let room = panel_room(window).max(f32::from(u(240.)));
-        let gap = f32::from(u(RAIL_GAP));
-        let shown = images.len().min(INLINE_IMAGES);
-        let picture_w = ((room - gap * shown.saturating_sub(1) as f32) / shown as f32).max(f32::from(u(120.)));
-        let pictures: Vec<AnyElement> = images.iter().take(shown).map(|url| self.watch_picture(url, picture_w, s)).collect();
-        div().flex().gap(u(RAIL_GAP)).children(pictures).into_any_element()
-    }
-
     pub(super) fn watch_page_pad(&mut self, key: &SharedString, pad: Pad, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(game) = self.lib.as_ref().and_then(|lib| lib.get(key)).cloned() else { return false };
         let details = self.watch_details(key);
         let images = details.as_ref().map_or(0, |details| details.images.len());
         let tab = self.watch_tab_for(images);
+        // An open still has every press until it closes.
+        if self.watch_viewer_pad(images, pad, cx) {
+            return true;
+        }
         // L3 (the left stick's click) is the trailer's: the hint bar says
         // "Play trailer" while the title has one, and this is the press it
         // promises. X keeps what it does on the list — it starts the title —
@@ -1109,7 +1159,8 @@ impl CollectionView {
             self.watch_toggle_personal(&game, Flag::Watchlist, cx);
             return true;
         }
-        let page_style = if self.watch_full() { PageStyle::Stage } else { style::current(&self.app_paths) };
+        let page_style = self.watch_style();
+        let home = home_pane(page_style);
         if matches!(page_style, PageStyle::Hero | PageStyle::Sheet) {
             return self.watch_compact_pad(&game, page_style, pad, cx);
         }
@@ -1131,7 +1182,7 @@ impl CollectionView {
             if self.watch_pane() == Pane::List {
                 self.watch_focus_pane(Pane::Card);
             }
-            if self.watch_pane() == Pane::Card && pad == Pad::Left {
+            if self.watch_pane() == Pane::Card && pad == Pad::Left && !tab.is_grid() {
                 self.watch_show_streams(&game, cx);
                 return true;
             }
@@ -1152,11 +1203,18 @@ impl CollectionView {
         }
         let locale = self.lib.as_ref().map(|lib| lib.date_locale).unwrap_or_default();
         let picked_video = self.watch_picked_video(&game);
-        // The details and the gallery scroll with the right stick whichever side
-        // has the focus, and with ↑ ↓ while the card holds it.
-        if matches!(tab, DetailTab::Details | DetailTab::Images) {
+        // Every card but the streams scrolls with the right stick (and the wheel)
+        // whichever side has the focus, and the details with ↑ ↓ too while the
+        // card holds it: a grid's ↑ ↓ move along its cards.
+        if tab != DetailTab::Streams {
             let step = f32::from(u(120.));
-            let on_card = self.watch_pane() == Pane::Card;
+            let on_card = tab == DetailTab::Details && self.watch_pane() == Pane::Card;
+            // Tabs has no list to leave for: ↑ from the top reaches the marks.
+            if on_card && home == Pane::Card && pad == Pad::Up && self.console.game.about.handle().offset().y >= px(-1.) {
+                self.watch_focus_pane(Pane::Marks);
+                cx.notify();
+                return true;
+            }
             if matches!(pad, Pad::ScrollUp | Pad::ScrollDown) || (on_card && matches!(pad, Pad::Up | Pad::Down)) {
                 let down = matches!(pad, Pad::Down | Pad::ScrollDown);
                 self.console.game.about.by(if down { step } else { -step });
@@ -1197,7 +1255,7 @@ impl CollectionView {
                     true
                 }
                 Pad::Down | Pad::B => {
-                    self.watch_focus_pane(Pane::List);
+                    self.watch_focus_pane(home);
                     cx.notify();
                     true
                 }
@@ -1205,31 +1263,32 @@ impl CollectionView {
             };
         }
         if self.watch_pane() == Pane::Card {
-            // A rail: ◀ ▶ walk its cards, A opens the one the pad is on, ◀ on the
-            // first leaves for the list (as it does on every card).
-            if tab.is_rail() {
-                let rail = rail_of(tab);
-                let keyed = self.rail_cards(rail, details.as_deref());
-                let len = keyed.len();
+            // A grid (the stills, or a rail): ◀ ▶ ↑ ↓ walk its cards and A opens
+            // the one the pad is on.
+            if tab.is_grid() {
+                let keyed = if tab.is_rail() { self.rail_cards(rail_of(tab), details.as_deref()) } else { Vec::new() };
+                let (len, want) = if tab.is_rail() { (keyed.len(), self.console_tile_size().0) } else { (images, gallery::PICTURE_W) };
                 let focus = self.watch_rail_focus(len);
-                let columns = rail_columns(window, self.console_tile_size().0);
-                // The right stick scrolls the grid, as it scrolls the details.
-                if matches!(pad, Pad::ScrollUp | Pad::ScrollDown) {
-                    let step = f32::from(u(160.));
-                    self.console.game.about.by(if pad == Pad::ScrollDown { step } else { -step });
-                    return true;
-                }
+                let columns = grid_in(panel_room(page_style, window), want).columns;
                 return match pad {
                     Pad::A => {
                         if let Some(index) = rail_press(len, focus) {
-                            if let Some((_, related)) = keyed.get(index) {
-                                self.watch_open_related(related, cx);
+                            match keyed.get(index) {
+                                Some((_, related)) => self.watch_open_related(related, cx),
+                                None => self.watch_view_image(Some(index)),
                             }
                         }
+                        cx.notify();
                         true
                     }
+                    Pad::X => {
+                        self.watch_play_picked(&game, picked_video.as_deref(), cx);
+                        true
+                    }
+                    // In Tabs the card is the page: B leaves it.
+                    Pad::B if home == Pane::Card => false,
                     Pad::B => {
-                        self.watch_focus_pane(Pane::List);
+                        self.watch_focus_pane(home);
                         cx.notify();
                         true
                     }
@@ -1238,23 +1297,22 @@ impl CollectionView {
                             Some(next) => {
                                 self.watch_set_rail(next);
                                 // The row the pad is on stays in view.
-                                self.console.game.about.go(motion::Goal::Reveal { ix: next / columns.max(1), margin: 8. });
-                                cx.notify();
-                                true
+                                self.console.game.about.go(motion::Goal::Reveal { ix: next / columns, margin: 2. * GRID_EDGE });
                             }
-                            // The grid's edge goes back to the title's list.
-                            None => {
-                                self.watch_focus_pane(Pane::List);
-                                cx.notify();
-                                true
-                            }
+                            // The grid's edge goes back to the title's list; Tabs
+                            // has none, and its marks are above.
+                            None if home == Pane::List => self.watch_focus_pane(Pane::List),
+                            None if pad == Pad::Up => self.watch_focus_pane(Pane::Marks),
+                            None => {}
                         }
+                        cx.notify();
+                        true
                     }
                     _ => false,
                 };
             }
             return match tab {
-                DetailTab::Details | DetailTab::Images => match pad {
+                DetailTab::Details => match pad {
                     Pad::Left => {
                         self.watch_focus_pane(Pane::List);
                         cx.notify();
@@ -1264,13 +1322,14 @@ impl CollectionView {
                         self.watch_play_picked(&game, picked_video.as_deref(), cx);
                         true
                     }
+                    Pad::B => self.watch_leave_full(cx),
                     _ => false,
                 },
-                DetailTab::Community | DetailTab::Similar => false,
+                DetailTab::Images | DetailTab::Community | DetailTab::Similar => false,
                 DetailTab::Streams => {
                     self.watch_ensure_streams(&game, picked_video.as_deref(), cx);
                     let rows = self.watch_stream_rows(&game, picked_video.as_deref());
-                    match self.watch_streams_nav().on_pad(pad, &rows) {
+                    match self.watch_streams_nav().on_pad(as_row_step(pad), &rows) {
                         Outcome::Activate(id) => {
                             if let Some(index) = id.strip_prefix("stream:").and_then(|index| index.parse::<usize>().ok()) {
                                 self.watch_play_stream(&game, index, cx);
@@ -1293,6 +1352,7 @@ impl CollectionView {
                                 self.watch_play_picked(&game, picked_video.as_deref(), cx);
                                 true
                             }
+                            Pad::B => self.watch_leave_full(cx),
                             _ => false,
                         },
                     }
@@ -1302,7 +1362,12 @@ impl CollectionView {
         // The list has the focus: it navigates, and ▶ reaches the card when the
         // row has no value of its own (the season row keeps it for ◀ ▶).
         let rows = self.watch_rows(&game, details.as_deref(), locale);
-        match self.console.game.list.on_pad(pad, &rows) {
+        // The wheel moves the list only here, beside the streams: over the other
+        // cards it has scrolled them already.
+        let wheel = matches!(pad, Pad::ScrollUp | Pad::ScrollDown);
+        match self.console.game.list.on_pad(as_row_step(pad), &rows) {
+            // It stops at the ends instead of leaving the list.
+            Outcome::Edge(_) if wheel => true,
             Outcome::Activate(id) => {
                 self.watch_press_row(&game, &id, cx);
                 cx.notify();
@@ -1337,6 +1402,7 @@ impl CollectionView {
                     self.watch_play_picked(&game, picked_video.as_deref(), cx);
                     true
                 }
+                Pad::B => self.watch_leave_full(cx),
                 _ => false,
             },
         }
@@ -1385,7 +1451,9 @@ impl CollectionView {
         let locale = self.lib.as_ref().map(|lib| lib.date_locale).unwrap_or_default();
         let mut rows = self.watch_rows(game, details.as_deref(), locale);
         rows.extend(self.watch_stream_rows(game, video.as_deref()));
-        match self.console.game.list.on_pad(pad, &rows) {
+        let wheel = matches!(pad, Pad::ScrollUp | Pad::ScrollDown);
+        match self.console.game.list.on_pad(as_row_step(pad), &rows) {
+            Outcome::Edge(_) if wheel => true,
             Outcome::Activate(id) => {
                 if let Some(index) = id.strip_prefix("stream:").and_then(|index| index.parse::<usize>().ok()) {
                     self.watch_play_stream(game, index, cx);
@@ -1430,7 +1498,13 @@ impl CollectionView {
         let sheet_open = style == PageStyle::Sheet || (style == PageStyle::Hero && self.watch_more());
         if sheet_open {
             let rows = self.watch_sheet_rows(game, details.as_deref());
-            return match self.watch_sheet_nav().on_pad(pad, &rows) {
+            return match self.watch_sheet_nav().on_pad(as_row_step(pad), &rows) {
+                // Scrolling past the sheet's end reaches what is under it.
+                Outcome::Edge(Pad::Down) if pad == Pad::ScrollDown => {
+                    self.watch_set_full(true);
+                    cx.notify();
+                    true
+                }
                 Outcome::Activate(id) => {
                     self.watch_press_sheet(game, &id, cx);
                     cx.notify();
@@ -1479,6 +1553,12 @@ impl CollectionView {
                 self.watch_play_picked(game, video.as_deref(), cx);
                 true
             }
+            // The title's art has nothing to scroll: the page under it does.
+            Pad::ScrollDown => {
+                self.watch_set_full(true);
+                cx.notify();
+                true
+            }
             Pad::Y | Pad::Down => {
                 self.watch_set_more(true);
                 cx.notify();
@@ -1487,6 +1567,17 @@ impl CollectionView {
             Pad::B => false,
             _ => true,
         }
+    }
+
+    /// B on the "Full page" of Hero or Sheet goes back to that arrangement; on
+    /// any other page it is the shell's (`false`), which leaves the title.
+    fn watch_leave_full(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.watch_full() {
+            return false;
+        }
+        self.watch_set_full(false);
+        cx.notify();
+        true
     }
 
     /// B in Hero's More or on Sheet: close the overlay, or leave the page.
@@ -1507,9 +1598,9 @@ impl CollectionView {
     pub(super) fn watch_page_hints(&self, key: &SharedString) -> Vec<Hint> {
         let primary = self.lib.as_ref().and_then(|lib| lib.get(key)).map(|game| self.primary_label(game)).unwrap_or(tr!("Play"));
         let has_trailer = self.watch_details(key).is_some_and(|details| !details.trailers.is_empty());
-        // On a rail, A opens the card the pad is on rather than selecting a row.
-        let primary_hint = if self.watch_tab().is_rail() { tr!("Open") } else { tr!("Select") };
-        let style = if self.watch_full() { PageStyle::Stage } else { style::current(&self.app_paths) };
+        // On a grid, A opens the card the pad is on rather than selecting a row.
+        let primary_hint = if self.watch_tab().is_grid() { tr!("Open") } else { tr!("Select") };
+        let style = self.watch_style();
         let mut hints = match style {
             PageStyle::Hero | PageStyle::Sheet => vec![hint(Btn::A, primary_hint), hint(Btn::X, primary)],
             PageStyle::Tabs => vec![hint(Btn::A, primary_hint), hint(Btn::Bumpers, tr!("Tabs")), hint(Btn::X, primary)],
@@ -1568,13 +1659,6 @@ fn watch_later_hint() -> Option<Hint> {
 /// the left one (that is the trailer's).
 fn watch_later_press(pad: Pad) -> bool {
     pad == kit::btn_pad(WATCH_LATER_BTN)
-}
-
-/// Whether the card has room for two columns of facts (design px, as the
-/// games' page measures it).
-fn card_is_wide(window: &Window, scale: f32) -> bool {
-    let viewport = f32::from(crate::ui::content_size(window).width) / scale;
-    viewport - 2. * PAGE_PAD - LEFT_W - COLUMN_GAP > 760.
 }
 
 #[cfg(test)]
@@ -1859,18 +1943,6 @@ mod tests {
     }
 
     #[test]
-    fn a_click_on_a_mark_makes_the_presses_that_reach_it() {
-        // The marks have the pad: a click on another one moves along and presses.
-        assert_eq!(mark_route(Pane::Marks, 4, 0, 2), [Pad::Right, Pad::Right, Pad::A]);
-        assert_eq!(mark_route(Pane::Marks, 0, 1, 0), [Pad::Left, Pad::A]);
-        // The list has it: up its rows to the first, then up into the marks.
-        assert_eq!(mark_route(Pane::List, 0, 1, 0), [Pad::Up, Pad::Left, Pad::A]);
-        assert_eq!(mark_route(Pane::List, 2, 0, 1), [Pad::Up, Pad::Up, Pad::Up, Pad::Right, Pad::A]);
-        // The card has it: ◀ back to the list, then up.
-        assert_eq!(mark_route(Pane::Card, 0, 0, 0), [Pad::Left, Pad::Up, Pad::A]);
-    }
-
-    #[test]
     fn the_watch_later_hint_names_the_press_that_writes_it() {
         let offered = watch_later_hint().expect("every title can be kept, so the press is always offered");
         assert_eq!(offered.btn, Btn::R3, "the right stick's click");
@@ -1883,21 +1955,46 @@ mod tests {
     }
 
     #[test]
-    fn a_rails_row_never_runs_out_of_the_panel() {
-        // Every theme's tile (portrait 120–215, square, wide up to 376) at the
-        // panels a window can give: the row is never wider than its room, so
-        // the last card cannot be pushed past the panel's right edge.
-        for room in [200., 316., 462., 604., 900., 1180.] {
-            for tile_w in [120., 150., 180., 215., 262.5, 315., 376.] {
-                let columns = columns_in(room, tile_w);
-                assert!(columns >= 1, "a rail always has a row");
-                if room >= tile_w {
-                    assert!(rail_line_width(columns, tile_w) <= room, "{columns} tiles of {tile_w} fit {room}");
-                    assert!(rail_line_width(columns + 1, tile_w) > room, "one more tile of {tile_w} would not fit {room}");
-                } else {
-                    assert_eq!(columns, 1, "a room narrower than a tile keeps the one column it can");
+    fn a_grids_row_fills_the_panel_and_never_runs_out_of_it() {
+        // Every theme's tile (portrait 120–215, square, wide up to 376) and the
+        // stills, at the panels a window can give.
+        for room in [200., 316., 462., 604., 900., 1180., 1776.] {
+            for want in [120., 150., 180., 215., 262.5, 315., 376.] {
+                let shape = grid_in(room, want);
+                let inner = room - 2. * GRID_EDGE;
+                assert!(shape.columns >= 1, "a grid always has a row");
+                assert!(shape.line_w() <= inner + 0.01, "{shape:?} fits {room}");
+                assert!(shape.tile <= want * GRID_GROW + 0.01, "{shape:?} is not blown up from {want}");
+                if shape.columns > 1 {
+                    // Only the cap on a card's growth leaves a few px over.
+                    assert!(inner - shape.line_w() < RAIL_GAP, "{shape:?} fills {room}");
+                    assert!(shape.tile >= want * 0.7, "{shape:?} stays near {want}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn tabs_gives_its_cards_the_whole_width() {
+        assert_eq!(beside_panel(PageStyle::Tabs), 0.);
+        assert_eq!(beside_panel(PageStyle::Stage), LEFT_W + COLUMN_GAP);
+        assert_eq!(beside_panel(PageStyle::StageWide), WIDE_LIST_W + COLUMN_GAP, "its list is wider than Stage's column");
+        assert_eq!(home_pane(PageStyle::Tabs), Pane::Card, "there is no list beside it");
+        assert_eq!(home_pane(PageStyle::Stage), Pane::List);
+    }
+
+    #[test]
+    fn a_related_titles_name_is_always_written_once() {
+        assert!(names_card(TileTitles::Never, false) && names_card(TileTitles::Never, true));
+        assert!(names_card(TileTitles::Focused, false), "the theme names only the focused tile");
+        assert!(!names_card(TileTitles::Focused, true));
+        assert!(!names_card(TileTitles::Always, false) && !names_card(TileTitles::Bar, false));
+    }
+
+    #[test]
+    fn the_wheel_walks_a_list_by_rows() {
+        assert_eq!(as_row_step(Pad::ScrollUp), Pad::Up);
+        assert_eq!(as_row_step(Pad::ScrollDown), Pad::Down);
+        assert_eq!(as_row_step(Pad::A), Pad::A);
     }
 }
