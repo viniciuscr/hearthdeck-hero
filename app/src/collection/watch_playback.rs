@@ -235,9 +235,6 @@ struct Turning {
     full: bool,
 }
 
-/// The season row's place in the list, right under the primary action.
-const SEASON_ROW: usize = 1;
-
 impl WatchPlayback {
     /// The card of the rail the pad is on (clamped to `len`).
     fn rail_focus(&self, len: usize) -> usize {
@@ -1294,9 +1291,12 @@ impl CollectionView {
     /// Opens the page of `key`: a title the page was not on starts with the list
     /// in hand and the first mark focused, so no focus crosses from one page to
     /// the next (a shorter row would otherwise open with the pad outside it).
-    pub(super) fn watch_open_page(&mut self, key: &str) {
+    ///
+    /// Whether it turned to another season of the show it was on, which keeps
+    /// the pad on the season row: the list's focus is the console's to set.
+    pub(super) fn watch_open_page(&mut self, key: &str) -> bool {
         if self.watch.playback.page.as_deref() == Some(key) {
-            return;
+            return false;
         }
         self.watch.playback.page = Some(key.to_owned());
         // Another title opens on the list's first row, at the first card of any
@@ -1326,9 +1326,10 @@ impl CollectionView {
                 self.watch.playback.tab = turning.tab;
                 self.watch.playback.pane = turning.pane;
                 self.watch.playback.full = turning.full;
-                self.console.game.list.focus = SEASON_ROW;
+                return true;
             }
         }
+        false
     }
 
     /// The page is about to turn to another season of its show (`id`).

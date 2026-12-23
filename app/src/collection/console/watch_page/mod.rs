@@ -296,6 +296,9 @@ fn home_pane(style: PageStyle) -> Pane {
     }
 }
 
+/// The season row's place in the list, right under the primary action.
+const SEASON_ROW: usize = 1;
+
 /// The wheel and the right stick over a list: they move it a row, as ↑ ↓ do.
 fn as_row_step(pad: Pad) -> Pad {
     match pad {
@@ -315,7 +318,9 @@ impl CollectionView {
     pub(super) fn render_watch_game_page(&mut self, key: &SharedString, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // Before the style is read: a new page starts on its own saved style,
         // not on the last page's "Full page".
-        self.watch_open_page(key);
+        if self.watch_open_page(key) {
+            self.console.game.list.focus = SEASON_ROW;
+        }
         let layout = self.watch_style();
         self.render_watch_page(layout, key, window, cx)
     }
