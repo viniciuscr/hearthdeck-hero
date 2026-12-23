@@ -190,7 +190,8 @@ pub fn play(app: &AppPaths, request: &PlaybackRequest, stop: &AtomicBool, showin
     crate::trackers::record_playback(app, request, previous.as_ref(), &outcome);
     // The network comes last: an app that is quitting may not wait for it, and
     // everything above is already on the disk.
-    if let Some(progress) = saved {
+    if let Some(mut progress) = saved {
+        crate::continuing::move_on(app, &request.kind, &mut progress);
         if let Err(error) = provider.write_progress(&ctx, &progress, &request.name, &request.kind) {
             log::warn!("writing watch progress to {}: {error:#}", provider.name());
         }

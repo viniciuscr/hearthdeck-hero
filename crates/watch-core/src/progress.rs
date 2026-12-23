@@ -19,8 +19,14 @@ pub const STARTED_MS: u64 = 60_000;
 
 /// From here on there is nothing left to resume: the next play starts over. It is
 /// not [`FINISHED_PERCENT`]: a film stopped at 80 % counts as watched **and** still
-/// has its ending to show.
-pub const RESUME_UNTIL_PERCENT: u64 = 95;
+/// has its ending to show. Stremio's own threshold (`CREDITS_THRESHOLD_COEF`), past
+/// which it clears the position and the title leaves Continue watching.
+pub const RESUME_UNTIL_PERCENT: u64 = 90;
+
+/// Whether `position_ms` of `duration_ms` is into the credits: played to its end.
+pub fn ended(position_ms: u64, duration_ms: u64) -> bool {
+    duration_ms > 0 && u128::from(position_ms) * 100 >= u128::from(duration_ms) * u128::from(RESUME_UNTIL_PERCENT)
+}
 
 /// Whether `position_ms` of `duration_ms` is finished. A length the player never
 /// reported (`0`) is not finished: nothing could have reached 70 % of it.
@@ -111,9 +117,7 @@ impl Spot {
         if self.finished && (watched_elsewhere || self.duration_ms == 0) {
             return None;
         }
-        let over =
-            self.duration_ms > 0 && u128::from(self.position_ms) * 100 >= u128::from(self.duration_ms) * u128::from(RESUME_UNTIL_PERCENT);
-        (!over).then_some(self.position_ms)
+        (!ended(self.position_ms, self.duration_ms)).then_some(self.position_ms)
     }
 
     /// The later of two observations: another device may have watched further.
@@ -240,8 +244,8 @@ mod tests {
     fn a_film_resumes_until_its_credits_even_when_it_counts_as_watched() {
         let resume = |position, done| record(position, 100_000, done).spot(None, None, None).and_then(|spot| spot.resume_ms());
         assert_eq!(resume(80_000, true), Some(80_000), "stopped at 80 %: watched, and it still resumes");
-        assert_eq!(resume(94_999, true), Some(94_999));
-        assert_eq!(resume(95_000, true), None, "the credits start it over");
+        assert_eq!(resume(89_999, true), Some(89_999));
+        assert_eq!(resume(90_000, true), None, "the credits start it over");
         assert_eq!(resume(20_000, true), Some(20_000), "a rewatch stopped early resumes too");
         assert_eq!(resume(0, false), None);
         let elsewhere = MovieProgress { origin: Origin::Imported, ..record(20_000, 100_000, true) };

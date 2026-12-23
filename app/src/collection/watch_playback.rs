@@ -1456,6 +1456,8 @@ impl CollectionView {
                 // only "pretty sure" about gets pressed again.
                 let message = if watched { tr!("Marked as watched") } else { tr!("Marked as not watched") };
                 self.watch_notify(message, false, cx);
+                // Continue watching follows the mark.
+                self.watch_reload_soon(cx);
                 self.watch_drain_trackers(cx);
             }
             Err(error) => {
@@ -1700,6 +1702,9 @@ impl CollectionView {
         match result {
             // What the session left in the tracker outbox goes out now.
             Ok(Ok(_)) => {
+                // The library takes in what was played: a finished title leaves
+                // Continue watching now, not at the next refresh.
+                self.watch_reload_soon(cx);
                 self.watch_drain_trackers(cx);
                 self.watch_tick_imports(cx);
             }

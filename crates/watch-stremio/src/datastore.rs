@@ -163,7 +163,14 @@ pub fn continue_watching(items: &[LibraryItem]) -> Vec<&LibraryItem> {
 
 /// Merges a local position into a full record without touching anything else.
 pub fn merge_progress(item: &mut LibraryItem, progress: &MovieProgress, now: DateTime<Utc>) {
-    item.state.time_offset = progress.position_ms;
+    // Stremio lists what has a position. A film played to its credits has none
+    // left, and its own marks say it was watched: what its player writes too.
+    let film_ended = item.title_kind() == "movie" && heronite_watch_core::progress::ended(progress.position_ms, progress.duration_ms);
+    if film_ended {
+        item.state.flagged_watched = 1;
+        item.state.times_watched = item.state.times_watched.saturating_add(1);
+    }
+    item.state.time_offset = if film_ended { 0 } else { progress.position_ms };
     item.state.duration = progress.duration_ms;
     item.state.last_watched = Some(now);
     if let Some(video_id) = &progress.video_id {
@@ -386,5 +393,17 @@ mod tests {
         let value: Value = serde_json::from_str(text).unwrap();
         assert_eq!(error_text(value.get("error").unwrap()), "Session does not exist");
         assert!(anyhow::Error::msg(error_text(value.get("error").unwrap())).to_string().contains("Session does not exist"));
+    }
+
+    #[test]
+    fn a_film_played_to_its_credits_leaves_continue_watching_there_too() {
+        let written = |kind: &str, position_ms: u64| {
+            let mut item = item(&format!(r#"{{"_id":"tt1","name":"A Title","type":"{kind}","state":{{"timeOffset":5,"duration":100}}}}"#));
+            merge_progress(&mut item, &MovieProgress { id: "tt1".into(), position_ms, duration_ms: 100, ..Default::default() }, Utc::now());
+            (item.state.time_offset, item.state.flagged_watched, item.state.times_watched, continue_watching(&[item]).len())
+        };
+        assert_eq!(written("movie", 89), (89, 0, 0, 1));
+        assert_eq!(written("movie", 90), (0, 1, 1, 0));
+        assert_eq!(written("series", 95), (95, 0, 0, 1), "an episode's end is the facade's to tell");
     }
 }

@@ -394,16 +394,17 @@ impl CollectionView {
     /// declared. A rail with nothing in it is not drawn, and an id this build
     /// does not have is skipped.
     fn watch_home_rails(&self, all: &[&CollectionGame]) -> Vec<Shelf> {
+        let started = self.watch_started(all);
         let wanted = heronite_watch::settings::read(&self.app_paths).home_rails;
         let marked: Vec<(&str, &str)> =
             all.iter().filter_map(|game| Some((crate::fork::watch::sources::rail_marker(game)?, game.key.as_str()))).collect();
         let mut shelves = Vec::new();
         for id in &wanted {
             if let Some(provider) = id.strip_prefix("continue:") {
-                let resumed = all
+                let resumed = started
                     .iter()
                     .copied()
-                    .filter(|game| game.runner == provider && game.last_played.is_some())
+                    .filter(|game| game.runner == provider)
                     .map(|game| (game.runner.as_str(), game.source_label, game.last_played.as_deref().unwrap_or_default(), game));
                 for (kind, title, games) in continue_groups(resumed) {
                     shelves.push(shelf(kind, title, by_last_played(games)));
@@ -422,6 +423,15 @@ impl CollectionView {
         // no title here takes no room.
         shelves.extend(self.ext_watch_shelves(all));
         shelves
+    }
+
+    /// The titles Continue watching lists: started, with something left to play.
+    /// A finished film, or a series with no other episode out, is not one.
+    fn watch_started<'a>(&self, all: &[&'a CollectionGame]) -> Vec<&'a CollectionGame> {
+        let played: Vec<&CollectionGame> = all.iter().copied().filter(|game| game.last_played.is_some()).collect();
+        let titles: Vec<_> = played.iter().map(|game| heronite_watch::library::title_of_game(game)).collect();
+        let left = heronite_watch::continuing::continuing(&self.app_paths, titles.iter());
+        played.into_iter().filter(|game| left.contains(crate::fork::watch::sources::id(game))).collect()
     }
 
     /// The extension shelves the Watch home draws: a theme's own, in its order,
@@ -480,10 +490,9 @@ impl CollectionView {
         // Continue watching, one rail per provider: several providers (Stremio
         // today, others later) each continue their own titles, so they are not
         // merged into one list.
-        let resumed = all
-            .iter()
-            .copied()
-            .filter(|game| game.last_played.is_some())
+        let resumed = self
+            .watch_started(&all)
+            .into_iter()
             .map(|game| (game.runner.as_str(), game.source_label, game.last_played.as_deref().unwrap_or_default(), game));
         for (kind, title, games) in continue_groups(resumed) {
             shelves.push(shelf(kind, title, by_last_played(games)));

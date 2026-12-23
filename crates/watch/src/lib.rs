@@ -10,6 +10,7 @@ pub mod anilist_sign_in;
 mod anime_adapters;
 pub mod catalog;
 pub mod collections;
+pub mod continuing;
 pub mod games_library;
 pub mod import;
 pub mod library;

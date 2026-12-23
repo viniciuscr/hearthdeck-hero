@@ -69,7 +69,15 @@ page):
 
 1. **Continue watching** — one rail per provider that has progress, the one
    watched most recently first; it says the provider's name when more than one
-   provider has progress.
+   provider has progress. It lists what has **something left to play**
+   (`heronite_watch::continuing`, 2026-12-23; it used to list whatever had a
+   last-watched date): a film leaves at its credits (90 %, Stremio's threshold,
+   which is also where a play stops resuming) or when marked watched; a series
+   leaves when no unwatched episode is out after the last one watched, and comes
+   back when one airs. The episodes are the details cache's, so a series nobody
+   has opened here stays. A play that ends tells the account the same: a film's
+   position is cleared and marked watched there, a series moves to its next
+   episode. A mark made by hand is not sent to the account.
 2. **Watchlist** — the local list.
 3. **Favourites** — the local list.
 
