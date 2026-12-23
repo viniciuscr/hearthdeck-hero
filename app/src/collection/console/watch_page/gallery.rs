@@ -14,7 +14,7 @@ use super::{grid_in, GRID_EDGE, RAIL_GAP, RAIL_ROW_GAP};
 use crate::collection::watch_playback::Pane;
 use crate::collection::CollectionView;
 use crate::console::kit::{self, u};
-use crate::console::pointer::{self, Clickable};
+use crate::console::pointer::Clickable;
 use crate::console::{hint, motion, Btn, Pad};
 use crate::icons::Icon;
 use crate::theme;
@@ -39,7 +39,7 @@ pub(super) fn beside(at: usize, len: usize, forward: bool) -> usize {
 impl CollectionView {
     /// The Images card: every still the source knows, in rows that fill the
     /// card. A press (or a click) on one opens it over the window.
-    pub(super) fn watch_gallery(&mut self, images: &[String], room: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn watch_gallery(&mut self, images: &[String], room: f32) -> AnyElement {
         let shape = grid_in(room, PICTURE_W);
         let focus = self.watch_rail_focus(images.len());
         let on_card = self.watch_pane() == Pane::Card;
@@ -56,7 +56,7 @@ impl CollectionView {
             let mut line = div().flex_none().w(u(shape.line_w())).flex().gap(u(RAIL_GAP));
             for (in_row, url) in urls.iter().enumerate() {
                 let index = row * shape.columns + in_row;
-                line = line.child(self.watch_picture(index, url, shape.tile, on_card && index == focus, cx));
+                line = line.child(self.watch_picture(index, url, shape.tile, on_card && index == focus));
             }
             grid = grid.child(line);
         }
@@ -65,7 +65,7 @@ impl CollectionView {
 
     /// One still of the grid at `w` design px, 16:9, framed like the games'
     /// screenshots while the pad is on it.
-    fn watch_picture(&mut self, index: usize, url: &str, w: f32, focused: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn watch_picture(&mut self, index: usize, url: &str, w: f32, focused: bool) -> Stateful<Div> {
         let h = w * 9. / 16.;
         let still = self.episode_still(url, w, h, kit::scale());
         div()
@@ -80,23 +80,17 @@ impl CollectionView {
             .border_color(if focused { theme::console_focus().into() } else { transparent_black() })
             .when(focused, |d| d.shadow(kit::shadow(0.5, 8., 24.)))
             .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, self.watch_card_click(index, cx))
+            .on_mouse_down(MouseButton::Left, self.watch_card_click(index))
             .children(still.map(|still| img(still).size_full().rounded(u(9.)).object_fit(ObjectFit::Cover)))
     }
 
     /// A click on card `index` of the grid on screen: the pad's focus goes there
     /// and A is pressed, so a click opens exactly what the press would.
-    pub(super) fn watch_card_click(
-        &self,
-        index: usize,
-        cx: &mut Context<Self>,
-    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
-        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-            cx.stop_propagation();
+    pub(super) fn watch_card_click(&self, index: usize) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+        self.console_click(move |this, window, cx| {
             this.watch_focus_pane(Pane::Card);
             this.watch_set_rail(index);
-            pointer::press([Pad::A], window, cx);
-            cx.notify();
+            this.console_pad(Pad::A, window, cx);
         })
     }
 
@@ -213,6 +207,8 @@ impl CollectionView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // `gpui_kit::*` brings gpui's `test` macro into scope.
+    use core::prelude::v1::test;
 
     #[test]
     fn the_viewer_walks_the_stills_around_the_ends() {

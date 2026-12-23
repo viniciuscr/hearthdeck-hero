@@ -519,9 +519,9 @@ impl CollectionView {
                 let list = self.watch_streams_nav().render("console-watch-streams", &rows, focused);
                 list.flex_1().min_h_0().into_any_element()
             }
-            DetailTab::Images => self.watch_gallery(images, room, cx),
-            DetailTab::Community => self.watch_rail(Rail::Community, details.as_deref(), room, window, cx),
-            DetailTab::Similar => self.watch_rail(Rail::Similar, details.as_deref(), room, window, cx),
+            DetailTab::Images => self.watch_gallery(images, room),
+            DetailTab::Community => self.watch_rail(Rail::Community, details.as_deref(), room, window),
+            DetailTab::Similar => self.watch_rail(Rail::Similar, details.as_deref(), room, window),
         };
 
         // Each arrangement assembles the same pieces its own way: the title and
@@ -706,7 +706,7 @@ impl CollectionView {
 
     /// One of the page's two rails: the cards a source's list holds, with the pad
     /// on one of them. An empty list says so instead of drawing nothing.
-    fn watch_rail(&mut self, rail: Rail, details: Option<&TitleDetails>, room: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn watch_rail(&mut self, rail: Rail, details: Option<&TitleDetails>, room: f32, window: &Window) -> AnyElement {
         let items = details.map_or(&[][..], |details| details.rail(rail));
         if items.is_empty() {
             let (title, hint) = match rail {
@@ -795,7 +795,7 @@ impl CollectionView {
                         .w(u(tile_w))
                         .h(u(tile_h + name_room))
                         .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, self.watch_card_click(index, cx))
+                        .on_mouse_down(MouseButton::Left, self.watch_card_click(index))
                         .child(face)
                         .children(name)
                         .into_any_element(),

@@ -2417,8 +2417,8 @@ mod tests {
         assert!(simkl.account && simkl.metadata && simkl.catalog && !simkl.media, "a tracker that also lists and describes titles");
         assert_eq!(
             capabilities(simkl),
-            format!("{} \u{b7} {} \u{b7} {}", tr!("Catalogs"), tr!("Metadata"), tr!("Account")),
-            "it lists titles, describes them and holds an account"
+            format!("{} \u{b7} {} \u{b7} {} \u{b7} {}", tr!("Catalogs"), tr!("Metadata"), tr!("Rails"), tr!("Account")),
+            "it lists titles, describes them, has a Home rail and holds an account"
         );
         let ids: Vec<&str> = all.iter().map(|provider| provider.id.as_str()).collect();
         // The Accounts page: the streaming service, TMDB's session and Simkl's
