@@ -1158,6 +1158,16 @@ fn session_of(watch: &RemoteWatch, key: &str, view: &TrackedView, provider: &str
     }
 }
 
+/// Dates an imported watch `at` when that is earlier than what it says, or it says
+/// nothing: a service told of it later holds the day it was told. Says whether it did.
+fn date_from(session: &mut WatchSession, at: DateTime<Utc>) -> bool {
+    let earlier = at < session.started_at || (session.undated && session.imported_at != Some(at));
+    if earlier {
+        (session.started_at, session.ended_at, session.undated) = (at, at, false);
+    }
+    earlier
+}
+
 /// What a pull tells the history: one session per watched fact, once.
 struct Notes<'a> {
     provider: &'a str,
@@ -1213,7 +1223,12 @@ impl<'a> Notes<'a> {
             if let Some((first, rest)) = bare.split_first() {
                 gone.extend(rest);
                 known.retain(|index| !rest.contains(index));
+                // The date kept may be another service's, and the older one.
+                let kept = bare.iter().map(|index| history[*index].started_at).filter(|at| at.year() > 1970).min();
                 history[*first] = played.clone();
+                if let Some(at) = kept {
+                    date_from(&mut history[*first], at);
+                }
                 added += 1;
                 changed = true;
                 continue;
@@ -1231,6 +1246,7 @@ impl<'a> Notes<'a> {
                     session.known_by.push(self.provider.to_owned());
                     changed = true;
                 }
+                changed |= session.imported() && !played.undated && date_from(session, played.started_at);
                 if session.imported() && session.duration_ms == 0 && played.duration_ms > 0 {
                     session.duration_ms = played.duration_ms;
                     changed = true;
@@ -2599,6 +2615,30 @@ mod tests {
             }
             apply_http(&app, "simkl", &simkl, &List);
         }
+    }
+
+    #[test]
+    fn the_earliest_date_any_service_has_is_the_one_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let app = app(root.path());
+        let on = |year| {
+            let at: DateTime<Utc> = format!("{year}-06-15T12:00:00Z").parse().unwrap();
+            Pulled { watches: vec![RemoteWatch { at: Some(at), ..watch("tt9") }], ..Default::default() }
+        };
+        for (provider, year, kept) in [("simkl", 2026, 2026), ("mal", 2014, 2014), ("simkl", 2026, 2014)] {
+            apply(&app, provider, &on(year), None, &BTreeMap::new()).unwrap();
+            let history = sessions::read(&app).sessions;
+            assert_eq!((history.len(), history[0].started_at.year()), (1, kept));
+        }
+        // One an older build kept without its origin, too.
+        sessions::change(&app, |history| {
+            (history[0].duration_ms, history[0].imported_at, history[0].known_by) = (0, None, Vec::new());
+            true
+        })
+        .unwrap();
+        apply(&app, "simkl", &on(2026), None, &BTreeMap::new()).unwrap();
+        let history = sessions::read(&app).sessions;
+        assert_eq!((history.len(), history[0].started_at.year(), history[0].seconds()), (1, 2014, 6000.));
     }
 
     #[test]

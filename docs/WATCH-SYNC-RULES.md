@@ -141,7 +141,7 @@ on_remote_watched(t, minutes) {
     match session(canon(t)) {
         None       => add { imported_at: now, duration: minutes, known_by: [provider] },
         bare       => replace,                          // from before lengths were kept
-        Some(s)    => s.known_by += provider,           // no second one
+        Some(s)    => s.known_by += provider,           // no second one; the earliest date stays
     }
 }
 ```
@@ -152,9 +152,13 @@ others are `undated`.
 ### The recap
 
 An imported watch counts by its length. It is in no figure that needs a clock (hours
-of the day, early/evening, longest session). `undated` ones, and those of a day
-holding more than 16 h of imports (a library typed in one afternoon), are only in
-**All**: in its total and titles, on no day or bar. `Recap::undated` says how many.
+of the day, early/evening, longest session). How far its date is believed:
+
+- **a title with more than 8 h on one day** was ticked whole: no date. It is only in
+  the total and titles of **All**, like an `undated` one; `Recap::undated` says how many;
+- **a day still over 16 h without those** was a library typed in: its watches are on
+  the year's bar of **All** and on no day, so in no streak, busiest day or shorter window;
+- anything else is on its day.
 
 ### From one service to the others
 
