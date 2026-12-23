@@ -152,7 +152,18 @@ impl CollectionView {
         self.watch.jobs.rails_checked_at = Some(Instant::now());
         let app = self.app_paths.clone();
         cx.spawn(async move |this, cx| {
-            let wrote = cx.background_spawn(async move { heronite_watch::library::refresh_if_due(&app) }).await;
+            let wrote = cx
+                .background_spawn(async move {
+                    let refreshed = heronite_watch::library::refresh_if_due(&app);
+                    // An anime season watched to its end: the next one joins the
+                    // library, for Continue watching to list.
+                    let brought = heronite_watch::continuing::bring_next_seasons(&app).unwrap_or_else(|error| {
+                        log::warn!("watch continuing: {error:#}");
+                        false
+                    });
+                    refreshed.map(|wrote| wrote || brought)
+                })
+                .await;
             this.update(cx, |this, cx| {
                 this.watch.jobs.rails_running = false;
                 match wrote {

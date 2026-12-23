@@ -404,10 +404,10 @@ impl CollectionView {
                 let resumed = started
                     .iter()
                     .copied()
-                    .filter(|game| game.runner == provider)
-                    .map(|game| (game.runner.as_str(), game.source_label, game.last_played.as_deref().unwrap_or_default(), game));
+                    .filter(|(_, game)| game.runner == provider)
+                    .map(|(when, game)| (game.runner.as_str(), game.source_label, when, game));
                 for (kind, title, games) in continue_groups(resumed) {
-                    shelves.push(shelf(kind, title, by_last_played(games)));
+                    shelves.push(shelf(kind, title, games));
                 }
                 continue;
             }
@@ -425,13 +425,19 @@ impl CollectionView {
         shelves
     }
 
-    /// The titles Continue watching lists: started, with something left to play.
-    /// A finished film, or a series with no other episode out, is not one.
-    fn watch_started<'a>(&self, all: &[&'a CollectionGame]) -> Vec<&'a CollectionGame> {
+    /// The titles Continue watching lists, the last played first, each with when:
+    /// started, with something left to play. An anime season watched to its end
+    /// gives its place, and its time, to the show's next one.
+    fn watch_started<'a>(&self, all: &[&'a CollectionGame]) -> Vec<(&'a str, &'a CollectionGame)> {
+        use crate::fork::watch::sources::id;
         let played: Vec<&CollectionGame> = all.iter().copied().filter(|game| game.last_played.is_some()).collect();
         let titles: Vec<_> = played.iter().map(|game| heronite_watch::library::title_of_game(game)).collect();
-        let left = heronite_watch::continuing::continuing(&self.app_paths, titles.iter());
-        played.into_iter().filter(|game| left.contains(crate::fork::watch::sources::id(game))).collect()
+        let listed = heronite_watch::continuing::continuing(&self.app_paths, &titles);
+        let when: HashMap<&str, &str> = played.iter().map(|game| (id(game), game.last_played.as_deref().unwrap_or_default())).collect();
+        let mut started: Vec<(&str, &CollectionGame)> =
+            all.iter().filter_map(|game| Some((when.get(listed.get(id(game))?.as_str()).copied().unwrap_or_default(), *game))).collect();
+        started.sort_by(|a, b| b.0.cmp(a.0).then_with(|| heronite_data::organize::title_order(a.1, b.1)));
+        started
     }
 
     /// The extension shelves the Watch home draws: a theme's own, in its order,
@@ -490,12 +496,9 @@ impl CollectionView {
         // Continue watching, one rail per provider: several providers (Stremio
         // today, others later) each continue their own titles, so they are not
         // merged into one list.
-        let resumed = self
-            .watch_started(&all)
-            .into_iter()
-            .map(|game| (game.runner.as_str(), game.source_label, game.last_played.as_deref().unwrap_or_default(), game));
+        let resumed = self.watch_started(&all).into_iter().map(|(when, game)| (game.runner.as_str(), game.source_label, when, game));
         for (kind, title, games) in continue_groups(resumed) {
-            shelves.push(shelf(kind, title, by_last_played(games)));
+            shelves.push(shelf(kind, title, games));
         }
 
         // The two flags: the shelf's snapshots, resolved against this library. A

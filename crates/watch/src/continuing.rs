@@ -6,30 +6,115 @@
 //! are the ones the details cache holds: nothing here goes to the network, and a
 //! series whose episodes nobody has loaded stays rather than leaving on a guess.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+use anyhow::Result;
 use chrono::{DateTime, Utc};
 use heronite_data::paths::AppPaths;
-use heronite_watch_core::metadata::{Episode, TitleDetails, TitleRef};
+use heronite_watch_core::metadata::{Episode, Related, SeasonEntry, TitleDetails, TitleRef};
 pub use heronite_watch_core::progress::ended;
 use heronite_watch_core::title::Title;
 use heronite_watch_core::types::MovieProgress;
 
 use crate::progress::LocalProgress;
 
-/// The ids of `titles` that Continue watching lists.
-pub fn continuing<'a>(app: &AppPaths, titles: impl Iterator<Item = &'a Title>) -> HashSet<String> {
+/// What Continue watching lists of `titles`: each id, with the id of the title
+/// whose play put it there. That is the title itself, or the season just watched
+/// when the show's next one is what is left.
+pub fn continuing(app: &AppPaths, titles: &[Title]) -> HashMap<String, String> {
     let local = LocalProgress::read(app);
     let now = Utc::now();
-    titles
-        .filter(|title| {
-            let provider = title.providers.iter().next().map(|provider| provider.as_str()).unwrap_or_default();
-            let record = title.providers.iter().find_map(|provider| local.for_title(provider.as_str(), title.key.id.as_str()));
-            let details = || details_of(app, provider, title.key.id.as_str(), title.key.kind.as_str());
-            continues(title, record, details, now)
-        })
-        .map(|title| title.key.id.as_str().to_owned())
-        .collect()
+    let mut listed = HashMap::new();
+    for title in titles {
+        let id = title.key.id.as_str();
+        let provider = title.providers.iter().next().map(|provider| provider.as_str()).unwrap_or_default();
+        let details = || details_of(app, provider, id, title.key.kind.as_str());
+        if continues(title, record_of(&local, title), details, now) {
+            listed.insert(id.to_owned(), id.to_owned());
+        }
+    }
+    for (watched, card) in seasons_after(app, titles, &local) {
+        if details_of_card(app, &card).is_some_and(|details| has_aired(&details, now)) {
+            listed.insert(card.id, watched);
+        }
+    }
+    listed
+}
+
+/// How many seasons one pass asks the sources about.
+const ASKED_AT_ONCE: usize = 6;
+
+/// Puts the season after each one watched to its end in the library, once it is
+/// out, so [`continuing`] has a title to list. `Ok(true)` when one was added.
+///
+/// Network work, for a season this machine has not read: never on the UI thread.
+pub fn bring_next_seasons(app: &AppPaths) -> Result<bool> {
+    let titles = heronite_watch_state::collection::titles(&app.cache.join(heronite_watch_state::collection::ROOT));
+    let held: HashSet<&str> = titles.iter().map(|title| title.key.id.as_str()).collect();
+    let started: Vec<Title> = titles.iter().filter(|title| title.watched.is_some()).cloned().collect();
+    let mut asked = 0;
+    let mut added = false;
+    for (_, card) in seasons_after(app, &started, &LocalProgress::read(app)) {
+        let Some(reference) = reference_of(&card) else { continue };
+        let details = match crate::metadata::kept(app, &reference) {
+            Some((details, true)) => Some(details),
+            _ if asked == ASKED_AT_ONCE => continue,
+            _ => {
+                asked += 1;
+                crate::metadata::details(app, &reference).unwrap_or_else(|error| {
+                    log::warn!("watch continuing: {} could not be asked: {error:#}", card.id);
+                    None
+                })
+            }
+        };
+        if !held.contains(card.id.as_str()) && details.is_some_and(|details| has_aired(&details, Utc::now())) {
+            added |= crate::catalog::adopt_related(app, &card)?;
+        }
+    }
+    Ok(added)
+}
+
+/// The season after each of `titles` that was watched to its end, with the id of
+/// the one watched. A season already started is not one: it is listed, or not, for
+/// itself.
+fn seasons_after(app: &AppPaths, titles: &[Title], local: &LocalProgress) -> Vec<(String, Related)> {
+    let started: HashSet<&str> = titles.iter().map(|title| title.key.id.as_str()).collect();
+    let after = |title: &Title| {
+        let id = title.key.id.as_str();
+        let record = record_of(local, title).filter(|_| title.key.kind.as_str() == "series")?;
+        let details = details_of(app, title.providers.iter().next()?.as_str(), id, "series")?;
+        let next = season_after(&details.entries, id).filter(|_| caught_up(record, &details))?;
+        let new = next.card.kind == "series" && !started.contains(next.card.id.as_str());
+        new.then(|| (id.to_owned(), next.card.clone()))
+    };
+    titles.iter().filter_map(after).collect()
+}
+
+/// The season after `id` in its show, when each is a title of its own.
+pub fn season_after<'a>(entries: &'a [SeasonEntry], id: &str) -> Option<&'a SeasonEntry> {
+    let here = entries.iter().position(|entry| entry.card.id == id)?;
+    entries.get(here + 1)
+}
+
+/// Whether an episode is out. A list without one date says nothing about it, so
+/// an announced season is not taken for one to watch.
+fn has_aired(details: &TitleDetails, now: DateTime<Utc>) -> bool {
+    details.episodes.iter().any(|episode| episode.released.as_deref().is_some_and(|date| !date.trim().is_empty()) && is_out(episode, now))
+}
+
+fn record_of<'a>(local: &'a LocalProgress, title: &Title) -> Option<&'a MovieProgress> {
+    title.providers.iter().find_map(|provider| local.for_title(provider.as_str(), title.key.id.as_str()))
+}
+
+/// What a season's details are kept under: the title its card becomes.
+fn reference_of(card: &Related) -> Option<TitleRef> {
+    let title = crate::metadata::related_title(card);
+    let provider = title.providers.first()?;
+    Some(TitleRef::new(provider.as_str(), &card.id, &card.kind).named(&card.name, card.year.as_deref()))
+}
+
+fn details_of_card(app: &AppPaths, card: &Related) -> Option<TitleDetails> {
+    crate::metadata::kept(app, &reference_of(card)?).map(|(details, _)| details)
 }
 
 fn details_of(app: &AppPaths, provider: &str, id: &str, kind: &str) -> Option<TitleDetails> {
@@ -240,6 +325,64 @@ mod tests {
         let half = EpisodeProgress { position_ms: HOUR / 2, duration_ms: HOUR, season: Some(1), number: Some(2), ..Default::default() };
         stopped.episodes.insert("tt1:1:2".into(), half);
         assert_eq!(opens(&stopped), (at(2), false));
+    }
+
+    #[test]
+    fn a_watched_season_gives_its_place_to_the_next_once_it_airs() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppPaths::for_data(&heronite_data::DataPaths::at(dir.path().to_path_buf()));
+        let provider = ProviderId::declared("stremio");
+        let root = app.cache.join(heronite_watch_state::collection::ROOT);
+        let entry = |season: u32| SeasonEntry {
+            season,
+            card: Related {
+                id: format!("anilist:{season}"),
+                kind: "series".into(),
+                name: format!("Season {season}"),
+                ..Related::default()
+            },
+            ..SeasonEntry::default()
+        };
+        let keep = |id: &str, dates: &[&str]| {
+            let details = TitleDetails { entries: vec![entry(1), entry(2)], ..episodes(dates).unwrap() };
+            let cache = app.cache.join(heronite_watch_state::details::ROOT);
+            let reference = TitleRef::new("stremio", id, "series");
+            heronite_watch_state::details::write(&cache, &reference, &crate::metadata::sources_key(&app), &details, Utc::now()).unwrap();
+        };
+        let first = Title { watched: title("series", now(), HOUR).watched, ..crate::metadata::related_title(&entry(1).card) };
+        assert!(first.providers.contains(&provider));
+        heronite_watch_state::collection::adopt(&root, &first, heronite_watch_core::title::RailMark::feed("anilist", "opened")).unwrap();
+        let record = MovieProgress { id: "anilist:1".into(), provider: "stremio".into(), ..show(&[1, 2], 2) };
+        heronite_watch_state::store::update_movies(&app, |movies| {
+            heronite_watch_state::store::upsert_progress(movies, record);
+            Ok(())
+        })
+        .unwrap();
+        let listed = || continuing(&app, std::slice::from_ref(&first));
+
+        keep("anilist:1", &["2025-01-01", "2025-01-08"]);
+        keep("anilist:2", &["2999-01-01"]);
+        assert!(!bring_next_seasons(&app).unwrap(), "announced, not out");
+        assert!(listed().is_empty());
+
+        keep("anilist:2", &["2026-01-01", "2999-01-08"]);
+        assert!(bring_next_seasons(&app).unwrap());
+        assert!(!bring_next_seasons(&app).unwrap(), "once");
+        assert!(heronite_watch_state::collection::titles(&root).iter().any(|title| title.key.id.as_str() == "anilist:2"));
+        assert_eq!(listed(), HashMap::from([("anilist:2".to_owned(), "anilist:1".to_owned())]), "in the place of the first");
+
+        let second = Title { watched: first.watched.clone(), ..crate::metadata::related_title(&entry(2).card) };
+        let both = continuing(&app, &[first.clone(), second]);
+        assert!(!both.values().any(|from| from == "anilist:1"), "once started it is there for itself: {both:?}");
+    }
+
+    #[test]
+    fn the_season_after_the_last_one_is_none() {
+        let entry = |id: &str| SeasonEntry { card: Related { id: id.into(), ..Related::default() }, ..SeasonEntry::default() };
+        let show = [entry("anilist:1"), entry("anilist:2")];
+        assert_eq!(season_after(&show, "anilist:1").map(|next| next.card.id.as_str()), Some("anilist:2"));
+        assert_eq!(season_after(&show, "anilist:2"), None);
+        assert_eq!(season_after(&show, "anilist:9"), None, "another show's");
     }
 
     #[test]

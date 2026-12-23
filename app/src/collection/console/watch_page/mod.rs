@@ -31,7 +31,8 @@ use heronite_data::text::DateLocale;
 use heronite_data::CollectionGame;
 use heronite_i18n::tr;
 use heronite_images::{ImageRef, Variant};
-use heronite_watch::metadata::{Rail, Related, SeasonEntry, TitleDetails};
+use heronite_watch::continuing::season_after;
+use heronite_watch::metadata::{Rail, Related, TitleDetails};
 use heronite_watch::progress::WatchedState;
 
 mod engine;
@@ -304,12 +305,6 @@ const NEXT_SEASON: &str = "next-season";
 
 /// The switch that starts the next episode by itself, the one Settings has.
 const AUTOPLAY: &str = "autoplay-next";
-
-/// The season after `id` in its show, when each is a title of its own.
-fn season_after<'a>(entries: &'a [SeasonEntry], id: &str) -> Option<&'a SeasonEntry> {
-    let here = entries.iter().position(|entry| entry.card.id == id)?;
-    entries.get(here + 1)
-}
 
 /// The wheel and the right stick over a list: they move it a row, as ↑ ↓ do.
 fn as_row_step(pad: Pad) -> Pad {
@@ -1908,15 +1903,6 @@ mod tests {
         assert_eq!(episode_code(&first, true), "Episode 1", "the page's own Season row says which season");
         assert_eq!(season_label(3, None), "Season 3");
         assert_eq!(season_label(3, Some(2)), "Season 3 \u{b7} Part 2");
-    }
-
-    #[test]
-    fn the_season_after_the_last_one_is_none() {
-        let entry = |id: &str| SeasonEntry { card: Related { id: id.into(), ..Related::default() }, ..SeasonEntry::default() };
-        let show = [entry("anilist:1"), entry("anilist:2")];
-        assert_eq!(season_after(&show, "anilist:1").map(|next| next.card.id.as_str()), Some("anilist:2"));
-        assert_eq!(season_after(&show, "anilist:2"), None);
-        assert_eq!(season_after(&show, "anilist:9"), None, "another show's");
     }
 
     #[test]

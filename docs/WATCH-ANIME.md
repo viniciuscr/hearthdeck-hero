@@ -376,6 +376,8 @@ Built (fork/main, 2026-12-06/07; anime metadata and rails added 2026-12-20):
   elsewhere. When an episode ends, the page goes on to the next with the pad on
   Play. Once everything out is watched, an anime whose
   show has another season gets a **Next: Season N** row, which opens it.
+  In Continue watching that season takes the watched one's place once an episode
+  of it has aired (`continuing::bring_next_seasons`, in the rails job).
 - **2026-12-23 — autoplay:** off by default; one switch, in Settings → Watch and
   on a series' page. The next episode counts down for 8 seconds on the launch
   screen, and B calls it off. After four in a row it waits for Play. A season
@@ -383,8 +385,6 @@ Built (fork/main, 2026-12-06/07; anime metadata and rails added 2026-12-20):
 
 Left:
 
-- **Seasons, still open:** a finished season leaves Continue watching even when
-  the show has a next one: the rail knows titles, not shows.
 - **Anime source map — the gaps still open:**
   - **AniList metadata** could still carry its streaming episodes. (Its licensed
     services are the page's "Where to watch" row, as text.)
