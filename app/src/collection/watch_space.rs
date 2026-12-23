@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::prelude::*;
 use heronite_data::Library;
+use heronite_i18n::tr;
 
 use super::{watch_catalog, watch_loading, watch_playback, watch_service, CollectionView, Space};
 
@@ -128,6 +129,20 @@ impl CollectionView {
             }
         })
         .detach();
+    }
+
+    /// Whether "Update metadata" is refused because Watch is on screen; says
+    /// where a title's details come from instead.
+    pub(super) fn watch_refuses_game_metadata(&mut self, cx: &mut Context<Self>) -> bool {
+        let refused = self.space == Space::Watch;
+        if refused {
+            self.show_toast(
+                tr!("Films and series get their details from Settings → Watch → Sources, not from the game sources."),
+                false,
+                cx,
+            );
+        }
+        refused
     }
 
     /// Asks the sources for the rails when they are due, and reloads the library

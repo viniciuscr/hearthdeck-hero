@@ -204,9 +204,21 @@ const SEAMS: &[Seam] = &[
     },
     Seam {
         file: "app/src/collection/context_menu.rs",
-        register: &["F-022"],
-        sites: &["capabilities().install"],
+        register: &["F-022", "F-032"],
+        sites: &["capabilities().install", "capabilities().manage.then_some(meta)"],
         why: "the desktop context menu offers no install or manage verbs for a film",
+    },
+    Seam {
+        file: "app/src/collection/dock.rs",
+        register: &["F-032"],
+        sites: &["self.space.capabilities().manage.then("],
+        why: "a selection of films offers no game metadata",
+    },
+    Seam {
+        file: "app/src/collection/metadata_ui.rs",
+        register: &["F-032"],
+        sites: &["Fork-Seam: F-032", "watch_refuses_game_metadata"],
+        why: "\"Update metadata\" never sends films to the game sources",
     },
     Seam {
         file: "app/src/collection/nav_tabs.rs",
@@ -255,12 +267,6 @@ const SEAMS: &[Seam] = &[
         register: &["F-012"],
         sites: &["Pad::L3 | Pad::R3 => Some(Sound::Confirm)"],
         why: "a stick click confirms like every other press",
-    },
-    Seam {
-        file: "crates/platform/src/controllers.rs",
-        register: &["F-012"],
-        sites: &["    LeftStick,", "    RightStick,"],
-        why: "every controller backend knows the two stick buttons",
     },
 ];
 

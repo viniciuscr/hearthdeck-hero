@@ -331,14 +331,17 @@ impl CollectionView {
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.batch_hide(cx))),
             )
-            .child(self.dock_pop_button(
-                DockPop::Metadata,
-                "dock-meta",
-                Icon::CloudDownload,
-                label(tr!("Metadata")).map_or_else(|| div().into_any_element(), |l| l.into_any_element()),
-                &games,
-                cx,
-            ))
+            // Fork (F-032): the game sources know no films.
+            .children(self.space.capabilities().manage.then(|| {
+                self.dock_pop_button(
+                    DockPop::Metadata,
+                    "dock-meta",
+                    Icon::CloudDownload,
+                    label(tr!("Metadata")).map_or_else(|| div().into_any_element(), |l| l.into_any_element()),
+                    &games,
+                    cx,
+                )
+            }))
             .child(
                 dock_button("dock-edit", Icon::Edit, label(tr!("Edit")), false)
                     .child(kbd("F3"))

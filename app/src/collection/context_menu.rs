@@ -373,7 +373,8 @@ impl CollectionView {
                 .on_hover(fold(None))
                 .on_click(cx.listener(|this, _, _, cx| this.batch_hide(cx))),
             )
-            .child(meta)
+            // Fork (F-032): the game sources know no films.
+            .children(self.space.capabilities().manage.then_some(meta))
             .child(
                 plain("cm-b-edit", Icon::Edit, tr!("Edit fields…"))
                     .child(div().flex_1())

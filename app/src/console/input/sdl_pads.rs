@@ -214,7 +214,6 @@ fn raw_event(ev: Event, settling: bool) -> Option<RawEvent> {
     })
 }
 
-/// Console mode has no use for the sticks pressed in.
 fn button(b: Button) -> Option<PadButton> {
     Some(match b {
         Button::South => PadButton::South,
@@ -232,7 +231,6 @@ fn button(b: Button) -> Option<PadButton> {
         Button::DPadDown => PadButton::Down,
         Button::DPadLeft => PadButton::Left,
         Button::DPadRight => PadButton::Right,
-        Button::LeftStick | Button::RightStick => return None,
     })
 }
 
@@ -280,7 +278,7 @@ mod tests {
         let axis = |axis, value| Event::Axis { pad: 3, axis, value };
         assert_eq!(raw_event(press(Button::Back, true), false), Some(RawEvent::Button(PadButton::Select, true)));
         assert_eq!(raw_event(press(Button::Guide, false), false), Some(RawEvent::Button(PadButton::Guide, false)));
-        assert_eq!(raw_event(press(Button::LeftStick, true), false), None, "console mode does not use L3");
+        assert_eq!(raw_event(press(Button::LeftStick, true), false), Some(RawEvent::Button(PadButton::LeftStick, true)));
         assert_eq!(raw_event(axis(Axis::RightTrigger, 0.9), false), Some(RawEvent::Trigger { right: true, value: 0.9 }));
         assert_eq!(raw_event(axis(Axis::LeftY, 1.0), false), Some(RawEvent::Axis(StickAxis::LeftY, 1.0)));
         let ps5 = PadInfo { pad: 3, name: "PS5 Controller".into(), vendor: 0x054c, product: 0x0ce6, xbox: false };

@@ -189,6 +189,7 @@
   "Time to binge": "Tiempo para maratón",
   "Titles": "Títulos",
   "titles": "títulos",
+  "Films and series get their details from Settings → Watch → Sources, not from the game sources.": "Las películas y series obtienen sus detalles de Ajustes → Watch → Fuentes, no de las fuentes de juegos.",
   "Titles and streams": "Títulos y streams",
   "TMDB": "TMDB",
   "TMDB needs this app's key, which the bootstrap sets (or a file in ~/.config/hearthdeck/tmdb-api-key).": "TMDB necesita la clave de esta app: la establece el bootstrap (o un archivo en ~/.config/hearthdeck/tmdb-api-key).",

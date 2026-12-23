@@ -208,6 +208,11 @@ impl CollectionView {
     ) -> Option<Entity<MetadataUpdate>> {
         self.context_menu = None;
         self.sel.pop = None;
+        // Fork-Seam: F-032 — the update asks game sources about every title of
+        // the library on screen, and saves the answers in the games' files.
+        if self.watch_refuses_game_metadata(cx) {
+            return None;
+        }
         let (Some(ctx), Some(mut games)) = (self.dialog_ctx(), self.update_games(selection)) else { return None };
         // Debug: HERONITE_DEBUG_WIZARD_LIMIT=n starts an update of the first
         // n games on screen at once (empty fields, every field and source).
