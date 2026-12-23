@@ -138,23 +138,25 @@ fn ask(http: &dyn Transport, addon: &Candidate, kind: &str, id: &str) -> Option<
     })
 }
 
-/// [`ask`]s every addon, [`AT_ONCE`] at a time, so a slow one does not hold back
-/// the others. The answers come in the order asked. It returns when all have
-/// answered, each request bounded by the transport's own timeout.
-fn ask_all(http: &dyn Transport, addons: &[Candidate], kind: &str, id: &str) -> Vec<Option<Vec<StreamChoice>>> {
+/// [`ask`]s every addon for every id, [`AT_ONCE`] at a time, so a slow one does
+/// not hold back the others. The answers come in the order asked: an addon's for
+/// each id, then the next addon's. It returns when all have answered, each
+/// request bounded by the transport's own timeout.
+fn ask_all(http: &dyn Transport, addons: &[Candidate], kind: &str, ids: &[String]) -> Vec<Option<Vec<StreamChoice>>> {
+    let asks: Vec<(&Candidate, &str)> = addons.iter().flat_map(|addon| ids.iter().map(move |id| (addon, id.as_str()))).collect();
     let next = AtomicUsize::new(0);
     let work = || {
         let mut done = Vec::new();
         loop {
             let index = next.fetch_add(1, Ordering::Relaxed);
-            let Some(addon) = addons.get(index) else {
+            let Some((addon, id)) = asks.get(index) else {
                 return done;
             };
             done.push((index, ask(http, addon, kind, id)));
         }
     };
     let mut answers: Vec<_> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..addons.len().min(AT_ONCE)).map(|_| scope.spawn(work)).collect();
+        let workers: Vec<_> = (0..asks.len().min(AT_ONCE)).map(|_| scope.spawn(work)).collect();
         workers.into_iter().flat_map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
     });
     answers.sort_by_key(|(index, _)| *index);
@@ -176,6 +178,11 @@ fn own_addons(ctx: &Ctx<'_>) -> Result<Vec<String>> {
         log::warn!("watch addons: the list of addons added by URL is not readable");
         Vec::new()
     }))
+}
+
+/// Whether two answers of one addon are the same stream.
+fn same_stream(a: &StreamChoice, b: &StreamChoice) -> bool {
+    a.addon == b.addon && a.url == b.url && a.info_hash == b.info_hash && a.file_idx == b.file_idx
 }
 
 /// Whether two transport URLs are one addon: the manifest address and the base
@@ -229,7 +236,7 @@ impl WatchProvider for Stremio {
         Ok(vec![Rail { catalog: CONTINUE_WATCHING, items: continue_watching(ctx, &endpoints)? }])
     }
 
-    fn streams(&self, ctx: &Ctx<'_>, kind: &str, id: &str) -> Result<Vec<StreamChoice>> {
+    fn streams_by(&self, ctx: &Ctx<'_>, kind: &str, ids: &[String]) -> Result<Vec<StreamChoice>> {
         let endpoints = Endpoints::default();
         endpoints.validate()?;
         // Two lists, asked the same way: the linked account's addons (when there
@@ -250,15 +257,21 @@ impl WatchProvider for Stremio {
             }
         }
 
-        let mut choices = Vec::new();
-        let mut sources = 0;
-        for mut streams in ask_all(ctx.http, &asked, kind, id).into_iter().flatten() {
-            sources += 1;
-            choices.append(&mut streams);
+        let mut choices: Vec<StreamChoice> = Vec::new();
+        let mut answers = 0;
+        let mut offered = 0;
+        for streams in ask_all(ctx.http, &asked, kind, ids).into_iter().flatten() {
+            answers += 1;
+            offered += streams.len();
+            for stream in streams {
+                // An addon that knows the title by two ids answers twice.
+                if ids.len() == 1 || !choices.iter().any(|known| same_stream(known, &stream)) {
+                    choices.push(stream);
+                }
+            }
         }
-        let offered = choices.len();
 
-        if sources == 0 {
+        if answers == 0 {
             // With nobody else to ask, the account's failure is the answer.
             if let Some(error) = account_error {
                 return Err(error);
@@ -268,7 +281,8 @@ impl WatchProvider for Stremio {
         choices.retain(StreamChoice::is_playable);
         // Why a search came back empty is the one thing a report about "no
         // stream" needs: what was asked, what answered, what the picker refused.
-        log::debug!("watch streams: {kind} {id}: {sources} addon(s) asked, {offered} stream(s) offered, {} playable", choices.len());
+        let id = ids.join(", ");
+        log::debug!("watch streams: {kind} {id}: {answers} answer(s), {offered} stream(s) offered, {} playable", choices.len());
         choices.sort_by(|a, b| {
             b.seeders
                 .unwrap_or(0)
@@ -293,7 +307,7 @@ impl WatchProvider for Stremio {
         let hash = stream.info_hash.as_deref().ok_or_else(|| anyhow!("This stream has nothing to play."))?;
         let server = StreamingServer::new(ctx.http, endpoints.streaming_server.clone())?;
         let base = server.base_url().context("The Stremio service is not running")?;
-        server.create(hash, &[]).context("The Stremio service refused the torrent")?;
+        server.create(hash, &stream.sources).context("The Stremio service refused the torrent")?;
         let url = StreamingServer::stream_url(&base, hash, stream.file_idx)?;
         Ok(ResolvedStream { url, origin: StreamOrigin::LocalService })
     }
@@ -411,6 +425,19 @@ mod tests {
         let choices = ask(&fake, &credentials, "movie").unwrap();
         assert_eq!(choices.len(), 1);
         assert_eq!(choices[0].addon, "Example Movies", "named by its manifest, never its URL");
+    }
+
+    #[test]
+    fn a_title_with_two_ids_is_asked_by_both_and_a_stream_is_listed_once() {
+        let fake = Fake::default();
+        let credentials = own(&["https://movies.example.invalid"]);
+        let ids = ["anilist:114129".to_owned(), "kitsu:43683".to_owned()];
+        let choices = Stremio.streams_by(&Ctx { http: &fake, credentials: &credentials }, "movie", &ids).unwrap();
+        assert_eq!(choices.len(), 1, "the same torrent under both ids");
+        let asked = fake.asked.lock().unwrap();
+        for id in &ids {
+            assert!(asked.iter().any(|path| path.ends_with(&format!("/stream/movie/{id}.json"))), "{id}: {asked:?}");
+        }
     }
 
     #[test]

@@ -112,7 +112,8 @@ pub fn streams(app: &AppPaths, provider: &str, kind: &str, id: &str) -> Result<V
     }
     // Addons are asked together, so the slowest is what the person waits for.
     let http = UreqTransport::with_limits(ADDON_WAIT, 8 << 20);
-    let answer = streams_with(&http, app, provider, kind, id);
+    let ids = crate::stream_ids::of(&UreqTransport::with_limits(IDS_WAIT, 8 << 20), kind, id);
+    let answer = streams_by(&http, app, provider, kind, &ids);
     match &answer {
         Ok(streams) if streams.is_empty() => log::warn!("watch streams: {provider}:{kind}:{id} — no stream"),
         Ok(streams) => log::info!("watch streams: {provider}:{kind}:{id} — {} stream(s)", streams.len()),
@@ -133,9 +134,13 @@ pub fn enabled(app: &AppPaths, provider: &str) -> Result<()> {
 
 /// [`streams`] with an injected transport, for tests.
 pub fn streams_with(http: &dyn Transport, app: &AppPaths, provider: &str, kind: &str, id: &str) -> Result<Vec<StreamChoice>> {
+    streams_by(http, app, provider, kind, &[id.to_owned()])
+}
+
+fn streams_by(http: &dyn Transport, app: &AppPaths, provider: &str, kind: &str, ids: &[String]) -> Result<Vec<StreamChoice>> {
     let credentials = StoreCredentials::new(app);
     let ctx = Ctx { http, credentials: &credentials };
-    registry::find(provider).ok_or_else(|| anyhow!("Unknown Watch provider: {provider}"))?.streams(&ctx, kind, id)
+    registry::find(provider).ok_or_else(|| anyhow!("Unknown Watch provider: {provider}"))?.streams_by(&ctx, kind, ids)
 }
 
 /// Plays `request` to the end (or until `stop`), then records the position.
@@ -218,6 +223,9 @@ fn play_url(
 
 /// How long one request to an addon may take.
 const ADDON_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// How long an anime's other ids may take: its own is asked without them.
+const IDS_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// How long a play waits for the account's position once its stream is resolved.
 /// Offline, the position kept here is enough.

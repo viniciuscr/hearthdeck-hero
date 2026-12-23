@@ -307,18 +307,7 @@ mod tests {
     use core::prelude::v1::test;
 
     fn wanted(key: &str, video: Option<&str>, index: usize) -> Wanted {
-        let stream = StreamChoice {
-            addon: String::new(),
-            name: None,
-            description: None,
-            url: None,
-            info_hash: None,
-            file_idx: None,
-            behavior_hints: Default::default(),
-            size_bytes: None,
-            seeders: None,
-        };
-        Wanted { key: key.into(), video: video.map(str::to_owned), index, stream }
+        Wanted { key: key.into(), video: video.map(str::to_owned), index, stream: StreamChoice::default() }
     }
 
     #[test]

@@ -1301,8 +1301,11 @@ Envelope, source `stremio-core`:
   a 404).
 - `addonCollectionGet` answers `{"result":{"addons":[…]}}`; the decoder also
   accepts a bare `result` array for older answers.
-- Ask each addon once (`stream/{type}/{id}.json`), name it by manifest id, and
-  keep only entries with a `url` or an `infoHash`.
+- Ask each addon once per id (`stream/{type}/{id}.json`), name it by manifest id,
+  and keep only entries with a `url` or an `infoHash`. A film or series has one id;
+  an anime is asked by its own, its Kitsu and its IMDb one (docs/WATCH-ANIME.md, D4),
+  and a stream an addon gives under two of them is listed once.
+- An entry's `sources` (its trackers) go to the streaming service's `peerSearch`.
 - Order by seeders, then size; the first entry is what Play starts when the
   person has not picked another.
 - An empty list is a valid answer. No stream addon at all is an error that

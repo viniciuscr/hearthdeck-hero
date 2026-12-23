@@ -4,12 +4,14 @@
 //! it answers for `kitsu:`, `anilist:`, `mal:` and `anidb:` ids, and for those
 //! alone. An IMDb title is never asked here, so turning the source on costs a
 //! film no extra request. Its episodes carry `kitsu:ID:EP` video ids with
-//! **absolute** numbers (and the IMDb season and episode beside them, which the
-//! protocol reader does not use yet): the id the person's own stream addons are
-//! asked for.
+//! **absolute** numbers, and the IMDb season and episode beside them: a stream
+//! addon may know either, so [`Kitsu::stream_ids`] gives both.
+
+use std::collections::HashMap;
 
 use anyhow::Result;
 use heronite_watch_addon::addon::AddonClient;
+use heronite_watch_core::http::Transport;
 use heronite_watch_core::metadata::{MetaCtx, MetaDescriptor, TitleDetails, TitleRef, WatchMetadataSource};
 
 /// Where Anime Kitsu lives. The source keeps its own copy of the host the
@@ -38,6 +40,27 @@ impl Kitsu {
     }
 }
 
+/// The other ids a stream addon may know an anime by.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StreamIds {
+    /// The title's own (`kitsu:43683`, `tt10766468`): what a film is asked by.
+    pub title: Vec<String>,
+    /// An episode's IMDb id (`tt2560140:3:13`) by its Kitsu one (`kitsu:41982:1`).
+    pub episodes: HashMap<String, String>,
+}
+
+impl Kitsu {
+    /// The ids the addon knows `id` (a title's, of an anime database) by. Empty
+    /// for a title it does not have.
+    pub fn stream_ids(&self, http: &dyn Transport, kind: &str, id: &str) -> Result<StreamIds> {
+        let Some(meta) = AddonClient::new(http, self.manifest)?.meta(kind, id)? else { return Ok(StreamIds::default()) };
+        let own = meta.id.filter(|id| id.starts_with("kitsu:"));
+        let imdb = meta.imdb_id.and_then(|id| Some(id.as_str()?.to_owned())).filter(|id| id.starts_with("tt"));
+        let episodes = meta.videos.into_iter().filter_map(|video| Some((video.id.clone()?, video.imdb_video_id()?))).collect();
+        Ok(StreamIds { title: own.into_iter().chain(imdb).collect(), episodes })
+    }
+}
+
 impl WatchMetadataSource for Kitsu {
     fn descriptor(&self) -> &MetaDescriptor {
         &DESCRIPTOR
@@ -57,7 +80,6 @@ impl WatchMetadataSource for Kitsu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heronite_watch_core::http::Transport;
     use std::sync::Mutex;
     use url::Url;
 
@@ -94,6 +116,14 @@ mod tests {
         assert_eq!(details.trailers.len(), 1, "the addon's trailers are read now");
         assert_eq!(details.trailers[0].url, "https://www.youtube.com/watch?v=CmTeYj2FmRc");
         assert_eq!(details.trailers[0].kind, "trailer");
+    }
+
+    #[test]
+    fn a_title_and_its_episodes_are_known_by_their_imdb_ids_too() {
+        let fake = Fake { seen: Mutex::new(Vec::new()) };
+        let ids = Kitsu::builtin().stream_ids(&fake, "series", "anilist:21").unwrap();
+        assert_eq!(ids.title, ["kitsu:12", "tt0388629"]);
+        assert_eq!(ids.episodes.get("kitsu:12:2").map(String::as_str), Some("tt0388629:1:2"));
     }
 
     #[test]

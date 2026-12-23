@@ -78,7 +78,14 @@ pub trait WatchProvider: Send + Sync {
     fn browse(&self, ctx: &Ctx<'_>) -> Result<Vec<Rail>>;
 
     /// The playable streams of one title, best first.
-    fn streams(&self, ctx: &Ctx<'_>, kind: &str, id: &str) -> Result<Vec<StreamChoice>>;
+    fn streams(&self, ctx: &Ctx<'_>, kind: &str, id: &str) -> Result<Vec<StreamChoice>> {
+        self.streams_by(ctx, kind, &[id.to_owned()])
+    }
+
+    /// [`streams`](Self::streams) of one title known by several `ids`: an anime
+    /// has one per database, and a source answers only for the ones it knows. A
+    /// stream found under two of them is listed once.
+    fn streams_by(&self, ctx: &Ctx<'_>, kind: &str, ids: &[String]) -> Result<Vec<StreamChoice>>;
 
     /// The URL the player opens for a picked stream, and where it points.
     fn resolve(&self, ctx: &Ctx<'_>, stream: &StreamChoice) -> Result<ResolvedStream>;

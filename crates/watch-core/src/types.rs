@@ -102,6 +102,10 @@ pub struct StreamChoice {
     pub info_hash: Option<String>,
     #[serde(default)]
     pub file_idx: Option<u16>,
+    /// Where the addon says the torrent's peers are (`tracker:udp://…`,
+    /// `dht:…`), as the streaming service takes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
     #[serde(default)]
     pub behavior_hints: Value,
     #[serde(default)]

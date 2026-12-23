@@ -24,6 +24,7 @@ pub mod service;
 pub mod simkl_adapter;
 pub mod simkl_sign_in;
 pub mod stats;
+mod stream_ids;
 pub mod tmdb_sign_in;
 pub mod trackers;
 mod turn;

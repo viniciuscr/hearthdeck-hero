@@ -155,6 +155,11 @@ is also the Stremio addon type the Anime Kitsu addon declares.
 
 - Anime streams come from the stream addons in the linked Stremio account. The
   app asks them for `kitsu:ID:EP` and plays what they answer.
+- An addon answers only for the ids it knows, so every ask goes out by all of the
+  title's (`crates/watch/src/stream_ids.rs`, 2026-12-23): a film by `anilist:N`,
+  `kitsu:ID` and `tt…`, an episode by `kitsu:ID:EP` and `tt…:season:episode`.
+  Anime Kitsu's meta names them in one request; without it the page's own id is
+  asked alone. Before, a film keyed `anilist:` found nothing.
 - The app ships no stream source, pre-configures nothing, and names or links
   none: not in Settings, errors, docs or fixtures. When nothing answers, the
   message says that no installed source has the episode, and nothing more.
@@ -329,8 +334,8 @@ Left:
 
 - **Anime source map — the gaps still open:**
   - **AniList metadata** could still carry characters and voice actors, staff,
-    tags, rankings (popularity/favourites), external links and streaming
-    episodes. They are in the same GraphQL schema and only need mapping to the
+    tags, rankings (popularity/favourites) and streaming episodes. (Its licensed
+    services are the page's "Where to watch" row since 2026-12-23, as text.) They are in the same GraphQL schema and only need mapping to the
     open `Fact`s or a later details section.
   - **MyAnimeList is not a metadata source yet.** Its v2 anime record
     (`GET /v2/anime/{id}?fields=…`, public with the app's client id in

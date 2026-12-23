@@ -182,6 +182,26 @@ pub struct MetaVideo {
     pub first_aired: Option<Value>,
     #[serde(default)]
     pub rating: Option<Value>,
+    /// The same episode as IMDb numbers it, where the addon numbers its own way
+    /// (Anime Kitsu): the show's id, and the season and episode there.
+    #[serde(rename = "imdb_id", default)]
+    pub imdb_id: Option<Value>,
+    #[serde(default)]
+    pub imdb_season: Option<Value>,
+    #[serde(default)]
+    pub imdb_episode: Option<Value>,
+}
+
+impl MetaVideo {
+    /// The episode's IMDb video id (`tt2560140:3:13`), when the addon names the
+    /// show, the season and the episode there. Loose values on purpose: one the
+    /// addon got wrong costs this id, never the episode.
+    pub fn imdb_video_id(&self) -> Option<String> {
+        let show = self.imdb_id.as_ref()?.as_str().filter(|id| id.starts_with("tt"))?;
+        let season = self.imdb_season.as_ref()?.as_u64()?;
+        let episode = self.imdb_episode.as_ref()?.as_u64().filter(|episode| *episode > 0)?;
+        Some(format!("{show}:{season}:{episode}"))
+    }
 }
 
 /// The addon protocol's `meta` object: what a `meta/{type}/{id}.json` answers.
@@ -237,6 +257,9 @@ pub struct MetaDetails {
     pub background: Option<String>,
     #[serde(default)]
     pub logo: Option<String>,
+    /// The title's IMDb id, where the addon keys by another database's.
+    #[serde(rename = "imdb_id", default)]
+    pub imdb_id: Option<Value>,
 }
 
 impl MetaDetails {
@@ -388,6 +411,9 @@ pub struct Stream {
     pub info_hash: Option<String>,
     #[serde(default)]
     pub file_idx: Option<u16>,
+    /// The torrent's trackers and DHT nodes, each with its prefix.
+    #[serde(default, deserialize_with = "lenient_list")]
+    pub sources: Vec<String>,
     #[serde(default)]
     pub behavior_hints: Value,
 }
@@ -404,6 +430,7 @@ impl Stream {
             url: self.url,
             info_hash: self.info_hash,
             file_idx: self.file_idx,
+            sources: self.sources,
             behavior_hints: self.behavior_hints,
             size_bytes,
             seeders,
@@ -471,6 +498,12 @@ impl<'a> AddonClient<'a> {
     /// it (a 404). Any other answer is a fault: a body without `meta` is not
     /// the same as a title the addon does not have.
     pub fn details(&self, kind: &str, id: &str) -> Result<Option<TitleDetails>> {
+        Ok(self.meta(kind, id)?.and_then(|meta| meta.into_details(id, kind)))
+    }
+
+    /// [`details`](Self::details) as the addon sent it, with the ids it knows
+    /// the title and its episodes by.
+    pub fn meta(&self, kind: &str, id: &str) -> Result<Option<MetaDetails>> {
         let body = match self.http.get(&self.base.join(&format!("meta/{kind}/{id}.json"))?) {
             Ok(body) => body,
             Err(error) if http_status(&error) == Some(404) => return Ok(None),
@@ -480,8 +513,7 @@ impl<'a> AddonClient<'a> {
         let Some(meta) = value.get("meta").filter(|meta| !meta.is_null()) else {
             return Ok(None);
         };
-        let meta: MetaDetails = serde_json::from_value(meta.clone()).context("addon meta object")?;
-        Ok(meta.into_details(id, kind))
+        Ok(Some(serde_json::from_value(meta.clone()).context("addon meta object")?))
     }
 
     /// A missing `streams` list is an error; an empty list is a valid answer.
@@ -583,6 +615,17 @@ mod tests {
         assert_eq!(parse_size("Example Streams\n1080p\n👤 123 💾 1.5 GB"), Some(1_500_000_000));
         assert_eq!(parse_seeders("Example Streams\n1080p\n👤 123 💾 1.5 GB"), Some(123));
         assert_eq!(parse_size("no size"), None);
+    }
+
+    #[test]
+    fn a_stream_keeps_the_trackers_the_addon_names() {
+        let transport = Stub(Answer::Body(
+            r#"{"streams":[{"infoHash":"dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c","sources":["tracker:udp://tracker.invalid:80"]},
+                {"infoHash":"dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c","sources":null}]}"#,
+        ));
+        let StreamAnswer::Streams(streams) = client(&transport).stream("movie", "tt1").unwrap() else { panic!("streams") };
+        assert_eq!(streams[0].sources, ["tracker:udp://tracker.invalid:80"]);
+        assert!(streams[1].sources.is_empty(), "a null list is no list, not a lost stream");
     }
 
     #[test]

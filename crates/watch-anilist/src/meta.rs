@@ -83,7 +83,7 @@ fn by(argument: &str) -> String {
         argument,
         ",type:ANIME){",
         FIELDS,
-        " duration source season trailer{id site thumbnail} ",
+        " duration source season trailer{id site thumbnail} externalLinks{site type isDisabled} ",
         "recommendations(page:1,perPage:",
         per_page.as_str(),
         ",sort:RATING_DESC){nodes{rating mediaRecommendation{",
@@ -144,12 +144,26 @@ fn details_of(media: &Media, title: &TitleRef) -> Option<TitleDetails> {
         ("episodes", "Episodes", media.episodes.filter(|count| *count > 0).map(|count| count.to_string())),
         ("source", "Source", media.source.as_deref().map(source_name)),
         ("next_episode", "Next episode", next),
+        ("where_to_watch", "Where to watch", services_of(media)),
     ];
     details.extras = facts
         .into_iter()
         .filter_map(|(id, label, value)| Some(Fact { id: id.into(), label: label.into(), value: value?, source: DESCRIPTOR.id.into() }))
         .collect();
     Some(details)
+}
+
+/// The licensed services that stream it, as AniList lists them, each once.
+fn services_of(media: &Media) -> Option<String> {
+    let mut sites: Vec<&str> = Vec::new();
+    for link in media.links.iter().flatten() {
+        let site = link.site.as_deref().map(str::trim).unwrap_or_default();
+        let streams = link.kind.as_deref() == Some("STREAMING") && link.disabled != Some(true);
+        if streams && !site.is_empty() && !sites.contains(&site) {
+            sites.push(site);
+        }
+    }
+    (!sites.is_empty()).then(|| sites.join(", "))
 }
 
 /// AniList's one trailer: a YouTube page, with the stills the player and the
@@ -368,6 +382,17 @@ mod tests {
         assert_eq!(details.rating.as_deref(), Some("8.4"));
         assert_eq!(details.series_status, None);
         assert_eq!(status_of(Some("FINISHED")).as_deref(), Some("Ended"));
+    }
+
+    #[test]
+    fn the_licensed_services_are_named_once_each() {
+        let body = r#"{"data":{"Media":{"id":9,"title":{"english":"A Show"},"format":"TV","externalLinks":[
+            {"site":"Service One","type":"STREAMING","isDisabled":false},{"site":"Official Site","type":"INFO"},
+            {"site":"Service One","type":"STREAMING"},{"site":"Gone","type":"STREAMING","isDisabled":true},
+            {"site":"Service Two","type":"STREAMING"}]}}}"#;
+        let details = ask(&Fake::new(vec![Reply::ok(body)]), "anilist:9").unwrap();
+        let fact = details.extras.iter().find(|fact| fact.id == "where_to_watch").map(|fact| fact.value.as_str());
+        assert_eq!(fact, Some("Service One, Service Two"));
     }
 
     #[test]

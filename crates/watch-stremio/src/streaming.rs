@@ -53,14 +53,19 @@ impl<'a> StreamingServer<'a> {
     }
 
     /// Asks the service to fetch and seed a torrent. The service manages the
-    /// cache and peers; we only read the resulting HTTP stream.
+    /// cache and peers; we only read the resulting HTTP stream. `announce` is
+    /// what the addon named (`tracker:…`, `dht:…`); anything else is left out.
     pub fn create(&self, info_hash: &str, announce: &[String]) -> Result<()> {
         validate_hash(info_hash)?;
         let url = self.base.join(&format!("{info_hash}/create"))?;
         let mut body = json!({"torrent": {"infoHash": info_hash}});
-        if !announce.is_empty() {
-            let mut sources = vec![format!("dht:{info_hash}")];
-            sources.extend(announce.iter().cloned());
+        let mut sources = vec![format!("dht:{info_hash}")];
+        for source in announce {
+            if (source.starts_with("tracker:") || source.starts_with("dht:")) && !sources.contains(source) {
+                sources.push(source.clone());
+            }
+        }
+        if sources.len() > 1 {
             body["peerSearch"] = json!({"sources": sources, "min": 40, "max": 200});
         }
         let _: Value = serde_json::from_slice(&self.http.post_json(&url, &body)?).unwrap_or(Value::Null);
@@ -123,11 +128,13 @@ mod tests {
     fn create_sends_the_hash_and_trackers() {
         let fake = Fake { settings: Vec::new(), body: Mutex::new(None) };
         let server = StreamingServer::new(&fake, Url::parse("http://127.0.0.1:11470").unwrap()).unwrap();
-        server.create(HASH, &["tracker:udp://tracker.invalid:80".into()]).unwrap();
+        let named = ["tracker:udp://tracker.invalid:80".to_owned(), format!("dht:{HASH}"), "file:///etc/passwd".to_owned()];
+        server.create(HASH, &named).unwrap();
         let body = fake.body.lock().unwrap().clone().unwrap();
         assert_eq!(body["torrent"]["infoHash"], HASH);
         assert_eq!(body["peerSearch"]["sources"][0], format!("dht:{HASH}"));
         assert_eq!(body["peerSearch"]["sources"][1], "tracker:udp://tracker.invalid:80");
+        assert_eq!(body["peerSearch"]["sources"].as_array().unwrap().len(), 2, "the hash once, and nothing that is no peer source");
     }
 
     #[test]

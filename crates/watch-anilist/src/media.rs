@@ -56,6 +56,21 @@ pub(crate) struct Media {
     /// Related anime: sequels, prequels, side stories, spin-offs; the page's
     /// Similar rail for an anime.
     pub relations: Option<Relations>,
+    /// The pages AniList lists for it; the licensed services among them are
+    /// where the page says it can be watched.
+    #[serde(rename = "externalLinks")]
+    pub links: Option<Vec<ExternalLink>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct ExternalLink {
+    pub site: Option<String>,
+    /// `STREAMING`, `INFO` or `SOCIAL`.
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    #[serde(rename = "isDisabled")]
+    pub disabled: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
