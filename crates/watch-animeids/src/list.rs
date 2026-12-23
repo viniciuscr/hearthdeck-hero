@@ -27,6 +27,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context, Result};
 use heronite_watch_core::http::Transport;
 use heronite_watch_core::metadata::ShowPart;
+use heronite_watch_core::tracker::{AnimeIds, TrackedView};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
@@ -55,6 +56,24 @@ pub struct AnimeSet {
     /// `None` in a cache kept before it was read.
     #[serde(default)]
     shows: Option<Vec<Vec<ShowPart>>>,
+    /// The anime each IMDb title is: one, or one per season. `None` in a cache
+    /// kept before it was read.
+    #[serde(default)]
+    places: Option<HashMap<String, Vec<Place>>>,
+}
+
+/// Where one anime stands in the IMDb title it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Place {
+    anilist: u64,
+    /// The title's season it is, when the list says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    season: Option<u32>,
+    /// The episodes of that season before its first one.
+    #[serde(default)]
+    after: u32,
+    #[serde(default)]
+    film: bool,
 }
 
 impl AnimeSet {
@@ -68,7 +87,7 @@ impl AnimeSet {
             Value::Object(entries) => entries.values().collect(),
             _ => anyhow::bail!("the anime id list is neither a list nor an object of entries"),
         };
-        let mut set = Self { shows: Some(shows_of(&entries)), ..Self::default() };
+        let mut set = Self { shows: Some(shows_of(&entries)), places: Some(places_of(&entries)), ..Self::default() };
         for entry in entries {
             let tmdb = entry.get("themoviedb_id");
             set.tmdb_movie.extend(ids_of(tmdb.and_then(|tmdb| tmdb.get("movie"))).iter().filter_map(|id| id.parse::<u64>().ok()));
@@ -112,6 +131,54 @@ impl AnimeSet {
         shows.iter().find(|show| show.iter().any(|part| part.anilist == anilist)).map_or(&[], Vec::as_slice)
     }
 
+    /// The anime an IMDb title's film or episode is, and what it is there: the
+    /// AniList id, and the episode counted within that entry. `None` when the title
+    /// is no anime, or the list does not say clearly which entry it falls in.
+    pub fn seat(&self, imdb: &str, view: &TrackedView) -> Option<(u64, TrackedView)> {
+        let places = self.places.as_ref()?.get(imdb)?;
+        let (films, shows): (Vec<&Place>, Vec<&Place>) = places.iter().partition(|place| place.film);
+        let film = || (films.len() == 1).then(|| (films[0].anilist, TrackedView::Movie));
+        let (season, number) = match *view {
+            TrackedView::Movie => return film(),
+            // Some services list a film as the only episode of a show.
+            TrackedView::Episode { season: 1, number: 1 } if shows.is_empty() => return film(),
+            TrackedView::Episode { season, number } => (season, number),
+        };
+        let mut inside: Vec<&&Place> = shows.iter().filter(|place| place.season == Some(season) && place.after < number).collect();
+        inside.sort_by_key(|place| std::cmp::Reverse(place.after));
+        match inside.as_slice() {
+            [first, second, ..] if first.after == second.after => None,
+            [first, ..] => Some((first.anilist, TrackedView::Episode { season: 1, number: number - first.after })),
+            [] => match shows.as_slice() {
+                [only] if only.season.is_none() && season == 1 => Some((only.anilist, TrackedView::Episode { season: 1, number })),
+                _ => None,
+            },
+        }
+    }
+
+    /// Every anime the IMDb title holds, and where an episode of each stands in it:
+    /// the way back from [`Self::seat`].
+    pub fn seats(&self, imdb: &str) -> Vec<(u64, Option<(u32, u32)>)> {
+        let places = self.places.as_ref().and_then(|places| places.get(imdb));
+        places.into_iter().flatten().map(|place| (place.anilist, (!place.film).then(|| (place.season.unwrap_or(1), place.after)))).collect()
+    }
+
+    /// Every id each anime goes by, by its AniList one.
+    pub fn by_anilist(&self) -> HashMap<u64, AnimeIds> {
+        let mut all: HashMap<u64, AnimeIds> = HashMap::new();
+        // In a fixed order: an anime with two ids in one database always answers
+        // with the same one.
+        let mut known: Vec<(&String, &u64)> = self.anilist.iter().collect();
+        known.sort();
+        for (id, anilist) in known {
+            let ids = all.entry(*anilist).or_insert_with(|| AnimeIds { anilist: Some(*anilist), ..AnimeIds::default() });
+            if let Some(own) = AnimeIds::of_id(id) {
+                ids.fill(&own);
+            }
+        }
+        all
+    }
+
     /// Whether this set knows the shows, or was kept by a build that did not.
     pub fn knows_shows(&self) -> bool {
         self.shows.is_some()
@@ -120,7 +187,7 @@ impl AnimeSet {
     /// Whether this set was kept before it carried the AniList map or the shows:
     /// such a cache is refreshed now rather than in a day.
     fn lacks_the_map(&self) -> bool {
-        (self.anilist.is_empty() && !self.imdb.is_empty()) || !self.knows_shows()
+        (self.anilist.is_empty() && !self.imdb.is_empty()) || !self.knows_shows() || self.places.is_none()
     }
 
     pub fn contains_imdb(&self, id: &str) -> bool {
@@ -183,6 +250,33 @@ fn shows_of(entries: &[&Value]) -> Vec<Vec<ShowPart>> {
                 .collect()
         })
         .collect()
+}
+
+/// The anime of each IMDb title: its film, or its seasons by TheTVDB's count,
+/// which is the one the services number episodes by. Extras (season 0) and OVAs
+/// the list places nowhere are left out: they are episodes of nothing.
+fn places_of(entries: &[&Value]) -> HashMap<String, Vec<Place>> {
+    let number = |value: Option<&Value>| ids_of(value).first().and_then(|id| id.parse::<u64>().ok());
+    let small = |value: Option<&Value>| number(value).and_then(|number| u32::try_from(number).ok());
+    let mut places: HashMap<String, Vec<Place>> = HashMap::new();
+    for entry in entries {
+        let Some(anilist) = number(entry.get("anilist_id")) else { continue };
+        let kind = entry.get("type").and_then(Value::as_str).unwrap_or_default();
+        let season = small(entry.get("season").and_then(|season| season.get("tvdb")));
+        let film = kind == "MOVIE";
+        if !film && (season == Some(0) || (season.is_none() && !matches!(kind, "TV" | "ONA"))) {
+            continue;
+        }
+        let after = small(entry.get("episode_offset").and_then(|offset| offset.get("tvdb"))).unwrap_or(0);
+        let place = if film { Place { anilist, season: None, after: 0, film } } else { Place { anilist, season, after, film } };
+        for imdb in ids_of(entry.get("imdb_id")).into_iter().filter(|id| id.starts_with("tt")) {
+            let known = places.entry(imdb).or_default();
+            if !known.contains(&place) {
+                known.push(place.clone());
+            }
+        }
+    }
+    places
 }
 
 /// An id field as the file writes it: a number, a string, a comma list, or a
@@ -265,6 +359,38 @@ fn download(http: &dyn Transport) -> Result<AnimeSet> {
 #[cfg(test)]
 mod fribb_tests {
     use super::*;
+
+    #[test]
+    fn an_imdb_episode_finds_the_anime_entry_it_belongs_to() {
+        let set = AnimeSet::parse(
+            br#"[{"type":"TV","anilist_id":1535,"mal_id":1535,"kitsu_id":1376,"imdb_id":["tt0877057"],"season":{"tvdb":1}},
+                {"type":"TV","anilist_id":1,"imdb_id":["tt2"],"season":{"tvdb":1}},
+                {"type":"OVA","anilist_id":2,"imdb_id":["tt2"],"season":{"tvdb":0}},
+                {"type":"TV","anilist_id":3,"imdb_id":["tt2"],"season":{"tvdb":3}},
+                {"type":"TV","anilist_id":4,"imdb_id":["tt2"],"season":{"tvdb":3},"episode_offset":{"tvdb":12}},
+                {"type":"TV","anilist_id":21,"imdb_id":["tt3"]},
+                {"type":"MOVIE","anilist_id":47,"imdb_id":["tt4"],"season":{"tvdb":0},"episode_offset":{"tvdb":16}},
+                {"type":"TV","anilist_id":8,"imdb_id":["tt5"],"season":{"tvdb":1}},
+                {"type":"TV","anilist_id":9,"imdb_id":["tt5"],"season":{"tvdb":1}}]"#,
+        )
+        .unwrap();
+        let at = |imdb: &str, season, number| match set.seat(imdb, &TrackedView::Episode { season, number }) {
+            Some((id, TrackedView::Episode { season: 1, number })) => Some((id, number)),
+            Some((id, _)) => Some((id, 0)),
+            None => None,
+        };
+        assert_eq!(at("tt0877057", 1, 37), Some((1535, 37)));
+        assert_eq!((at("tt2", 1, 5), at("tt2", 3, 12), at("tt2", 3, 13)), (Some((1, 5)), Some((3, 12)), Some((4, 1))));
+        assert_eq!((at("tt2", 0, 1), at("tt2", 2, 1)), (None, None), "an extra, and a season it does not list");
+        assert_eq!((at("tt3", 1, 1100), at("tt3", 2, 1)), (Some((21, 1100)), None), "one entry for the whole show");
+        assert_eq!((at("tt4", 1, 1), at("tt4", 1, 2)), (Some((47, 0)), None), "a film kept as a show of one episode");
+        assert_eq!(set.seat("tt4", &TrackedView::Movie), Some((47, TrackedView::Movie)));
+        assert_eq!(at("tt5", 1, 1), None, "two claim it: no guess");
+        assert_eq!(at("tt0944947", 1, 1), None, "no anime");
+        assert_eq!(set.seats("tt2"), [(1, Some((1, 0))), (3, Some((3, 0))), (4, Some((3, 12)))]);
+        let ids = &set.by_anilist()[&1535];
+        assert_eq!((ids.mal, ids.kitsu), (Some(1535), Some(1376)));
+    }
 
     #[test]
     fn fribbs_list_of_entries_gives_imdb_and_tmdb_ids() {
