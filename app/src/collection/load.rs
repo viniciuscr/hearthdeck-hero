@@ -29,7 +29,7 @@ struct Loaded {
 
 fn load_all(data_paths: &DataPaths, app: &AppPaths, cache: &std::path::Path, include_hidden: bool, space: Space) -> anyhow::Result<Loaded> {
     let t = Instant::now();
-    let lib = match space {
+    let mut lib = match space {
         Space::Games => Library::load_with(data_paths, include_hidden)?,
         Space::Watch => heronite_watch::library::library(app, include_hidden)?,
     };
@@ -38,6 +38,12 @@ fn load_all(data_paths: &DataPaths, app: &AppPaths, cache: &std::path::Path, inc
     let categories = heronite_data::categories::Categories::load(paths);
     let smart_groups = heronite_data::smart_groups::SmartGroups::load(paths);
     let extras = super::organize::game_extras(&lib, paths, cache);
+    // An edited emulator profile can override the system recorded at import.
+    lib.copies.versions.retain(|keys| {
+        let system = |key: &String| extras.system_ids.get(key).zip(extras.systems.get(key));
+        let Some(first) = keys.first().and_then(system) else { return false };
+        keys.iter().all(|k| system(k) == Some(first))
+    });
     let actions = heronite_data::game_actions::load(paths);
     let ask_on_play = heronite_data::game_actions::load_ask_on_play(paths);
     let play_setups = heronite_data::game_actions::load_play(paths);
@@ -155,6 +161,7 @@ impl CollectionView {
 
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         self.forget_meta_counts(cx);
+        self.reload_ratings(cx);
         if self.refreshing {
             // The running load may have read the files before this change.
             self.reload_again = true;
@@ -215,6 +222,7 @@ impl CollectionView {
         // Sunshine's list follows the installed games (when that is on).
         crate::services::sunshine::library_loaded(&lib, cx);
         self.lib = Some(lib);
+        self.settings_loaded();
         // A page's rails were kept and this is the load that brings them in.
         self.watch_rails_reloaded();
         // A rail's card asked for a title: the press added it and reloaded, and

@@ -52,12 +52,13 @@ pub(super) fn played_line(space: Space, g: &CollectionGame, last: Option<&str>, 
     parts.join(" \u{b7} ")
 }
 
-/// "Steam · Installed · 3h 54m played" for a game; "Cinemeta · 1999" (and
+/// "Steam · Installed · 3h 54m played" for a game, whose `origin` is its system
+/// for a ROM and its store otherwise; "Cinemeta · 1999" (and
 /// "Stremio" once a stream is known) for a film or a series — where it was
 /// listed and what the source knows.
-pub(super) fn facts_line(space: Space, g: &CollectionGame) -> String {
+pub(super) fn facts_line(space: Space, g: &CollectionGame, origin: &str) -> String {
     let mut facts: Vec<String> = match space {
-        Space::Games => vec![g.source_label.to_string()],
+        Space::Games => vec![origin.to_owned()],
         // A catalogue stamps the provider that would resolve a stream, not one
         // that has it: the origin names the catalogue, and the stream source
         // joins it only when a probe found something.

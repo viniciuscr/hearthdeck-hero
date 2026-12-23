@@ -125,6 +125,8 @@ pub(super) fn detail_facts(f: &FocusVm) -> Vec<(SharedString, String)> {
         f.status.as_ref().map(|s| (SharedString::from(tr!("Status")), s.name.to_string())),
         f.score.map(|s| (SharedString::from(tr!("Score")), format!("{s:.0}"))),
         Some((SharedString::from(tr!("Library")), f.library.to_string())),
+        f.system.as_ref().map(|s| (SharedString::from(tr!("System")), s.to_string())),
+        f.emulator.as_ref().map(|e| (SharedString::from(tr!("Emulator")), e.to_string())),
     ];
     head.into_iter().flatten().chain(f.details.iter().map(|d| (d.label.clone(), detail_text(&d.value)))).collect()
 }

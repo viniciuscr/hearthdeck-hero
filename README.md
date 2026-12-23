@@ -113,7 +113,7 @@ nix.settings = {
 };
 ```
 
-`nix flake update` and a rebuild install new versions. More on the binary cache (when it is used, and other ways to add it), the overlay, Home Manager, the package's options, and the note on native Linux games (`programs.nix-ld`) are in [`packaging/nix`](packaging/nix/README.md).
+`nix flake update` and a rebuild install new versions. More on the binary cache (when it is used, and other ways to add it), the overlay, Home Manager, the package's options, and how native Linux games run are in [`packaging/nix`](packaging/nix/README.md).
 
 </details>
 
@@ -126,6 +126,7 @@ The Windows files are not code-signed yet, so SmartScreen may warn about them: c
 ## Your library, organized
 
 - **Collection:** a list with details or a grid of covers, grouped by status, store, genre, series, game mode (co-op, split screen...), or year, and filtered by any of those or by the tags Steam players gave a game. Details show screenshots, How Long To Beat, achievements, and a play timeline.
+- **Ratings:** give a game half stars or a grade out of 100, and sort, group or build smart categories by it.
 - **Journal:** notes on your play days and screenshots.
 - **Views:** filter, sort, and save presets like Playing now or Backlog. Search forgives typos.
 - **Bulk edits:** change many games at once, with undo.

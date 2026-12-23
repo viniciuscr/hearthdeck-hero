@@ -517,6 +517,29 @@ date, upstream commit, files, and resolution.
   - `docs/ARCHITECTURE.md`: upstream's tables, with the Watch crates as one of them.
   - French, Chinese, Russian, Turkish and Polish: upstream's files untouched (F-020).
 
+- **2026-12-23, upstream `4b95d7b1`** (v2.4.0 and after it: emulated games by system,
+  merging ROM versions, Steam DLC, half stars and grades out of 100, the game settings'
+  side menu, View options in tabs, NixOS launches). Thirteen files conflicted:
+  - `app/src/collection/console/{hero,tile}.rs`, `layouts/{carousel,spotlight/mod}.rs`:
+    upstream names a ROM's system where it named the store (`console_origin`). Taken for
+    Games; a film keeps its catalogues. `watch_facts::facts_line` takes that origin.
+  - `app/src/console/theme_rows.rs`: the "One per system" shelf, "System" for
+    "Platform" and the genre tabs, in the Games branch; Watch's lists are unchanged. Its
+    new test passes the space.
+  - `app/src/collection/focus/mod.rs`: upstream's `arrangement` and DLC section; a film has
+    no DLC, and its streams still follow the overview.
+  - `app/src/collection/load.rs`: the ROM versions' system check, after the fork's `Space`
+    dispatch; `settings_loaded` beside the Watch rails.
+  - `app/src/collection/{data,render_focus}.rs`: `Caption::rating` for `stars`, and
+    `with_late_rows` with the row still found by `DetailField` (F-021).
+  - `app/src/collection/console/sources.rs`: both test modules, as one.
+  - `app/src/dialogs/settings_panel/advanced.rs`, `app/src/pages/settings/updates.rs`:
+    upstream's side; the fork's was only the rename, which `tr` does at runtime (F-005).
+  - `app/src/pages/settings/console/mod.rs`: imports.
+  - Outside the conflicts: the new `copr` job of `release.yml` has the repository guard
+    (F-009), and `Cargo.lock` has the fork's crates at 2.4.0.
+  - No new seam: `app/src/fork/seams.rs` is unchanged.
+
 ## Releases
 
 - Cut a release from `fork/main` with the **Fork Release** workflow

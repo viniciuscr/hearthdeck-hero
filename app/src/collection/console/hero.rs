@@ -195,11 +195,17 @@ pub(crate) fn pill_button(focused: bool, ic: Icon, label: Option<SharedString>, 
 }
 
 impl CollectionView {
-    /// "Steam · Installed · 3h 54m played" for a game; "Cinemeta · 1999" (and
+    /// "Steam · Installed · 3h 54m played" for a game (the system in place of
+    /// the store for a ROM); "Cinemeta · 1999" (and
     /// "Stremio" once a stream is known) for a film or a series — where it was
     /// listed and what the source knows.
     pub(super) fn console_facts(&self, g: &CollectionGame) -> String {
-        crate::collection::watch_facts::facts_line(self.space, g)
+        crate::collection::watch_facts::facts_line(self.space, g, &self.console_origin(g))
+    }
+
+    /// The emulated system, else the store.
+    pub(super) fn console_origin(&self, g: &CollectionGame) -> SharedString {
+        self.organize().origin(g).to_owned().into()
     }
 
     /// The game's status: its name and colour.
@@ -233,7 +239,7 @@ impl CollectionView {
             .items_center()
             .gap(u(10.))
             .text_size(u(16.))
-            .child(div().font_weight(theme::W_BOLD).text_color(theme::text_primary()).child(g.source_label))
+            .child(div().font_weight(theme::W_BOLD).text_color(theme::text_primary()).child(self.console_origin(g)))
             .children(release_year(g).map(|y| outlined(y.to_string(), 14.)))
             .children(score.map(|s| {
                 div()

@@ -406,8 +406,8 @@ fn tab_rows(cx: &Ctx) -> Vec<Row> {
 }
 
 /// What a tab shows, as `(source, label)`: the fixed choices of the space,
-/// then the library's own (statuses, categories, stores and platforms for
-/// games; genres, providers and the catalog rails for Watch); the current
+/// then the library's own (statuses, categories, stores, systems and genres
+/// for games; genres, providers and the catalog rails for Watch); the current
 /// value is kept even when the library has no such thing now.
 pub fn source_options(facts: &Facts, space: Space, current: &str) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = match space {
@@ -433,7 +433,8 @@ pub fn source_options(facts: &Facts, space: Space, current: &str) -> Vec<(String
             v.extend(facts.categories.iter().map(|c| (format!("category:{c}"), tr!("Category: {name}", name = c))));
             v.extend(facts.smart.iter().map(|(id, n)| (format!("smart:{id}"), tr!("Category: {name}", name = n))));
             v.extend(facts.stores.iter().map(|s| (format!("store:{s}"), tr!("Store: {name}", name = s))));
-            v.extend(facts.platforms.iter().map(|s| (format!("platform:{s}"), tr!("Platform: {name}", name = s))));
+            v.extend(facts.platforms.iter().map(|s| (format!("platform:{s}"), tr!("System: {name}", name = s))));
+            v.extend(facts.genres.iter().map(|g| (format!("genre:{g}"), tr!("Genre: {name}", name = g))));
         }
         Space::Watch => {
             v.extend(facts.genres.iter().map(|g| (format!("genre:{g}"), tr!("Genre: {name}", name = g))));
@@ -466,6 +467,7 @@ pub fn kind_label(kind: &str, status_name: impl Fn(&str) -> String) -> String {
         "random" => tr!("Pick of the day").into(),
         "forgotten" => tr!("Installed and forgotten").into(),
         "statuses" => tr!("One per status").into(),
+        "systems" => tr!("One per system").into(),
         "status" => status_name(value),
         "category" if value == UNCATEGORIZED => tr!("Uncategorized").into(),
         "smart" => status_name(kind),
@@ -483,8 +485,9 @@ pub fn kind_group(kind: &str) -> &'static str {
         "random" => tr!("Six from the backlog, new every day"),
         "forgotten" => tr!("Installed, not played for 3 months"),
         "statuses" => tr!("A shelf for each status of the library"),
+        "systems" => tr!("A shelf for each emulated system"),
         "status" => tr!("Status"),
-        "platform" => tr!("Platform"),
+        "platform" => tr!("System"),
         "store" => tr!("Store"),
         "genre" => tr!("Genre"),
         "category" => tr!("Category"),
@@ -528,11 +531,11 @@ pub fn addable_kinds(cx: &Ctx) -> Vec<(&'static str, String, String)> {
     let mut out = Vec::new();
     match cx.data.space {
         Space::Games => {
-            for k in ["recent", "favourites", "installed", "statuses", "added", "backlog-short", "random", "forgotten"] {
+            for k in ["recent", "favourites", "installed", "statuses", "systems", "added", "backlog-short", "random", "forgotten"] {
                 out.push((tr!("Shelves"), k.to_string(), kind_label(k, |k| f.status_name(k))));
             }
             out.extend(f.statuses.iter().map(|(k, n)| (tr!("Status"), format!("status:{k}"), n.clone())));
-            out.extend(f.platforms.iter().map(|n| (tr!("Platform"), format!("platform:{n}"), n.clone())));
+            out.extend(f.platforms.iter().map(|n| (tr!("System"), format!("platform:{n}"), n.clone())));
             out.extend(f.stores.iter().map(|n| (tr!("Store"), format!("store:{n}"), n.clone())));
             out.extend(f.genres.iter().map(|n| (tr!("Genre"), format!("genre:{n}"), n.clone())));
             out.extend(f.categories.iter().map(|n| (tr!("Category"), format!("category:{n}"), n.clone())));

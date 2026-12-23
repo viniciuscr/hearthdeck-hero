@@ -213,7 +213,7 @@ impl CollectionView {
                 crate::collection::Space::Watch => {
                     crate::fork::watch::sources::origins(g).first().copied().unwrap_or_default().to_uppercase()
                 }
-                crate::collection::Space::Games => g.source_label.to_uppercase(),
+                crate::collection::Space::Games => self.console_origin(g).to_uppercase(),
             })
         });
         let name_under = match theme.tiles.titles {

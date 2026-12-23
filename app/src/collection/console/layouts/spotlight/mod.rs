@@ -38,7 +38,7 @@ use heronite_data::CollectionGame;
 use heronite_i18n::{tr, trn};
 
 pub(in crate::collection::console) use bar::{spotlight_clock, spotlight_tabs, spotlight_tabs_in};
-use page::{HltbCard, Link, Mid, Move, Shape, Zone, SIDE};
+use page::{HltbCard, Link, Mid, Move, Shape, Zone, GLASS_PAD, SIDE};
 
 use super::super::super::focus::{hltb_hours, hltb_marker, hltb_note_text, HLTB_COLOURS};
 use super::super::super::vm::{DetailField, DetailValue};
@@ -266,7 +266,7 @@ fn detail_text(v: &DetailValue) -> String {
     match v {
         DetailValue::Text(t) => t.to_string(),
         DetailValue::Extension(row) => row.text.to_string(),
-        DetailValue::Chips { values, .. } => values.iter().map(|s| s.as_ref()).collect::<Vec<_>>().join(", "),
+        DetailValue::Chips { values, .. } | DetailValue::Dlc(values) => values.iter().map(|s| s.as_ref()).collect::<Vec<_>>().join(", "),
         DetailValue::Folder { path, .. } => path.to_string(),
     }
 }
@@ -450,6 +450,9 @@ impl CollectionView {
         // A catalogue lists a title; it does not install one (`watch_facts`).
         let store = crate::collection::watch_facts::store_line(self.space, g, &f.library, f.installed);
         rows.push((Icon::Folder, tr!("Store").into(), store));
+        if let Some(system) = &f.system {
+            rows.push((Icon::SportsEsports, tr!("System").into(), system.to_string()));
+        }
         if let Some(score) = f.score.filter(|s| *s > 0.) {
             let from = f.score_source.as_ref().map_or(String::new(), |s| format!(" \u{b7} {s}"));
             rows.push((Icon::Star, tr!("Critic score").into(), format!("{score:.0}/100{from}")));
@@ -1065,14 +1068,17 @@ impl CollectionView {
         out.extend(self.spotlight_mid(g, shape, f, !shows(Zone::About), cx));
         if shape.cards > 0 && shows(Zone::Cards) {
             let cards = self.spotlight_cards(g);
-            let row =
-                div().absolute().top(u(geo.cards)).left(u(SIDE)).flex().gap(u(18.)).children(cards.iter().enumerate().map(|(i, c)| {
+            let w = shape.card_w();
+            let row = div().absolute().top(u(geo.cards)).left(u(SIDE)).flex().gap(u(parts::CARD_GAP)).children(
+                cards.iter().enumerate().map(|(i, c)| {
                     div().flex_none().on_mouse_down(MouseButton::Left, self.spot_click(Spot::Card(i))).child(card(
                         i,
+                        w,
                         f.zone == Zone::Cards && f.card == i,
                         c,
                     ))
-                }));
+                }),
+            );
             out.push(row.into_any_element());
         }
         if shape.shots > 0 && shows(Zone::Shots) {
@@ -1856,8 +1862,6 @@ fn reveal(id: SharedString, el: Div, hold: u64, fade: u64, slide: Option<(f32, u
     })
     .into_any_element()
 }
-
-const GLASS_PAD: f32 = 18.;
 
 fn glass_panel(el: Div, f: &Focus) -> Div {
     if !f.glass {

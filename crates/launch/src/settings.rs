@@ -50,7 +50,7 @@ pub struct GameSettings {
     pub env_options: Vec<(String, String)>,
     /// `heroniteSharedFolders`: folders the Steam runtime container mounts.
     pub shared_folders: Vec<String>,
-    /// `heroniteCompanions`: programs run alongside the game.
+    /// `heroniteCompanions`: programs run alongside the game (those turned on).
     pub companions: Vec<crate::companions::Companion>,
     /// `heroniteAntimicrox`: AntiMicroX profiles, player 1 first.
     pub antimicrox: Vec<String>,
@@ -214,7 +214,7 @@ impl GameSettings {
             wine_prefix,
             env_options,
             shared_folders,
-            companions: crate::companions::parse(m.get(crate::companions::KEY)),
+            companions: crate::companions::parse_enabled(m.get(crate::companions::KEY)),
             antimicrox: crate::antimicrox::parse(m.get(crate::antimicrox::KEY)),
             wrapper_options,
             launcher_args: text(m.get("launcherArgs")),
@@ -228,7 +228,10 @@ impl GameSettings {
             enable_esync: b("enableEsync"),
             enable_fsync: b("enableFsync"),
             // Older profiles enabled both backends by default.
-            enable_ntsync: if m.contains_key("enableNtsync") { b("enableNtsync") } else { b("enableFsync") && b("enableEsync") },
+            enable_ntsync: match m.contains_key("enableNtsync") {
+                true => b("enableNtsync"),
+                false => heronite_data::game_config::ntsync_by_variable(m) || (b("enableFsync") && b("enableEsync")),
+            },
             enable_wine_wayland: b("enableWineWayland"),
             enable_hdr: b("enableHDR"),
             enable_wow64: b("enableWoW64"),

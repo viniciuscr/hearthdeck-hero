@@ -4,6 +4,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
+use heronite_data::steam_roots::SteamKind;
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -25,6 +27,11 @@ pub trait Procs: Send + Sync {
     /// gamescope session on Linux.
     fn steam_client_running(&self) -> bool {
         false
+    }
+    /// Whether a Steam client installed as `kind` runs, when several kinds are installed (Linux).
+    fn steam_kind_running(&self, kind: SteamKind) -> bool {
+        let _ = kind;
+        self.steam_client_running()
     }
     /// Alive and not a zombie.
     fn is_alive(&self, pid: u32) -> bool;
@@ -54,6 +61,12 @@ pub trait Procs: Send + Sync {
     /// The Steam app `pid` runs, when it is the `reaper` Steam starts a game under (Linux): the
     /// game's processes descend from it.
     fn steam_app(&self, pid: u32) -> Option<String> {
+        let _ = pid;
+        None
+    }
+    /// The Steam app `pid` runs, when a Flatpak Steam started it (Linux): Flatpak's portal starts
+    /// such a game in a sandbox beside Steam's, so it does not descend from the `reaper`.
+    fn flatpak_steam_app(&self, pid: u32) -> Option<String> {
         let _ = pid;
         None
     }
@@ -219,8 +232,10 @@ struct FakeState {
     user_ns: HashMap<u32, String>,
     programs: Vec<WinProgram>,
     steam_apps: HashMap<u32, String>,
+    flatpak_apps: HashMap<u32, String>,
     env: HashMap<(u32, String), String>,
     steam_sandbox: HashMap<u32, u32>,
+    steams: Vec<SteamKind>,
 }
 
 impl FakeProcs {
@@ -273,9 +288,17 @@ impl FakeProcs {
             .collect();
         self.set_win_programs(programs);
     }
+    /// What [`Procs::flatpak_steam_app`] answers for `pid`.
+    pub fn set_flatpak_steam_app(&self, pid: u32, app: &str) {
+        self.inner.lock().unwrap().flatpak_apps.insert(pid, app.to_string());
+    }
     /// What [`Procs::env_var`] answers for `pid`.
     pub fn set_env_var(&self, pid: u32, name: &str, value: &str) {
         self.inner.lock().unwrap().env.insert((pid, name.to_string()), value.to_string());
+    }
+    /// The kinds of Steam client that run ([`Procs::steam_kind_running`]).
+    pub fn set_running_steams(&self, kinds: &[SteamKind]) {
+        self.inner.lock().unwrap().steams = kinds.to_vec();
     }
     /// Puts `pid` in a Flatpak Steam's sandbox, where it is `sandbox_pid` (see
     /// [`Procs::sandboxed_steam_pids`]).
@@ -292,6 +315,9 @@ impl Procs for FakeProcs {
     fn steam_client_running(&self) -> bool {
         let s = self.inner.lock().unwrap();
         cfg!(windows) && s.alive.iter().any(|pid| s.comms.get(pid).is_some_and(|name| name.eq_ignore_ascii_case("steam.exe")))
+    }
+    fn steam_kind_running(&self, kind: SteamKind) -> bool {
+        self.inner.lock().unwrap().steams.contains(&kind)
     }
     fn is_alive(&self, pid: u32) -> bool {
         self.inner.lock().unwrap().alive.contains(&pid)
@@ -334,6 +360,9 @@ impl Procs for FakeProcs {
     }
     fn steam_app(&self, pid: u32) -> Option<String> {
         self.inner.lock().unwrap().steam_apps.get(&pid).cloned()
+    }
+    fn flatpak_steam_app(&self, pid: u32) -> Option<String> {
+        self.inner.lock().unwrap().flatpak_apps.get(&pid).cloned()
     }
     fn boot_id(&self) -> Option<String> {
         Some(self.inner.lock().unwrap().boot.clone().unwrap_or_else(|| "fake-boot".into()))

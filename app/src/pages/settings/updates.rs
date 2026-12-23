@@ -117,10 +117,11 @@ const PACKAGE_NO_AUTO: &str = n_!("Packages ask for your password, so Heronite i
 /// Why "Install updates automatically" is off for a package.
 fn package_no_auto(u: &Updater) -> &'static str {
     match u.package() {
-        Some(Package::Aur) => tr!("AUR packages are updated by your AUR helper, not by Hearthdeck Hero."),
-        Some(Package::Scoop) => tr!("Scoop updates this copy, not Hearthdeck Hero."),
-        Some(Package::Copr) => tr!("COPR packages are updated by your package manager, not by Hearthdeck Hero."),
-        Some(Package::Nix) => tr!("Nix packages are updated by Nix, not by Hearthdeck Hero."),
+        Some(Package::Aur) => tr!("AUR packages are updated by your AUR helper, not by Heronite."),
+        Some(Package::Scoop) => tr!("Scoop updates this copy, not Heronite."),
+        Some(Package::Copr) => tr!("COPR packages are updated by your package manager, not by Heronite."),
+        Some(Package::Nix) => tr!("Nix packages are updated by Nix, not by Heronite."),
+        Some(Package::Distro) => tr!("Distro packages are updated by your package manager, not by Heronite."),
         _ => tr(PACKAGE_NO_AUTO),
     }
 }
