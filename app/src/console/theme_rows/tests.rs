@@ -5,6 +5,7 @@ use crate::console::Pad;
 
 fn data() -> Data {
     Data {
+        watch: Default::default(),
         facts: Facts {
             statuses: vec![("playing".into(), "Playing".into())],
             categories: vec!["Co-op".into()],
