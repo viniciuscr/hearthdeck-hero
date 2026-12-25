@@ -199,7 +199,7 @@ fn placeholders(s: &str) -> BTreeSet<String> {
 }
 
 #[test]
-fn every_key_is_translated_and_every_translation_used() {
+fn every_translation_is_used_and_fits_its_key() {
     let mut uses = Vec::new();
     for f in sources() {
         scan(&f, &std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n"), &mut uses);
@@ -220,7 +220,7 @@ fn every_key_is_translated_and_every_translation_used() {
 /// `plurals/pl.json` holds the four Polish forms (`one`, `few`, `many`,
 /// `other`) of each `trn!` pair, keyed by its English singular, then plural.
 #[test]
-fn every_plural_pair_has_its_polish_forms() {
+fn every_polish_plural_is_used_and_fits_its_pair() {
     let mut uses = Vec::new();
     for f in sources() {
         scan(&f, &std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n"), &mut uses);
@@ -228,9 +228,9 @@ fn every_plural_pair_has_its_polish_forms() {
     // `scan` pushes the singular and plural of each `trn!` one after the other.
     let plurals: Vec<&Use> = uses.iter().filter(|u| u.plural).collect();
     assert!(plurals.len() > 10 && plurals.len().is_multiple_of(2), "the scan found {} plural keys", plurals.len());
-    let mut pairs: BTreeMap<(&str, &str), &str> = BTreeMap::new();
+    let mut pairs: BTreeSet<(&str, &str)> = BTreeSet::new();
     for pair in plurals.as_chunks::<2>().0 {
-        pairs.entry((pair[0].key.as_str(), pair[1].key.as_str())).or_insert(pair[0].at.as_str());
+        pairs.insert((pair[0].key.as_str(), pair[1].key.as_str()));
     }
 
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("plurals/pl.json");
@@ -238,16 +238,9 @@ fn every_plural_pair_has_its_polish_forms() {
         .expect("plurals/pl.json: a map of singular → plural → [one, few, many, other]");
 
     let mut problems = Vec::new();
-    for ((one, other), at) in &pairs {
-        // The fork adds no Polish of its own (docs/FORK.md F-020): its strings stay English.
-        let fork_owned = at.contains("watch") || at.contains("app/src/fork/");
-        if !fork_owned && !catalog.get(*one).is_some_and(|p| p.contains_key(*other)) {
-            problems.push(format!("{at}: ({one:?}, {other:?}) has no forms in plurals/pl.json"));
-        }
-    }
     for (one, by_other) in &catalog {
         for (other, forms) in by_other {
-            if !pairs.contains_key(&(one.as_str(), other.as_str())) {
+            if !pairs.contains(&(one.as_str(), other.as_str())) {
                 problems.push(format!("plurals/pl.json: ({one:?}, {other:?}) is not a trn! pair anywhere"));
                 continue;
             }
@@ -333,13 +326,12 @@ fn check_language(lang: Lang, uses: &[Use], problems: &mut Vec<String>) {
             problems.push(format!("locales/{code}/{file}: {k:?} is not used anywhere"));
         }
     }
+    // A key without a translation shows in English, and that is fine here: this
+    // fork keeps up English only (docs/FORK.md F-020). This lists them on request.
     if crate::env_flag("HERONITE_I18N_MISSING") {
         for (k, u) in &missing {
             println!("  [{code}] {}: \"\",  // {}", serde_json::to_string(k).unwrap(), u.at);
         }
-    }
-    for (k, u) in &missing {
-        problems.push(format!("{}: {k:?} has no {code} translation", u.at));
     }
 }
 

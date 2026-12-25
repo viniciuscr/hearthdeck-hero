@@ -41,10 +41,8 @@ impl Lang {
     pub const ALL: [Lang; 10] = [Lang::En, Lang::PtBr, Lang::Es, Lang::De, Lang::Fr, Lang::ZhCn, Lang::Ru, Lang::Tr, Lang::Ja, Lang::Pl];
     /// The languages with a `locales/` folder.
     pub const TRANSLATED: [Lang; 9] = [Lang::PtBr, Lang::Es, Lang::De, Lang::Fr, Lang::ZhCn, Lang::Ru, Lang::Tr, Lang::Ja, Lang::Pl];
-    /// The languages the completeness gate requires: every key translated.
-    /// fr, zh-CN, ru, tr, ja and pl are upstream's files as they are: the fork's own
-    /// strings are not translated into them and fall back to English
-    /// (`docs/FORK.md` F-020).
+    /// The languages whose translations `tests/coverage.rs` checks. A key without
+    /// one shows in English, as the fork's own text does (`docs/FORK.md` F-020).
     pub const COMPLETE: [Lang; 3] = [Lang::PtBr, Lang::Es, Lang::De];
 
     /// BCP 47 tag, also what the settings file stores.

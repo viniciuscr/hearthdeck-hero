@@ -217,8 +217,8 @@ a dependency.
   layouts map `Outcome::Changed` to Activate (a season ◀ ▶ would play an episode),
   Sheet filters rows by a six-id allow-list, Hero has no row surface, and
   `Row` cannot carry a still image (`console/list.rs` takes a `PathBuf`).
-- **i18n**: every string lives in `crates/i18n/locales/{de,es,fr,pt-BR}`; the
-  coverage test fails on a missing or unused key. The Watch labels already exist
+- **i18n**: text is English through `tr!`, without translations (F-020); the
+  coverage test fails on a translation no longer used. The Watch labels already exist
   ("Watched", "Last watched", "{time} watched", "Not watched yet") — reuse them.
 
 ## Recorded nits (not blocking)

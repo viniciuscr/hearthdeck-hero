@@ -1515,8 +1515,9 @@ series waits for its episode list first. The service has one state,
 10. **Reuse the house pipeline.** App image loader, `i18n` keys, `console::kit`,
     `PadTarget`, and the fork-owned Watch QR renderer
     (`fork::watch::settings::qr`); no parallel implementations.
-11. **Locales in the same change request.** Every new `tr!` key lands in
-    pt-BR, es and de or the i18n coverage test fails.
+11. **English only.** Text goes through `tr!`, with no translations: other
+    languages show it in English (`docs/FORK.md` F-020). Changing or removing a
+    text that has one takes the old translation out with it.
 12. **Cross-platform compilation.** Protocol/domain code compiles everywhere;
     unix sockets and child processes live under `#[cfg(unix)]` with a typed
     `Unsupported` fallback. Windows CI must stay green.
