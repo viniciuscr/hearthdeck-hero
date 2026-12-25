@@ -43,8 +43,11 @@ pub struct Ending {
     pub episodes: Option<(usize, usize)>,
     /// Different episodes of the series played to their end today.
     pub today: usize,
-    /// Days in a row with something watched, today included.
+    /// Days in a row with something of this title watched, today included.
     pub streak: usize,
+    /// Days since the title was last watched before this session; `None` for the
+    /// first time.
+    pub away_days: Option<usize>,
 }
 
 /// What to say of `outcome`, once it is saved; `None` for a playback too short to
@@ -85,6 +88,15 @@ fn told(log: &[WatchSession], request: &PlaybackRequest, outcome: &PlaybackOutco
     }
     let seconds = (row.iter().map(|session| session.seconds()).sum::<f64>() as u64).max(outcome.played_ms / 1000);
     let in_a_row: BTreeSet<&str> = row.iter().filter(|session| over(session)).filter_map(|session| session.video_id.as_deref()).collect();
+    // What was watched before this session, here or elsewhere, when its day is known.
+    let day = |at: chrono::DateTime<Utc>| at.with_timezone(&Local).date_naive();
+    let since = row.last().map_or(today, |first| day(first.started_at));
+    let before = own.iter().filter(|session| !session.undated && !row.iter().any(|played| std::ptr::eq(*played, **session)));
+    let away_days = before.map(|session| (since - day(session.started_at)).num_days()).filter(|days| *days >= 0).min();
+    let streak = {
+        let own: Vec<WatchSession> = own.iter().map(|session| (*session).clone()).collect();
+        heronite_watch_stats::compute(&own, heronite_watch_stats::period(heronite_watch_stats::Span::Week, today)).current_streak
+    };
     let known = outcome.duration_ms > 0;
     Ending {
         seconds,
@@ -97,7 +109,8 @@ fn told(log: &[WatchSession], request: &PlaybackRequest, outcome: &PlaybackOutco
         sittings,
         episodes: None,
         today: episodes.len(),
-        streak: heronite_watch_stats::compute(log, heronite_watch_stats::period(heronite_watch_stats::Span::Week, today)).current_streak,
+        streak,
+        away_days: away_days.map(|days| days as usize),
     }
 }
 
@@ -209,6 +222,22 @@ mod tests {
         let ending = told(&log, &request("series"), &outcome(HOUR / 2), today());
         assert_eq!((ending.seconds, ending.in_a_row), (3 * 1800, 2));
         assert_eq!(ending.total_seconds, 4 * 1800);
+    }
+
+    #[test]
+    fn the_streak_and_the_time_away_are_the_titles_own() {
+        let other = |days_ago| WatchSession { id: "tt9".into(), ..session("series", Some("tt9:1:1"), days_ago, HOUR) };
+        // Something every day, but this series only six days ago and today.
+        let log = [session("series", Some("tt1:1:1"), 6, HOUR), other(2), other(1), session("series", Some("tt1:1:2"), 0, HOUR)];
+        let ending = told(&log, &request("series"), &outcome(HOUR), today());
+        assert_eq!((ending.streak, ending.away_days), (1, Some(6)));
+        assert_eq!((ending.seconds, ending.in_a_row, ending.today), (1800, 1, 1), "the session starts over");
+        assert_eq!(ending.total_seconds, 2 * 1800, "the total does not");
+
+        let log = [session("series", Some("tt1:1:1"), 1, HOUR), session("series", Some("tt1:1:2"), 0, HOUR)];
+        let ending = told(&log, &request("series"), &outcome(HOUR), today());
+        assert_eq!((ending.streak, ending.away_days), (2, Some(1)));
+        assert_eq!(told(&log[1..], &request("series"), &outcome(HOUR), today()).away_days, None, "the first time");
     }
 
     #[test]

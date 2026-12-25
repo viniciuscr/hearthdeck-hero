@@ -13,6 +13,9 @@ use crate::theme;
 /// How many insights fit the line.
 const INSIGHTS: usize = 3;
 
+/// A shorter time away than this is not worth saying.
+const AWAY: usize = 3;
+
 /// The card's height: it holds more lines than a game's.
 pub const HEIGHT: f32 = 148.;
 
@@ -77,7 +80,10 @@ fn insights(ending: &Ending) -> Vec<String> {
     if !ending.series && ending.ended && ending.sittings > 1 {
         lines.push(trn!(ending.sittings, "Seen in {n} sitting", "Seen in {n} sittings"));
     }
-    if ending.streak > 1 {
+    if let Some(days) = ending.away_days.filter(|days| *days >= AWAY) {
+        lines.push(trn!(days, "Back after {n} day", "Back after {n} days"));
+    }
+    if ending.series && ending.streak > 1 {
         lines.push(trn!(ending.streak, "{n} day in a row", "{n} days in a row"));
     }
     lines.truncate(INSIGHTS);
@@ -165,7 +171,7 @@ mod tests {
         let ending = Ending { ended: true, percent: Some(97), total_seconds: 7200, sittings: 3, streak: 4, ..stopped() };
         assert_eq!(headline(&ending), "Film finished");
         assert_eq!(figures(&ending), [("30m".to_owned(), "this session"), ("2h".to_owned(), "total")]);
-        assert_eq!(insights(&ending), ["Seen in 3 sittings", "4 days in a row"]);
+        assert_eq!(insights(&ending), ["Seen in 3 sittings"], "a streak is a series' own");
     }
 
     #[test]
@@ -181,6 +187,10 @@ mod tests {
         let ending = Ending { ended: true, series: true, episodes: Some((5, 12)), today: 2, sittings: 3, ..stopped() };
         assert_eq!(headline(&ending), "Episode finished");
         assert_eq!(insights(&ending), ["5 of 12 episodes watched", "2 episodes today"]);
+        let again = Ending { today: 1, streak: 4, away_days: Some(1), ..ending.clone() };
+        assert_eq!(insights(&again), ["5 of 12 episodes watched", "4 days in a row"]);
+        let back = Ending { today: 1, away_days: Some(6), ..ending.clone() };
+        assert_eq!(insights(&back), ["5 of 12 episodes watched", "Back after 6 days"]);
         assert_eq!(insights(&Ending { episodes: Some((12, 12)), today: 1, ..ending }), ["Every episode watched"]);
     }
 }
