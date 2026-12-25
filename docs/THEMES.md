@@ -257,6 +257,15 @@ It is a **recommendation**, not a layout:
 It only chooses among the arrangements the build already implements. It cannot
 add a new one; that is code (one `PageStyle` variant and one arm).
 
+## The Hub in Watch
+
+The dashboard's tiles are the space's (`app/src/fork/watch/hub.rs`). In Watch the
+first tile is the home's first row, under that row's name; the other titles come
+from the rows after it, each once; the week is the time watched; the pick is from
+the watchlist; and the shortcuts are My list and Statistics. Downloads, the
+journal, Emulators and Stores are the games' and are neither drawn nor offered in
+Customize there.
+
 ## Where the code lives
 
 | Path | What it does |

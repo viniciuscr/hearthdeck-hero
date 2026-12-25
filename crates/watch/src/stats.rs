@@ -12,7 +12,8 @@ use chrono::NaiveDate;
 use heronite_data::paths::AppPaths;
 
 pub use heronite_watch_stats::{
-    months, period, previous, Break, Bucket, Day, ProviderShare, Recap, SessionRecord, Span, TitleRow, TitleShare, Totals, TOP_TITLES,
+    months, period, previous, Break, Bucket, Day, Period, ProviderShare, Recap, SessionRecord, Span, TitleRow, TitleShare, Totals,
+    TOP_TITLES,
 };
 
 /// The recap of `span` as the clock reads it now. A session log that is missing
@@ -57,6 +58,15 @@ pub fn version(app: &AppPaths) -> Version {
 pub fn recap_on(app: &AppPaths, span: Span, today: NaiveDate) -> Recap {
     let sessions = heronite_watch_state::sessions::read(app).sessions;
     heronite_watch_stats::compute(&sessions, heronite_watch_stats::period(span, today))
+}
+
+/// The recap of the last `days` days, today included. The session log is read
+/// here: not for the UI thread.
+pub fn last_days(app: &AppPaths, today: NaiveDate, days: u32) -> Recap {
+    let sessions = heronite_watch_state::sessions::read(app).sessions;
+    let end = today + chrono::Duration::days(1);
+    let start = end - chrono::Duration::days(i64::from(days));
+    heronite_watch_stats::compute(&sessions, Period { span: Span::Week, start, end })
 }
 
 /// Today, as the app's clock reads it.
@@ -111,6 +121,9 @@ mod tests {
         assert_eq!(week.totals.sessions, 1);
         assert!((week.totals.hours() - 1.).abs() < 1e-9);
         assert_eq!(week.titles[0].title, "A Film");
+        let days = last_days(&app, today(), 7);
+        assert_eq!(days.day_seconds(today()), 3_600.);
+        assert_eq!(last_days(&app, today() + chrono::Duration::days(7), 7).totals.sessions, 0, "a week later it is out");
     }
 
     #[test]

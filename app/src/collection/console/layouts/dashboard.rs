@@ -14,9 +14,11 @@ use super::super::hero::{played_line, HeroSize};
 use super::super::tile::focus_frame;
 use super::top_recent;
 use crate::collection::data::played_ago;
+use crate::collection::Space;
 use crate::console::kit::{self, u};
 use crate::console::spatial::{self, Dir, Rect};
 use crate::console::{hint, look, Btn, Hint, Pad};
+use crate::fork::watch::{hub, my_list};
 use crate::icons::Icon;
 use crate::pages::Page;
 use crate::theme;
@@ -67,7 +69,13 @@ struct Tile<K> {
     key: Option<K>,
 }
 
-fn plan<K: Clone>(show: &DashboardWidgets, mut games: impl Iterator<Item = K>, random: Option<K>, journal: Option<K>) -> Vec<Tile<K>> {
+fn plan<K: Clone>(
+    show: &DashboardWidgets,
+    space: Space,
+    mut games: impl Iterator<Item = K>,
+    random: Option<K>,
+    journal: Option<K>,
+) -> Vec<Tile<K>> {
     let Some(first) = games.next() else { return Vec::new() };
     let mut out = vec![Tile { id: Id::Continue, rect: Rect::new(0., 0., 2., 2.), key: Some(first) }];
     let mut n = 0u8;
@@ -112,7 +120,8 @@ fn plan<K: Clone>(show: &DashboardWidgets, mut games: impl Iterator<Item = K>, r
             game(&mut out, 3., 2.);
         }
     }
-    if show.shortcuts {
+    // Fork-Seam: F-008 — Watch has no emulators and no stores: titles go there.
+    if show.shortcuts && space == Space::Games {
         widget(&mut out, Id::Shortcut(Shortcut::Emulators), Rect::new(4., 2., 1., 1.), None);
         widget(&mut out, Id::Shortcut(Shortcut::Stores), Rect::new(5., 2., 1., 1.), None);
     } else {
@@ -126,6 +135,8 @@ struct Digest {
     /// The library it was made from (its address), to tell a reload.
     lib: usize,
     day: NaiveDate,
+    /// The watch log it was made from; `None` in Games.
+    log: Option<heronite_watch::stats::Version>,
     /// Seconds played, oldest day first; the last is today.
     week: [f64; 7],
     note: Option<Note>,
@@ -195,7 +206,7 @@ fn build_digest(lib: &Library, id: usize, today: NaiveDate) -> Digest {
         .filter_map(|g| Some((g.key.clone(), newest_note(&journal::load(&lib.paths, &g.key))?)))
         .max_by_key(|(_, n)| n.2)
         .map(|(key, (text, at, _))| Note { key: key.into(), text, at });
-    Digest { lib: id, day: today, week, note }
+    Digest { lib: id, day: today, log: None, week, note }
 }
 
 /// A game to pick from the backlog: "plan to play", or never played.
@@ -270,7 +281,7 @@ fn panel() -> Div {
 impl CollectionView {
     fn dashboard_sync(&mut self, tab: usize, cx: &mut Context<Self>) {
         let Some(lib) = self.lib.clone() else { return };
-        let widgets = look::theme().layouts.dashboard.clone();
+        let widgets = hub::widgets(self.space, &look::theme().layouts.dashboard);
         let id = Arc::as_ptr(&lib) as usize;
         let today = Local::now().date_naive();
         let downloads = widgets.downloads.then(|| crate::services::try_downloads(cx)).flatten();
@@ -285,14 +296,23 @@ impl CollectionView {
                 })
             });
         }
+        let watch = (self.space == Space::Watch).then(|| self.app_paths.clone());
+        let log = watch.as_ref().map(heronite_watch::stats::version);
         let nav = &mut self.tab_nav(tab).dashboard;
-        let fresh = nav.digest.as_ref().is_some_and(|d| d.lib == id && d.day == today);
+        let fresh = nav.digest.as_ref().is_some_and(|d| d.lib == id && d.day == today && d.log == log);
         if nav.loading || fresh || !(widgets.week || widgets.journal) {
             return;
         }
         nav.loading = true;
         cx.spawn(async move |this, cx| {
-            let digest = cx.background_spawn(async move { build_digest(&lib, id, today) }).await;
+            let digest = cx
+                .background_spawn(async move {
+                    match watch {
+                        Some(app) => Digest { lib: id, day: today, log, week: hub::week(&app, today), note: None },
+                        None => build_digest(&lib, id, today),
+                    }
+                })
+                .await;
             this.update(cx, |this, cx| {
                 if !crate::console::active() {
                     return;
@@ -310,19 +330,29 @@ impl CollectionView {
     /// The mosaic for the tab's games and the theme's widgets.
     fn dashboard_tiles(&mut self, tab: usize, spec: &TabSpec) -> Vec<Tile<SharedString>> {
         let Some(lib) = self.lib.clone() else { return Vec::new() };
-        let widgets = look::theme().layouts.dashboard.clone();
+        let widgets = hub::widgets(self.space, &look::theme().layouts.dashboard);
         let games = self.console_games(&spec.source);
         let fresh = top_recent(&games, RECENT);
         // The mosaic keeps the order it was drawn in while the library
         // reloads: a page landing appends to it instead of re-sorting the
         // tiles under the person.
         let space = self.space;
-        let lead = self.home_lead(&spec.source).map(|mut lead| {
-            lead.truncate(RECENT);
-            lead
+        let day = Local::now().date_naive().num_days_from_ce() as u64;
+        // Fork-Seam: F-008 — the Watch home's own rows fill the mosaic, and its
+        // pick is from the person's list.
+        let lead = self.home_lead(&spec.source);
+        let watch_pick = (space == Space::Watch && widgets.random).then(|| {
+            let mut pool = self.console_games(my_list::List::Watchlist.source());
+            pool.retain(|g| my_list::to_start(g) && !lead.as_ref().is_some_and(|lead| lead.iter().any(|key| **key == *g.key)));
+            let i = daily_pick(pool.iter().map(|g| g.key.as_str()), day)?;
+            Some(SharedString::from(pool[i].key.clone()))
         });
+        let watch_pick = watch_pick.flatten();
         let recent: Vec<SharedString> = if let Some(lead) = lead {
-            lead
+            let under = self.shelves_under_lead(&spec.source).into_iter().flat_map(|shelf| shelf.keys);
+            let mut titles = hub::titles(lead, under, watch_pick.as_ref());
+            titles.truncate(RECENT);
+            titles
         } else {
             let nav = &mut self.tab_nav(tab).dashboard;
             if nav.recent_for.as_deref() != Some(spec.source.as_str()) {
@@ -334,13 +364,12 @@ impl CollectionView {
         let shown: std::collections::HashSet<&str> = recent.iter().map(|key| &**key).collect();
         let note = self.tab_nav(tab).dashboard.digest.as_ref().and_then(|d| d.note.as_ref()).map(|n| n.key.clone());
         let note = note.filter(|k| lib.get(k).is_some());
-        let day = Local::now().date_naive().num_days_from_ce() as u64;
-        let random = widgets.random.then(|| {
+        let random = (space == Space::Games && widgets.random).then(|| {
             let pool: Vec<&Arc<CollectionGame>> = games.iter().filter(|g| in_backlog(&lib, g) && !shown.contains(g.key.as_str())).collect();
             let i = daily_pick(pool.iter().map(|g| g.key.as_str()), day)?;
             Some(SharedString::from(pool[i].key.clone()))
         });
-        plan(&widgets, recent.into_iter(), random.flatten(), note)
+        plan(&widgets, space, recent.into_iter(), random.flatten().or(watch_pick), note)
     }
 
     fn dashboard_download(cx: &App) -> Option<Download> {
@@ -369,6 +398,8 @@ impl CollectionView {
         self.console_focus_game(tiles[at].key.clone().or_else(|| tiles[0].key.clone()), cx);
 
         let download = Self::dashboard_download(cx);
+        // Fork-Seam: F-008 — the first tile is the home's first row, whichever it is.
+        let lead: SharedString = self.home_lead_title(&spec.source).map_or_else(|| tr!("Continue").into(), |(title, _)| title);
         let shape = look::theme().layouts.dashboard.art.shape();
         let cells = Cells::new(window, self.hints_visible(), shape.map(|s| self.dash_ratio(s)));
         // The focused tile is drawn last, over its neighbours.
@@ -379,11 +410,11 @@ impl CollectionView {
             let (l, top, w, h) = cells.place(t.rect);
             let on = i == at;
             let body = match (t.id, t.key.as_ref()) {
-                (Id::Continue, Some(k)) => self.dash_continue(k, shape, w, h, on, window),
+                (Id::Continue, Some(k)) => self.dash_continue(k, &lead, shape, w, h, on, window),
                 (Id::Game(_), Some(k)) => self.dash_game(k, shape, w, h, on, window),
                 (Id::Random, Some(k)) => self.dash_random(k, w, h, on, window),
                 (Id::Journal, Some(k)) => self.dash_journal(note.as_ref().filter(|n| &n.key == k), h),
-                (Id::Week, _) => dash_week(week, h),
+                (Id::Week, _) => dash_week(week, self.space, h),
                 (Id::Downloads, _) => dash_downloads(download.as_ref(), w),
                 (Id::Shortcut(s), _) => self.dash_shortcut(s),
                 _ => div(),
@@ -479,12 +510,23 @@ impl CollectionView {
             }))
     }
 
-    fn dash_continue(&mut self, key: &SharedString, shape: Option<TileShape>, w: f32, h: f32, on: bool, window: &Window) -> Div {
+    #[allow(clippy::too_many_arguments)]
+    fn dash_continue(
+        &mut self,
+        key: &SharedString,
+        lead: &str,
+        shape: Option<TileShape>,
+        w: f32,
+        h: f32,
+        on: bool,
+        window: &Window,
+    ) -> Div {
         let Some(game) = self.lib.as_ref().and_then(|l| l.get(key)).cloned() else { return div() };
         let art = self.dash_art(key, shape, w, h, on, window);
         let name = self.console_name(&game, HeroSize { title: 30., logo: (w * 0.7, 66.), ..HeroSize::default() }, window);
         let running = self.playing.contains_key(&game.app_name) || self.preparing.contains_key(&game.app_name);
-        let label = if game.installed && !running { tr!("Continue") } else { self.primary_label(&game) };
+        let started = self.space == Space::Games || game.last_played.is_some();
+        let label = if game.installed && !running && started { tr!("Continue") } else { self.primary_label(&game) };
         // Its Play or Install hidden: no pill that offers it.
         let pill = !self.primary_hidden(key);
         let line = played_line(self.space, &game, self.console_last_played(&game).as_deref(), false);
@@ -508,7 +550,7 @@ impl CollectionView {
                     .flex_col()
                     .justify_end()
                     .gap(u(10.))
-                    .child(kit::kicker(tr!("Continue")))
+                    .child(kit::kicker(lead))
                     .child(name)
                     .child(
                         div()
@@ -561,6 +603,7 @@ impl CollectionView {
                 None => tr!("Not played yet").to_string(),
             }
         };
+        let kicker = if self.space == Space::Watch { tr!("From your list") } else { tr!("Backlog pick") };
         panel()
             .flex_row()
             .items_center()
@@ -586,7 +629,7 @@ impl CollectionView {
                     .flex()
                     .flex_col()
                     .gap(u(5.))
-                    .child(kicker_with(Some(Icon::AutoAwesome), tr!("Backlog pick")))
+                    .child(kicker_with(Some(Icon::AutoAwesome), kicker))
                     .child(
                         div()
                             .text_size(u(19.))
@@ -621,6 +664,10 @@ impl CollectionView {
 
     fn dash_shortcut(&self, s: Shortcut) -> Div {
         let (icon, label, sub) = match s {
+            Shortcut::Library if self.space == Space::Watch => {
+                let n = self.watch_lists().first().map_or(0, |list| self.console_games(list.source()).len());
+                (Icon::GridView, tr!("My list"), Some(trn!(n, "{n} title", "{n} titles")))
+            }
             Shortcut::Library => {
                 let n = self.lib.as_ref().map_or(0, |l| l.games.len());
                 (Icon::GridView, tr!("Library"), Some(trn!(n, "{n} game", "{n} games")))
@@ -664,6 +711,13 @@ impl CollectionView {
             Id::Shortcut(Shortcut::Stores) => {
                 let page = self.pages.stores_page();
                 self.navigate(page, window, cx);
+            }
+            Id::Shortcut(Shortcut::Library) if self.space == Space::Watch => {
+                // My list can be off: everything there is, then.
+                let list = self.watch_lists().first().map(|list| list.source());
+                if !list.is_some_and(|list| self.open_my_list(list)) {
+                    self.console_open_library(window, cx);
+                }
             }
             Id::Shortcut(Shortcut::Library) => self.console_open_library(window, cx),
             _ => {}
@@ -709,11 +763,12 @@ impl CollectionView {
 }
 
 /// The week's play time and a bar per day (today in the focus colour).
-fn dash_week(week: Option<[f64; 7]>, h: f32) -> Div {
+fn dash_week(week: Option<[f64; 7]>, space: Space, h: f32) -> Div {
     let days = week.unwrap_or([0.; 7]);
     let total: f64 = days.iter().sum();
     let most = days.iter().copied().fold(1., f64::max);
     let bars_h = (h - 104.).max(24.);
+    let nothing = if space == Space::Watch { tr!("Nothing watched this week") } else { tr!("Nothing played this week") };
     let bars = div().flex().items_end().gap(u(5.)).h(u(bars_h)).children(days.iter().enumerate().map(|(i, secs)| {
         let today = i == days.len() - 1;
         div().flex_1().h(u((bars_h * (*secs / most) as f32).max(5.))).rounded(u(3.)).bg(if today {
@@ -727,7 +782,7 @@ fn dash_week(week: Option<[f64; 7]>, h: f32) -> Div {
         .child(if total > 0. {
             kit::title(stats::fmt_secs(total), 26.)
         } else {
-            div().text_size(u(14.)).text_color(theme::text_muted()).child(tr!("Nothing played this week"))
+            div().text_size(u(14.)).text_color(theme::text_muted()).child(nothing)
         })
         .child(div().flex_1())
         .child(bars)
@@ -761,7 +816,7 @@ mod tests {
     use heronite_data::console_theme::DashboardArt;
 
     use super::{
-        newest_note, plan, week_secs, Cells, DashboardWidgets, Dir, GameJournal, Id, LocalGameSession, NaiveDate, Rect, COLS, ROWS,
+        newest_note, plan, week_secs, Cells, DashboardWidgets, Dir, GameJournal, Id, LocalGameSession, NaiveDate, Rect, Space, COLS, ROWS,
     };
     use super::{GAP, SIDE, TOP};
     use crate::console::spatial;
@@ -797,7 +852,7 @@ mod tests {
 
     #[test]
     fn the_mosaic_fills_six_by_three_without_overlaps() {
-        let t = plan(&ALL, games(30), Some(100), Some(101));
+        let t = plan(&ALL, Space::Games, games(30), Some(100), Some(101));
         assert_eq!(t.len(), 13);
         assert_eq!(t[0].id, Id::Continue);
         assert_eq!(t[0].key, Some(0));
@@ -812,8 +867,19 @@ mod tests {
     }
 
     #[test]
+    fn watch_has_titles_where_the_games_have_emulators_and_stores() {
+        let t = plan(&crate::fork::watch::hub::widgets(Space::Watch, &ALL), Space::Watch, games(30), Some(100), None);
+        assert!(t.iter().all(|t| !matches!(
+            t.id,
+            Id::Downloads | Id::Journal | Id::Shortcut(super::Shortcut::Emulators) | Id::Shortcut(super::Shortcut::Stores)
+        )));
+        let room: f32 = t.iter().map(|t| t.rect.w * t.rect.h).sum();
+        assert_eq!(room, COLS * ROWS, "no hole is left");
+    }
+
+    #[test]
     fn every_tile_can_be_reached_with_the_d_pad() {
-        let t = plan(&ALL, games(30), Some(100), Some(101));
+        let t = plan(&ALL, Space::Games, games(30), Some(100), Some(101));
         let rects: Vec<Rect> = t.iter().map(|t| t.rect).collect();
         let mut seen = vec![false; t.len()];
         let mut stack = vec![0];

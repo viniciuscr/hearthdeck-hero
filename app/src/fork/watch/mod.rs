@@ -2,6 +2,7 @@
 
 pub mod end_card;
 pub mod filters;
+pub mod hub;
 pub mod my_list;
 pub mod page_config;
 pub mod pages;

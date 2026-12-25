@@ -200,7 +200,9 @@ pub fn rows(card: Card, cx: &Ctx) -> Vec<Row> {
         Card::Menu => menu_rows(cx),
         _ => Vec::new(),
     };
-    v.extend(OPTS.iter().filter(|o| o.card == card).map(|o| opt_row(o, cx)));
+    v.extend(
+        OPTS.iter().filter(|o| o.card == card && !crate::fork::watch::hub::option_hidden(cx.data.space, o.id)).map(|o| opt_row(o, cx)),
+    );
     v
 }
 
@@ -231,7 +233,7 @@ fn cards_rows(cards: &[Card], cx: &Ctx) -> Vec<Row> {
 
 fn opt_row(o: &Opt, cx: &Ctx) -> Row {
     let p = cx.prefs;
-    let label = tr(o.label);
+    let (label, desc) = crate::fork::watch::hub::option_words(cx.data.space, o.id).unwrap_or((tr(o.label), o.desc));
     let mut row = match &o.kind {
         Kind::Toggle { get, .. } => Row::toggle(o.id, label, get(p)),
         Kind::Choice { names, get, .. } => {
@@ -240,8 +242,8 @@ fn opt_row(o: &Opt, cx: &Ctx) -> Row {
         Kind::Number { min, max, step, suffix, get, .. } => Row::number(o.id, label, get(p), *min, *max, *step, suffix),
         Kind::Text { get, .. } | Kind::File { get, .. } => Row::text(o.id, label, get(p)),
     };
-    if !o.desc.is_empty() {
-        row = row.desc(tr(o.desc));
+    if !desc.is_empty() {
+        row = row.desc(tr(desc));
     }
     if o.id == "background.image" {
         let own = p.theme.background.source == BackgroundSource::Image;
@@ -368,7 +370,8 @@ fn theme_rows(cx: &Ctx) -> Vec<Row> {
 /// The line under the theme row: what it is, and whether it was changed.
 pub fn theme_note(p: &ConsolePrefs, data: &Data, edited: bool) -> String {
     let base = base_theme(p, data);
-    let text = base.as_ref().map(|b| if b.description.is_empty() { String::new() } else { tr(&b.description).to_string() });
+    let text = base.as_ref().map(|b| crate::fork::watch::hub::description(data.space, b));
+    let text = text.map(|text| if text.is_empty() { String::new() } else { tr(text).to_string() });
     match (edited, text) {
         (true, Some(t)) if !t.is_empty() => tr!("Changed from the theme it started from. {description}", description = t),
         (true, _) => tr!("Changed from the theme it started from.").into(),

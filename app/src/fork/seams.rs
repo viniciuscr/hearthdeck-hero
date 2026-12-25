@@ -149,6 +149,12 @@ const SEAMS: &[Seam] = &[
         why: "the focused cover's caption says watched, and a title nothing can play stays grey",
     },
     Seam {
+        file: "app/src/collection/console/layouts/dashboard.rs",
+        register: &["F-008", "F-016"],
+        sites: &["Fork-Seam: F-008", "hub::widgets(self.space", "hub::week(&app, today)", "hub::titles(lead, under"],
+        why: "the Hub's mosaic in Watch has the space's own tiles, without the games' downloads, journal, emulators and stores",
+    },
+    Seam {
         file: "app/src/collection/console/layouts/cinema.rs",
         register: &["F-008", "F-016"],
         sites: &["Fork-Seam: F-008", "watched_or_played(self.space, &time)", "self.home_lead_title(&spec.source)"],
