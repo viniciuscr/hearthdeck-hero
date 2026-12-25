@@ -58,8 +58,6 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Tests
-        run: cargo test --workspace --no-fail-fast
       # The app as this commit draws it, to look at a change without building it
       # or releasing it. Not a release: unoptimised, and without the app's keys.
       - name: Build the app to look at
@@ -69,6 +67,8 @@ jobs:
           name: app-to-look-at
           path: target/debug/hearthdeck-hero
           retention-days: 3
+      - name: Tests
+        run: cargo test --workspace --no-fail-fast
       # Providers are cargo features, so the default build alone never proves
       # the facade's wiring: check both ends of the matrix.
       - name: Watch provider features
