@@ -1,221 +1,168 @@
-<h1 align="center"><a href="https://heronite.app"><img src="assets/icon.svg" alt="" width="44" height="51" align="absmiddle" /></a> Heronite</h1>
+<h1 align="center"><img src="assets/icon.svg" alt="" width="44" height="51" align="absmiddle" /> Hearthdeck Hero</h1>
 
 <p align="center">
-  <a href="https://github.com/RafaelGoulartB/Heronite"><img alt="GitHub stars" src="https://img.shields.io/github/stars/RafaelGoulartB/Heronite?style=social" /></a>
-  <a href="https://github.com/RafaelGoulartB/Heronite/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/RafaelGoulartB/Heronite?color=2B8CA8&label=release" /></a>
-  <a href="https://github.com/RafaelGoulartB/Heronite/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/RafaelGoulartB/Heronite/total?color=2B8CA8&logo=github&label=downloads" /></a>
-  <a href="https://github.com/RafaelGoulartB/Heronite/actions/workflows/ci.yml"><img alt="CI on Linux and Windows" src="https://img.shields.io/github/actions/workflow/status/RafaelGoulartB/Heronite/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white" /></a>
+  <b>Everything your TV needs, in one place.</b><br />
+  A full entertainment system for a Linux PC: games, emulators, films, series and anime, all from one controller.
+</p>
+
+<p align="center">
+  <a href="https://github.com/viniciuscr/hearthdeck-hero/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/viniciuscr/hearthdeck-hero?color=2B8CA8&label=release" /></a>
+  <a href="https://github.com/viniciuscr/hearthdeck-hero/actions/workflows/fork-ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/viniciuscr/hearthdeck-hero/fork-ci.yml?branch=fork%2Fmain&label=CI&logo=githubactions&logoColor=white" /></a>
   <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-2B8CA8.svg?logo=rust&logoColor=white" />
   <a href="LICENSE"><img alt="License: GPL v3" src="https://img.shields.io/badge/License-GPL_v3-2B8CA8.svg" /></a>
 </p>
 
 <p align="center">
-  Every game you own, on Linux and Windows, in one fast native launcher.
+  <a href="#set-up-the-machine"><b>Set it up</b></a> ·
+  <a href="#hearthdeck-hero-or-heronite"><b>How it differs from Heronite</b></a> ·
+  <a href="docs/BOOTSTRAP.md"><b>Setup guide</b></a> ·
+  <a href="https://github.com/viniciuscr/hearthdeck-hero/releases"><b>Releases</b></a> ·
+  <a href="https://github.com/viniciuscr/hearthdeck-hero/issues"><b>Issues</b></a>
 </p>
 
 <p align="center">
-  <a href="https://heronite.app"><b>Website</b></a> ·
-  <a href="https://github.com/RafaelGoulartB/Heronite/releases/latest"><b>Download</b></a> ·
-  <a href="https://github.com/RafaelGoulartB/Heronite/releases"><b>Release notes</b></a> ·
-  <a href="https://github.com/RafaelGoulartB/Heronite/wiki"><b>Wiki</b></a>
+  <img alt="From the games to Watch in Hearthdeck Hero: a game on screen, the menu, the Continue watching row, a series that goes on from episode 4, and My list" src="assets/screenshots/hearthdeck/demo.webp" width="100%" />
 </p>
 
-<p align="center">
-  <img alt="Heronite's Collection in Focus view: picking CONTROL and back to ELDEN RING, a look at its Compatibility, Performance and GPU settings, then the Grid view and back to Focus" src="assets/screenshots/demo.webp" width="100%" />
-</p>
+A TV usually needs a box for games, another for streaming, and a remote for each. Hearthdeck Hero puts all of it in one system: your PC games, the classics you emulate, your films, your series and your anime, side by side and always at hand.
 
-Heronite brings your games from Steam, Epic Games, GOG, Amazon Games, itch.io, Xbox and PC Game Pass, Battle.net, EA app, Ubisoft Connect, and Rockstar Games, plus emulated, native Linux, and Windows games, into one Collection. It launches them natively, through Wine/Proton on Linux, or through an emulator, records every session, and [stays light on your PC](#light-on-your-pc) as a native Rust app (GPUI, GPU rendered).
+Connect a PC to the TV, run one script on a fresh Arch-based Linux, and the whole machine becomes your entertainment system. It turns on straight into Hearthdeck Hero, with no desktop and no login screen in the way, and the keyboard can stay in a drawer.
 
-Coming from Heroic, Lutris, Bottles, Faugus, or Playnite? Heronite imports your games from them.
+Play a game after dinner, then put on a series: it goes on from the episode you stopped in. Same screen, same controller.
 
-## 📥 Download
+## Hearthdeck Hero or Heronite?
 
-<div align="center">
+Hearthdeck Hero is a fork of [Heronite](https://github.com/RafaelGoulartB/Heronite), a fast native game launcher by Rafael Goulart. The game library, the stores, Wine and Proton, the emulators and console mode itself are Heronite's work, and we merge its updates regularly.
 
-| Download | Details |
+The two projects want different things:
+
+| | Heronite | Hearthdeck Hero |
+|:---|:---|:---|
+| **What it is** | A game launcher for your computer | A full entertainment system for your TV |
+| **Where it runs** | Your desktop, on Linux or Windows | A dedicated Linux PC, connected to a TV |
+| **Main interface** | A desktop window, with a console mode for the couch | The full-screen TV interface, from the moment it turns on |
+| **What it plays** | Games | Games, films, series and anime |
+| **What it installs** | The app | The app, the session, the emulators, the video player and the controller profiles |
+
+**Want a launcher for the PC you work on? Use [Heronite](https://github.com/RafaelGoulartB/Heronite).** It is made for that. The desktop view is still in here, but it is not what we design for or test first, and we do not publish a Windows version.
+
+## What you get
+
+### 🎮 Games
+
+Your library from Steam, Epic Games, GOG, Amazon Games and itch.io, with Windows games through Wine and Proton. The setup also installs RetroArch with cores for the classic systems, Dolphin for GameCube and Wii, and PCSX2 for PlayStation 2.
+
+### 🎬 Watch
+
+Films, series and anime have their own space beside the games, with the same covers, the same controls and the same feel.
+
+- **Play goes on with the series.** It knows the episode you stopped in and the one that comes next.
+- **One episode after another.** The next one counts down by itself. Press A to skip the wait, or B to stop.
+- **See how far you are.** Between episodes: how long you have watched, and how much of the series is left. Come back after some days, and it reminds you where you were.
+- **Your lists in one place.** Simkl, AniList and MyAnimeList are merged into one library on your machine.
+- **Your own statistics** for what you watch, as for what you play.
+
+Watch plays through Stremio's service and [mpv](https://mpv.io). It comes with no films and no stream sources: what you can play is what your own account and add-ons give you.
+
+### 📺 Made for the couch
+
+- **A controller for everything,** in the menus, over a game and during a film.
+- **Themes and layouts** for the TV interface, with separate ones for games and for Watch.
+- **An overlay over the game** for volume, screenshots and notes.
+- **Save backups** with Ludusavi, emulator saves included.
+
+<table>
+  <tr>
+    <td width="50%" align="center"><a href="assets/screenshots/hearthdeck/home.webp"><img src="assets/screenshots/hearthdeck/home.webp" width="100%" alt="Watch's Home with Pepper & Carrot picked in Continue watching, and a row from the person's list under it" /></a><br /><sub><b>Watch</b></sub></td>
+    <td width="50%" align="center"><a href="assets/screenshots/hearthdeck/games.webp"><img src="assets/screenshots/hearthdeck/games.webp" width="100%" alt="The games as large covers with SuperTuxKart picked, its play time and when it was last played" /></a><br /><sub><b>Games</b></sub></td>
+  </tr>
+</table>
+
+<sub>A demo library, with free films and games. <a href="assets/screenshots/hearthdeck/CREDITS.md">Artwork credits</a></sub>
+
+### ⚡ Local first
+
+What you play and watch is saved on your machine first and shown at once. Online accounts are updated afterwards, in the background, so the screen does not wait for them.
+
+## Set up the machine
+
+You need an `x86_64` PC with a fresh Arch-based Linux (Arch, CachyOS, EndeavourOS...), a GPU with a Vulkan driver, and a network connection.
+
+> [!IMPORTANT]
+> The script is for a **dedicated machine**. It turns off the login screen and makes the PC start in Hearthdeck Hero. Do not run it on the computer you work on.
+
+**1. See what it would do.** This changes nothing:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/viniciuscr/hearthdeck-hero/fork/main/scripts/bootstrap.sh | sudo bash -s -- --dry-run
+```
+
+**2. Run it:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/viniciuscr/hearthdeck-hero/fork/main/scripts/bootstrap.sh | sudo bash -s --
+```
+
+**3. Restart, and pick up the controller.**
+
+The script:
+
+- creates an account for the TV, and starts it by itself when the PC turns on;
+- installs the app, the emulators, the video player and the graphics driver (on NVIDIA you install the driver first);
+- sets up Xbox and PlayStation controllers for RetroArch and for the video player;
+- picks the sound output, and mounts your other disks;
+- asks for the keys of the film and anime services you want to use.
+
+It asks before the risky steps, keeps a copy of each file it edits, and is safe to run again. The [setup guide](docs/BOOTSTRAP.md) lists every change and how to undo it.
+
+### Updates
+
+The script adds our package repository, so the app updates with the system:
+
+```bash
+sudo pacman -Syu
+```
+
+The packages in that repository are not signed yet.
+
+### Only the app
+
+Each [release](https://github.com/viniciuscr/hearthdeck-hero/releases/latest) also has an Arch package, a `.deb` and an `.rpm`. They install the app alone, without the TV session. Start it full screen with `hearthdeck-hero --console`.
+
+## Under the hood
+
+- One native Rust app, drawn on the GPU with GPUI. No browser engine draws the interface.
+- The TV session is [sway](https://swaywm.org) running a single full-screen app.
+- Watch lives in its own crates, apart from Heronite's code, so upstream updates keep merging.
+
+| Read | For |
 |:---|:---|
-| **🐧 [Linux AppImage](https://github.com/RafaelGoulartB/Heronite/releases/latest/download/Heronite-x86_64.AppImage)** | Any distro · Self-updating |
-| **🪟 [Windows Installer](https://github.com/RafaelGoulartB/Heronite/releases/latest/download/Heronite-Setup-x86_64.exe)** | Windows 10/11 · No admin required |
-| **🪟 [Windows Portable](https://github.com/RafaelGoulartB/Heronite/releases/latest/download/Heronite-Portable-x86_64.zip)** | Extract the ZIP and run |
-
-**Other installation options**
-
-| Platform | Install with |
-|:---|:---|
-| 🪟 Windows | [Scoop](docs/INSTALL.md#windows) |
-| 🐧 Arch Linux | [Pacman](docs/INSTALL.md#arch-linux) · [.pkg.tar.zst](https://github.com/RafaelGoulartB/Heronite/releases/latest) |
-| 🐧 Debian / Ubuntu | [APT](docs/INSTALL.md#downloaded-files) · [.deb](https://github.com/RafaelGoulartB/Heronite/releases/latest) |
-| 🐧 Fedora | [COPR](docs/INSTALL.md#fedora) · [.rpm](https://github.com/RafaelGoulartB/Heronite/releases/latest) |
-| ❄️ NixOS / Nix | [Nix flake](docs/INSTALL.md#nixos-and-nix) |
-
-[Installation guide](docs/INSTALL.md)
-
-</div>
-
-The Windows files are not code-signed yet, so SmartScreen may warn about them: choose **More info**, then **Run anyway**.
-
----
-
-## Your library, organized
-
-- **Collection:** a list with details or a grid of covers, grouped by status, store, genre, series, game mode (co-op, split screen...), or year, and filtered by any of those or by the tags Steam players gave a game. Details show screenshots, How Long To Beat, achievements, and a play timeline.
-- **Ratings:** give a game half stars or a grade out of 100, and sort, group or build smart categories by it.
-- **Journal:** notes on your play days and screenshots.
-- **Views:** filter, sort, and save presets like Playing now or Backlog. Search forgives typos.
-- **Bulk edits:** change many games at once, with undo.
-- **Command palette:** <kbd>Ctrl</kbd> <kbd>K</kbd> opens any page, action, or game.
-- **Add any game:** programs, browser games, scripts, or ROM folders, with art from Steam, SteamGridDB, IGDB, and more.
-- **Experimental PC metadata:** opt-in, keyless PC metadata and artwork from IGDB via LizardByte GameDB, with verified store IDs where available.
-
-<table>
-  <tr>
-    <td width="50%" align="center"><a href="assets/screenshots/collection.webp"><img src="assets/screenshots/collection.webp" width="100%" alt="Collection in Focus view with ELDEN RING selected, showing screenshots, overview, details, and the play timeline over the game's art" /></a><br /><sub><b>Collection</b></sub></td>
-    <td width="50%" align="center"><a href="assets/screenshots/command-palette.webp"><img src="assets/screenshots/command-palette.webp" width="100%" alt="Command palette searching for 'contr', listing matching games and the play, settings, and open folder actions for Control" /></a><br /><sub><b>Command palette</b></sub></td>
-  </tr>
-</table>
-
-## Stores and launchers
-
-- **Epic Games, GOG, and Amazon Games:** log in and install, update, repair, or move games from one download queue. On Windows, games from their official launchers come in without downloading again.
-- **itch.io:** log in with an API key; the games your account bought or claimed come in, and you install, update, and uninstall them from the same download queue, through butler, itch.io's own tool. When a game has several files, you choose which one to install, can keep more than one, and pick the one Play starts. Windows-only games run under Wine/Proton on Linux.
-- **Steam:** your library comes in by itself, no login needed.
-- **Xbox and PC Game Pass (Windows):** Microsoft Store and Game Pass games show up in your Collection, launch from Heronite, and count their play time.
-- **Battle.net, EA app, Ubisoft Connect, and Rockstar Games:** their games join your Collection, through the store's own app on Windows and in its own Wine prefix on Linux. Connect your EA account on the EA app's page to also see the EA games you own that are not installed.
-- **Other launchers:** import and sync games from Heroic, Lutris, Bottles, and Faugus on Linux, and from Heroic and Playnite on Windows (Settings → Other launchers).
-- **Games you already have:** add one by hand, or a whole folder at once.
-- **Software:** keep OBS, a mod manager, or a controller mapper one click away in the ☰ menu. Pick them from the programs Heronite finds on your PC (Start menu and Microsoft Store apps on Windows; `.desktop` entries, Flatpak and Snap included, on Linux) or add any other, and list them in the library too if you want.
-
-## Configure and play
-
-- **Wine and Proton (Linux):** per-game version and prefix, DXVK, gamescope, FPS limit, DLSS/FSR upgrades, Winetricks, and frame generation: [MAKO FG](https://github.com/eugeniosegala/MAKO), free and downloaded by Heronite when you pick it, or Lossless Scaling through lsfg-vk.
-- **Wine Manager (Linux):** download Proton-CachyOS, GE-Proton, and other builds, and manage prefixes.
-- **Launching:** scripts before and after, programs alongside (like trainers), and presets to reuse.
-- **Hooks:** your own scripts or programs when Heronite opens, closes, comes to the front or leaves it, and when any game starts or ends (Settings → Hooks).
-- **Sandbox (Linux):** run untrusted games without network or access to your home folder.
-- **Emulators:** detected by themselves, installed from inside Heronite (AppImage, Flatpak, your distribution's packages, winget or Scoop), or added with RetroArch cores, with ROM scanning and save states.
-- **GOG achievements without GOG Galaxy:** [Comet](https://github.com/imLinguin/comet) runs beside GOG games on Windows and Linux, so what they unlock counts on your GOG account and shows over the game as it happens.
-- **In-game overlay:** volume, screenshots and notes over the game; Linux also has live FPS limits and can show or hide MangoHud. Windows supports windowed/borderless games, with Ctrl+Shift+G or an XInput controller's Back+Start ([limits](docs/WINDOWS-MIGRATION.md#-in-game-overlay)).
-- **MangoHud (Linux):** choose what its HUD shows over every game (frame rate, frame times, temperatures, load) and how it looks, with a live preview and presets (Settings → MangoHud). When MangoHud is missing, Heronite installs it with your distribution's package manager or shows the command. Game defaults → MangoHud → Also in Steam games puts it in Steam games too, whose launch options Steam keeps: each gets it once, and starting hidden or shown follows the defaults.
-- **Replay (Linux):** save the last seconds of play with Guide + X, recorded by [gpu-screen-recorder](https://git.dec05eba.com/gpu-screen-recorder/about/).
-
-<table>
-  <tr>
-    <td width="50%" align="center"><a href="assets/screenshots/game-settings.webp"><img src="assets/screenshots/game-settings-proton.webp" width="100%" alt="Control's Compatibility settings: GE-Proton-latest as the version, ProtonDB Platinum with the recommended build, the game's prefix, and the Winecfg, Winetricks, and Run .exe in prefix buttons" /></a><br /><sub><b>Proton and prefix, per game</b></sub></td>
-    <td width="50%" align="center"><a href="assets/screenshots/wine-manager.webp"><img src="assets/screenshots/wine-manager-builds.webp" width="100%" alt="Wine Manager with Proton-CachyOS, GE-Proton, DW-Proton, UMU-Proton, and Proton-EM, each explained, next to the list of Proton-CachyOS builds" /></a><br /><sub><b>Wine Manager</b></sub></td>
-  </tr>
-</table>
-
-## Look back at what you played
-
-- **Statistics:** play time by week, month, or year, plus a yearly backlog goal.
-- **Year in review:** your year as full-screen stories, with a card to share.
-- **Sessions:** every launch is recorded, and screenshots are matched to the game.
-
-<table>
-  <tr>
-    <td width="50%" align="center"><a href="assets/screenshots/statistics.webp"><img src="assets/screenshots/statistics.webp" width="100%" alt="Statistics Overview for October 2026 with total time played, cards for the other tabs, and a day-by-day chart per game" /></a><br /><sub><b>Overview</b></sub></td>
-    <td width="50%" align="center"><a href="assets/screenshots/year-in-review.webp"><img src="assets/screenshots/year-in-review.webp" width="100%" alt="Year in review intro story: Your 2026 in games, with days, games, and sessions next to a wall of covers" /></a><br /><sub><b>Year in review</b></sub></td>
-  </tr>
-  <tr>
-    <td width="50%" align="center"><a href="assets/screenshots/stats-backlog.webp"><img src="assets/screenshots/stats-backlog.webp" width="100%" alt="Backlog tab for 2026 with 9 games beaten, the yearly goal ring, and the beaten games along the year" /></a><br /><sub><b>Backlog</b></sub></td>
-    <td width="50%" align="center"><a href="assets/screenshots/year-in-review-wrap.webp"><img src="assets/screenshots/year-in-review-wrap.webp" width="100%" alt="Year in review closing story: 410 screenshots, 9 games beaten, and a share card with 711 hours played in 2026" /></a><br /><sub><b>Share card</b></sub></td>
-  </tr>
-</table>
-
-## Console mode
-
-A controller-first layout for the couch or a TV. Turn it on from the ☰ menu, the palette, or with `--console`.
-
-- **Themes:** eight layouts (Shelves, Spotlight, Cinema, Grid, Wheel, and more), with your own covers, colours, fonts, and menus.
-- **Share them:** seven built-in themes, or export yours as a `.heronite-theme.json` file.
-- **Light when off:** nothing loads until you turn it on. It can open at startup or when a controller connects.
-
-<table>
-  <tr>
-    <td width="50%" align="center"><a href="assets/screenshots/console-home.webp"><img src="assets/screenshots/console-home.webp" width="100%" alt="Console home with SP Football Life 2026 large over its art and a Continue playing shelf of covers" /></a><br /><sub><b>Home</b></sub></td>
-    <td width="50%" align="center"><a href="assets/screenshots/console-game.webp"><img src="assets/screenshots/console-game.webp" width="100%" alt="Console game page for ELDEN RING with Play, Status, Favourite, Game settings, Playtime, and Ludusavi backup rows next to its details" /></a><br /><sub><b>Game page</b></sub></td>
-  </tr>
-</table>
-
-## Make it yours
-
-- **Appearance:** dark or light, accent colour, fonts, density, and a background picture.
-- **Language:** English, Portuguese (Brazil), Spanish, German, French, Chinese (Simplified), Russian, Turkish, and Polish.
-- **Saves and backups:** Ludusavi save backups after each session (and, if you choose, every 15 minutes to 2 hours while you play), and scheduled Collection backups.
-- **Sync:** status, ratings, notes, and play time stay the same across your PCs or both sides of a dual boot, through a shared folder or a cloud account ([rclone](https://rclone.org/)), which can also keep your backups, saves, and screenshots.
-- **Storage:** see what your games take on each disk and clean up leftovers.
-- **Startup:** start with the system, and launch games from `heronite://` links.
-
-<table>
-  <tr>
-    <td width="50%" align="center"><a href="assets/screenshots/console-settings.webp"><img src="assets/screenshots/console-settings.webp" width="100%" alt="Console mode settings: the Minimal, Classic, Cinema, and Pulse themes, and the theme in use with a live preview next to its focus colour, cover shape and size, corners, background picture, font, hint bar, and button glyphs" /></a><br /><sub><b>Console mode themes</b></sub></td>
-    <td width="50%" align="center"><a href="assets/screenshots/storage.webp"><img src="assets/screenshots/storage-panel.webp" width="100%" alt="Storage settings with disk usage bars, space to free up, and a treemap of installed games by size" /></a><br /><sub><b>Storage</b></sub></td>
-  </tr>
-</table>
-
-## Community add-ons
-
-Install desktop themes, console themes, metadata sources and extensions made by the community from inside Heronite, or build your own and share them in [heronite-addons](https://github.com/RafaelGoulartB/heronite-addons).
-
-**Docs:** [Themes in Hearthdeck Hero](docs/THEMES.md) · [Desktop themes](docs/extension/themes.md) · [Console themes](docs/extension/console-themes.md) · [Metadata sources](docs/extension/metadata.md) · [Extensions](docs/extension/extensions.md)
-
-If an add-on keeps Hearthdeck Hero from opening, start it with `--safe-mode`: it starts without the desktop theme and the general extensions for that run (metadata sources and console themes still run), and both stay installed. After a start that does not stay up, Hearthdeck Hero also turns extensions off for the next start by itself and says so ([more](docs/extension/extensions.md#if-an-extension-breaks-heronite)).
-
-## Light on your PC
-
-A single native process drawn on the GPU, with no bundled browser like Electron-based launchers carry. The idle numbers come from [`scripts/idle-cost.sh`](scripts/idle-cost.sh), so you can check them on your own PC. Usage from a collection with 200 games.
-
-| | Heronite Usage |
-|---|---|
-| Memory while idle | **~150 MB** in a single process, **~80 MB** closed to the tray |
-| CPU while idle | **~0.1%** (0.05 s of CPU time over 60 s) |
-| Install size | **64 MB** (app + store login helper) |
-| Start to library on screen | **~215 ms** median |
-
-
-## Run from source
+| [Setup guide](docs/BOOTSTRAP.md) | Every step, option and undo of the script |
+| [Themes](docs/THEMES.md) | Changing how it looks, or making your own theme |
+| [Watch](docs/WATCH.md) | How films, series and anime work inside |
+| [Fork maintenance](docs/FORK.md) | Every place where we differ from Heronite, and why |
+| [Architecture](docs/ARCHITECTURE.md) | How the code is organized |
 
 <details>
-<summary>Show build instructions</summary>
+<summary><b>Build from source</b></summary>
 
 <br>
 
-You need stable Rust. On Linux, also `clang` and `lld`, a Vulkan driver, and GTK/WebKitGTK; on Windows, the Visual Studio Build Tools ("Desktop development with C++") and [CMake](https://cmake.org) on the `PATH` (it builds SDL, which reads the controllers in console mode). Heronite downloads legendary, gogdl, and nile itself; [Ludusavi](https://github.com/mtkennerly/ludusavi) is optional.
+You need stable Rust, `clang`, `lld`, a Vulkan driver and GTK/WebKitGTK.
 
 ```bash
-# quick build (the login window and the extension host are their own binaries, so build them too)
-cargo build --profile quick -p heronite-epic-login -p heronite-ext-host && cargo run --profile quick -p heronite
-
-# release build, installed for the current user (Linux)
-scripts/install.sh
-
-# installer and portable zip in dist\ (Windows, needs Inno Setup 6.3 or later)
-powershell -ExecutionPolicy Bypass -File scripts\windows\package.ps1
+cargo build --profile quick -p heronite-epic-login -p heronite-ext-host
+cargo run --profile quick -p heronite -- --console
 ```
 
 </details>
 
+## Credits
 
-## Contributors
+Hearthdeck Hero exists because [Heronite](https://github.com/RafaelGoulartB/Heronite) does. Thank you to [Rafael Goulart](https://github.com/RafaelGoulartB) and to [everyone who contributes to it](https://github.com/RafaelGoulartB/Heronite/graphs/contributors). If you like the games side of this project, give Heronite a star.
 
-Heronite is better because of the people who gave their time to it. Thank you! 💜
-
-<a href="https://github.com/RafaelGoulartB/Heronite/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=RafaelGoulartB/Heronite" alt="Heronite contributors" />
-</a>
-
-Feel free to contribute too: every [pull request](https://github.com/RafaelGoulartB/Heronite/pulls) and [issue](https://github.com/RafaelGoulartB/Heronite/issues) is welcome!
+This is an independent fork, so please report its problems [here](https://github.com/viniciuscr/hearthdeck-hero/issues), not to Heronite.
 
 ## License
 
-Copyright (C) 2026 [Rafael Goulart](https://www.linkedin.com/in/rafael-goulartb/)
-
-Licensed under the [GNU General Public License v3.0](LICENSE). Third-party components keep their own licenses; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
-
-## Contact
-
-- **Questions and ideas:** [Discussions](https://github.com/RafaelGoulartB/Heronite/discussions)
-- **Bugs:** [Issues](https://github.com/RafaelGoulartB/Heronite/issues)
-- **Contributing:** start with [CONTRIBUTING.md](CONTRIBUTING.md) and the [architecture notes](docs/ARCHITECTURE.md)
-- **Security problems:** report them privately, as [SECURITY.md](SECURITY.md) explains
-- **Anything else:** [hello@heronite.app](mailto:hello@heronite.app)
+[GNU General Public License v3.0](LICENSE), as Heronite. Heronite is copyright (C) 2026 Rafael Goulart. Third-party components keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
