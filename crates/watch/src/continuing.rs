@@ -233,10 +233,36 @@ fn stopped_in(record: &MovieProgress) -> Option<&str> {
     record.spot(Some(video), episode.season, episode.number)?.resume_ms().map(|_| video)
 }
 
+/// What Play starts on a series that was started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoesOn {
+    /// The episode's id.
+    pub video: String,
+    /// It was watched to its end already and nothing newer is out: playing it is
+    /// watching it again, not going on.
+    pub again: bool,
+}
+
+/// Where a series goes on, from the record kept here and what the account saw;
+/// `None` for one nobody started.
+pub fn goes_on(record: Option<&MovieProgress>, seen: Option<&Watched>, details: &TitleDetails) -> Option<GoesOn> {
+    let video = resumes_at(record, seen, details)?;
+    let account = seen.filter(|seen| account_later(record, seen) && seen.position_ms > 1 && seen.video.as_deref() == Some(video.as_str()));
+    let again = match account {
+        Some(seen) => ended(seen.position_ms, seen.duration_ms),
+        None => record.is_some_and(|record| {
+            let episode = details.episode_with_id(&video);
+            let known = episode.and_then(|episode| record.episode(&episode.id, episode.season, episode.number));
+            stopped_in(record) != Some(video.as_str()) && known.is_some_and(|known| known.finished)
+        }),
+    };
+    Some(GoesOn { video, again })
+}
+
 /// The episode a series' page opens on, from everything the library knows: the
 /// record kept here, and what the account saw (`seen`) when that is later — a
 /// series followed on another device has no record of its own here.
-pub fn resumes_at(record: Option<&MovieProgress>, seen: Option<&Watched>, details: &TitleDetails) -> Option<String> {
+fn resumes_at(record: Option<&MovieProgress>, seen: Option<&Watched>, details: &TitleDetails) -> Option<String> {
     let here = || record.and_then(|record| opens_on(record, details));
     let Some(seen) = seen.filter(|seen| account_later(record, seen)) else { return here() };
     let Some(episode) = seen.video.as_deref().and_then(|video| details.episode_with_id(video)) else { return here() };
@@ -439,6 +465,27 @@ mod tests {
         assert!(lists(&filed(history(&[1]), Standing::Watching, now()), None));
         assert!(!lists(&filed(history(&[1]), Standing::Completed, now()), None));
         assert!(lists(&show(&[1], 1), None), "watched here");
+    }
+
+    #[test]
+    fn play_goes_on_and_says_when_it_would_be_the_same_episode_again() {
+        let details = episodes(&["2026-01-01", "2026-01-08"]).expect("two episodes");
+        let first = details.episodes[0].id.clone();
+        let last = details.episodes[1].id.clone();
+        assert_eq!(goes_on(None, None, &details), None, "nobody started it");
+        let next = goes_on(Some(&show(&[1], 1)), None, &details);
+        assert_eq!(next, Some(GoesOn { video: last.clone(), again: false }), "the one after the last watched");
+        let over = goes_on(Some(&show(&[1, 2], 2)), None, &details);
+        assert_eq!(over, Some(GoesOn { video: last, again: true }), "nothing newer is out");
+        let elsewhere = Watched {
+            at: Some(now()),
+            minutes: 0.0,
+            position_ms: HOUR / 2,
+            duration_ms: HOUR,
+            finished: false,
+            video: Some(first.clone()),
+        };
+        assert_eq!(goes_on(None, Some(&elsewhere), &details), Some(GoesOn { video: first, again: false }), "left part-way on the account");
     }
 
     #[test]

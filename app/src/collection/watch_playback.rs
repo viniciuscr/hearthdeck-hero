@@ -15,6 +15,7 @@ use gpui_kit::*;
 use heronite_data::paths::AppPaths;
 use heronite_data::CollectionGame;
 use heronite_i18n::{tr, trn};
+use heronite_watch::continuing::GoesOn;
 use heronite_watch::metadata::{Episode, SeasonEntry, TitleDetails, TitleRef};
 use heronite_watch::types::StreamChoice;
 
@@ -399,8 +400,9 @@ struct TitleInfo {
     /// The title `state` describes (the Collection key).
     item: Option<String>,
     state: TitleState,
-    /// The episode the stored progress points at, when the page opened.
-    resume: Option<String>,
+    /// The episode the series goes on with: what Play starts. Focusing another
+    /// one in the list does not change it, a play and a mark do.
+    resume: Option<GoesOn>,
 }
 
 #[derive(Default)]
@@ -535,11 +537,10 @@ impl CollectionView {
             let answer = move |details: Option<TitleDetails>, app: &AppPaths, title: &TitleRef| {
                 // Where the person stopped, here or on the account, read from what
                 // this machine keeps: offline and free, and what the picker opens on.
-                let progress = heronite_watch::progress::local(app, &title.provider, &title.id);
-                let resume = match &details {
-                    Some(details) => heronite_watch::continuing::resumes_at(progress.as_ref(), seen.as_ref(), details),
-                    None => progress.and_then(|progress| progress.video_id),
-                };
+                let resume = details.as_ref().and_then(|details| {
+                    let progress = heronite_watch::progress::local(app, &title.provider, &title.id);
+                    heronite_watch::continuing::goes_on(progress.as_ref(), seen.as_ref(), details)
+                });
                 let art = details.as_ref().is_some_and(|details| adopt_art(app, title, &drawn, details));
                 Answered { details, resume, art }
             };
@@ -586,7 +587,9 @@ impl CollectionView {
         let art = result.as_ref().is_ok_and(|answer| answer.art);
         if again {
             match result {
-                Ok(Answered { details: Some(details), .. }) => {
+                Ok(Answered { details: Some(details), resume, .. }) => {
+                    // An episode that aired since what was kept is the next one now.
+                    self.watch.playback.info.resume = resume;
                     let same = matches!(&self.watch.playback.info.state, TitleState::Ready(drawn) if **drawn == details);
                     if !same {
                         log::info!(target: "heronite_app", "watch details: {key} refreshed");
@@ -1482,17 +1485,6 @@ impl CollectionView {
         picked_episode(&details, selection).map(|episode| episode.id.clone())
     }
 
-    /// The picked episode's season and number, for the record and the trackers.
-    /// `None` for a film, or when the page never had the episode list.
-    pub(super) fn watch_picked_episode(&mut self, game: &CollectionGame) -> Option<(u32, u32)> {
-        let details = self.watch_details(&game.key)?;
-        if details.episodes.is_empty() {
-            return None;
-        }
-        let selection = self.watch_ensure_selection(&game.key, &details);
-        picked_episode(&details, selection).map(|episode| (episode.season, episode.number))
-    }
-
     /// The picked episode's id, season and number: what a mark and a tracker
     /// event name, without parsing the provider's own id.
     pub(super) fn watch_picked_episode_ref(&mut self, game: &CollectionGame) -> Option<(String, u32, u32)> {
@@ -1540,6 +1532,7 @@ impl CollectionView {
                 // only "pretty sure" about gets pressed again.
                 let message = if watched { tr!("Marked as watched") } else { tr!("Marked as not watched") };
                 self.watch_notify(message, false, cx);
+                self.watch_learn_resume(&game.key);
                 // Continue watching follows the mark.
                 self.watch_reload_soon(cx);
                 self.watch_drain_trackers(cx);
@@ -1637,12 +1630,33 @@ impl CollectionView {
     pub(super) fn watch_go_on_to(&mut self, key: &str, details: &TitleDetails, video: String) {
         let selection = default_selection(details, Some(&video));
         self.watch.playback.pick = Pick { item: Some(key.to_owned()), selection };
-        self.watch.playback.info.resume = Some(video);
+        self.watch.playback.info.resume = Some(GoesOn { video, again: false });
     }
 
-    /// The episode the stored progress points at: the picker ticks it.
+    /// The episode the series goes on with: the picker says so on its row.
     pub(super) fn watch_resume(&self) -> Option<&str> {
-        self.watch.playback.info.resume.as_deref()
+        self.watch.playback.info.resume.as_ref().map(|goes_on| goes_on.video.as_str())
+    }
+
+    /// Reads again where the series goes on: something of it was just played or
+    /// marked.
+    fn watch_learn_resume(&mut self, key: &str) {
+        let Some(details) = self.watch_details(key).filter(|details| !details.episodes.is_empty()) else { return };
+        let Some(game) = self.lib.as_ref().and_then(|lib| lib.get(key)).cloned() else { return };
+        let progress = heronite_watch::progress::local(&self.app_paths, &game.runner, crate::fork::watch::sources::id(&game));
+        let seen = heronite_watch::library::title_of_game(&game).watched;
+        self.watch.playback.info.resume = heronite_watch::continuing::goes_on(progress.as_ref(), seen.as_ref(), &details);
+    }
+
+    /// The episode Play starts, and whether that is going on with the series
+    /// (`false`: its first one, or one already seen). `None` for a film, and while
+    /// the episodes are not known.
+    pub(super) fn watch_up_next(&self, key: &str) -> Option<(Episode, bool)> {
+        let details = self.watch_details(key).filter(|details| !details.episodes.is_empty())?;
+        let resume = self.watch.playback.info.resume.as_ref();
+        let episode = picked_episode(&details, default_selection(&details, self.watch_resume()))?.clone();
+        let on = resume.is_some_and(|goes_on| goes_on.video == episode.id && !goes_on.again);
+        Some((episode, on))
     }
 
     /// Forgets the loaded streams: another season's episodes come next.
@@ -1653,11 +1667,29 @@ impl CollectionView {
         self.watch.playback.state = StreamsState::Idle;
     }
 
-    /// Play / Stop for a title: a film's own best stream, a series' picked
-    /// episode's. Also what the desktop card and the shell's Play call.
+    /// Play / Stop for a title: a film's own best stream, or the episode the
+    /// series goes on with, whichever one the list is on (A on an episode plays
+    /// that one). Also what the desktop card and the shell's Play call.
     pub(super) fn watch_primary(&mut self, game: &CollectionGame, cx: &mut Context<Self>) {
+        let running = self.watch.playback.running.as_ref().is_some_and(|running| running.key == game.key);
+        // A press that stops or calls off a play leaves the list where it is.
+        if !running && !self.watch_is_loading(&game.key) {
+            self.watch_pick_up_next(&game.key);
+        }
         let video = self.watch_picked_video(game);
         self.watch_play_picked(game, video.as_deref(), cx);
+    }
+
+    /// The page turns to the episode Play starts, with the pad on Play: on another
+    /// episode's row the next draw would pick that one again.
+    fn watch_pick_up_next(&mut self, key: &str) {
+        let Some(details) = self.watch_details(key).filter(|details| !details.episodes.is_empty()) else { return };
+        let selection = default_selection(&details, self.watch_resume());
+        if self.watch_ensure_selection(key, &details) != selection {
+            self.watch_pick_episode(key, selection);
+            self.console.game.list.focus = 0;
+            self.console.game.list.reveal_focus();
+        }
     }
 
     /// Starts `streams[index]` through the Stremio service and mpv.
@@ -1718,7 +1750,12 @@ impl CollectionView {
         self.watch_loading_step(game, tr!("Starting..."), cx);
 
         let app = self.app_paths.clone();
-        let episode = self.watch_picked_episode(game);
+        // The episode of this stream, not the one the list moved to meanwhile.
+        let details = self.watch_details(&game.key);
+        let episode = details.as_deref().zip(self.watch.playback.video.as_deref()).and_then(|(details, video)| {
+            let episode = details.episode_with_id(video)?;
+            Some((episode.season, episode.number))
+        });
         let request = heronite_watch::playback::PlaybackRequest {
             provider: game.runner.clone(),
             // The id Watch resolves titles by is an IMDb id (`tt…`): kept with
@@ -1795,6 +1832,7 @@ impl CollectionView {
         match result {
             // What the session left in the tracker outbox goes out now.
             Ok(Ok(outcome)) => {
+                self.watch_learn_resume(key);
                 if heronite_watch::continuing::ended(outcome.position_ms, outcome.duration_ms) {
                     self.watch_after_the_end(key, !stopped, cx);
                 }
@@ -1946,12 +1984,13 @@ fn once(tx: futures::channel::oneshot::Sender<()>) -> impl FnMut() {
     }
 }
 
-/// The picker's first selection: the episode the stored pointer names, else the
-/// first episode of the first season.
+/// The picker's first selection: the episode the series goes on with, else the
+/// first episode of the first season (the specials, season 0, are not it).
 fn default_selection(details: &TitleDetails, resume: Option<&str>) -> Selection {
     let seasons = details.seasons();
-    let Some(resume) = resume else { return Selection::default() };
-    let Some(episode) = details.episode_with_id(resume) else { return Selection::default() };
+    let first = Selection { season: seasons.iter().position(|season| *season > 0).unwrap_or(0), episode: 0 };
+    let Some(resume) = resume else { return first };
+    let Some(episode) = details.episode_with_id(resume) else { return first };
     let season = seasons.iter().position(|season| *season == episode.season).unwrap_or(0);
     let listed = seasons.get(season).copied().unwrap_or(episode.season);
     let episode = details.episodes_of(listed).position(|listed| listed.id == resume).unwrap_or(0);
@@ -1971,8 +2010,8 @@ fn tab_pane(tab: DetailTab) -> Pane {
 /// What is known about a title, and what came with it.
 struct Answered {
     details: Option<TitleDetails>,
-    /// The episode the person stopped in.
-    resume: Option<String>,
+    /// The episode the series goes on with.
+    resume: Option<GoesOn>,
     /// The library took a picture from it.
     art: bool,
 }
@@ -2363,6 +2402,16 @@ mod rails_tests {
         assert!(!rails.speak(), "the next one does not");
         rails.say();
         assert!(rails.spoke());
+    }
+
+    #[test]
+    fn a_series_starts_at_its_first_season_and_goes_on_where_it_was_left() {
+        let episode = |season: u32, number: u32| Episode { id: format!("tt1:{season}:{number}"), season, number, ..Default::default() };
+        let details = TitleDetails { episodes: vec![episode(0, 1), episode(1, 1), episode(1, 2)], ..Default::default() };
+        let opens = |resume| picked_episode(&details, default_selection(&details, resume)).map(Episode::code);
+        assert_eq!(opens(None).as_deref(), Some("S1E1"), "not on the specials");
+        assert_eq!(opens(Some("tt1:1:2")).as_deref(), Some("S1E2"));
+        assert_eq!(opens(Some("tt1:9:9")).as_deref(), Some("S1E1"), "an episode the source does not list");
     }
 
     #[test]

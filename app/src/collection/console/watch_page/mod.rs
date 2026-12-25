@@ -42,7 +42,7 @@ mod gallery;
 
 mod sections;
 use sections::details::{detail_lines, facts_line, title_status, watched_line};
-use sections::episode::{episode_card, episode_label, episode_row, season_label};
+use sections::episode::{episode_card, episode_code, episode_label, episode_row, season_label};
 use sections::extensions::Slot;
 
 mod style;
@@ -641,14 +641,13 @@ impl CollectionView {
             // Hero: the art, the title, Play, the marks and More. The list and
             // the details wait behind More (and its Full page).
             PageStyle::Hero => {
-                let primary = SharedString::from(self.primary_label(&g));
+                let primary = self.watch_play_label(&g);
                 let play_key = g.key.clone();
                 let play = pill_button(false, Icon::PlayArrow, Some(primary), Some(theme::accent()), PillSize::LARGE)
                     .id(SharedString::from("watch-hero-play"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let Some(game) = this.lib.as_ref().and_then(|lib| lib.get(&play_key)).cloned() else { return };
-                        let video = this.watch_picked_video(&game);
-                        this.watch_play_picked(&game, video.as_deref(), cx);
+                        this.watch_primary(&game, cx);
                     }));
                 let more = pill_button(false, Icon::Menu, Some(SharedString::from(tr!("More"))), None, PillSize::LARGE)
                     .id(SharedString::from("watch-hero-more"))
@@ -986,6 +985,17 @@ impl CollectionView {
 }
 
 impl CollectionView {
+    /// The main button's word: for a series, with the episode it starts.
+    fn watch_play_label(&self, game: &CollectionGame) -> SharedString {
+        let (label, icon) = self.primary_state(game);
+        if icon != Icon::PlayArrow {
+            return label.into();
+        }
+        let Some((episode, goes_on)) = self.watch_up_next(&game.key) else { return label.into() };
+        let apart = self.watch_details(&game.key).is_some_and(|details| !details.entries.is_empty());
+        play_label(&episode_code(&episode, apart), goes_on)
+    }
+
     /// The page's rows: Play, then for a series the season row and that
     /// season's episodes. The marks and the streams are not rows: the marks are
     /// the icons above the list, and the streams are the card's second tab.
@@ -1005,7 +1015,7 @@ impl CollectionView {
         if crate::fork::watch::sources::imported(game) {
             return vec![Row::info("watch-unavailable", tr!("Playback"), not_present())];
         }
-        let (label, icon) = self.primary_state(game);
+        let (label, icon) = (self.watch_play_label(game), self.primary_state(game).1);
         let mut rows = vec![Row::action("primary", label).icon(icon)];
         // The local record: a series' per-episode states. A film's streams are
         // the card's second tab, and its mark is the tick of the icon row.
@@ -1118,7 +1128,7 @@ impl CollectionView {
         let mut rows = if crate::fork::watch::sources::imported(game) {
             vec![Row::info("watch-unavailable", tr!("Playback"), not_present())]
         } else {
-            let (label, icon) = self.primary_state(game);
+            let (label, icon) = (self.watch_play_label(game), self.primary_state(game).1);
             let mut rows = vec![Row::action("primary", label).icon(icon)];
             let progress = heronite_watch::progress::local(&self.app_paths, &game.runner, crate::fork::watch::sources::id(game));
             let picked = details.and_then(|details| {
@@ -1169,8 +1179,7 @@ impl CollectionView {
     fn watch_press_sheet(&mut self, game: &CollectionGame, id: &str, cx: &mut Context<Self>) {
         match id {
             "primary" => {
-                let video = self.watch_picked_video(game);
-                self.watch_play_picked(game, video.as_deref(), cx);
+                self.watch_primary(game, cx);
             }
             "sheet:watched" => self.watch_toggle_watched(game, cx),
             "sheet:watchlist" => self.watch_toggle_personal(game, Flag::Watchlist, cx),
@@ -1191,8 +1200,7 @@ impl CollectionView {
     /// extension's (a console widget opens, a game-menu item runs).
     fn watch_press_row(&mut self, game: &CollectionGame, id: &str, cx: &mut Context<Self>) {
         if id == "primary" {
-            let video = self.watch_picked_video(game);
-            self.watch_play_picked(game, video.as_deref(), cx);
+            self.watch_primary(game, cx);
             return;
         }
         if id == NEXT_SEASON {
@@ -1350,7 +1358,7 @@ impl CollectionView {
                 }
                 // X starts the title from this row too: the hint bar promises it.
                 Pad::X => {
-                    self.watch_play_picked(&game, picked_video.as_deref(), cx);
+                    self.watch_primary(&game, cx);
                     true
                 }
                 Pad::Down | Pad::B => {
@@ -1381,7 +1389,7 @@ impl CollectionView {
                         true
                     }
                     Pad::X => {
-                        self.watch_play_picked(&game, picked_video.as_deref(), cx);
+                        self.watch_primary(&game, cx);
                         true
                     }
                     // In Tabs the card is the page: B leaves it.
@@ -1418,7 +1426,7 @@ impl CollectionView {
                         true
                     }
                     Pad::X => {
-                        self.watch_play_picked(&game, picked_video.as_deref(), cx);
+                        self.watch_primary(&game, cx);
                         true
                     }
                     Pad::B => self.watch_leave_full(cx),
@@ -1448,7 +1456,7 @@ impl CollectionView {
                         }
                         Outcome::Ignored => match pad {
                             Pad::X => {
-                                self.watch_play_picked(&game, picked_video.as_deref(), cx);
+                                self.watch_primary(&game, cx);
                                 true
                             }
                             Pad::B => self.watch_leave_full(cx),
@@ -1498,7 +1506,7 @@ impl CollectionView {
             }
             Outcome::Ignored => match pad {
                 Pad::X => {
-                    self.watch_play_picked(&game, picked_video.as_deref(), cx);
+                    self.watch_primary(&game, cx);
                     true
                 }
                 Pad::B => self.watch_leave_full(cx),
@@ -1532,8 +1540,7 @@ impl CollectionView {
                     true
                 }
                 Pad::X => {
-                    let video = self.watch_picked_video(game);
-                    self.watch_play_picked(game, video.as_deref(), cx);
+                    self.watch_primary(game, cx);
                     true
                 }
                 Pad::Down | Pad::B => {
@@ -1582,7 +1589,7 @@ impl CollectionView {
             }
             Outcome::Ignored => match pad {
                 Pad::X => {
-                    self.watch_play_picked(game, video.as_deref(), cx);
+                    self.watch_primary(game, cx);
                     true
                 }
                 _ => false,
@@ -1652,8 +1659,7 @@ impl CollectionView {
                 true
             }
             Pad::X => {
-                let video = self.watch_picked_video(game);
-                self.watch_play_picked(game, video.as_deref(), cx);
+                self.watch_primary(game, cx);
                 true
             }
             // The title's art has nothing to scroll: the page under it does.
@@ -1699,7 +1705,7 @@ impl CollectionView {
     /// the title has one, and R3 adds the title to the watchlist. Each press and
     /// its label come from one function, so they cannot disagree.
     pub(super) fn watch_page_hints(&self, key: &SharedString) -> Vec<Hint> {
-        let primary = self.lib.as_ref().and_then(|lib| lib.get(key)).map(|game| self.primary_label(game)).unwrap_or(tr!("Play"));
+        let primary = self.lib.as_ref().and_then(|lib| lib.get(key)).map_or_else(|| tr!("Play").into(), |game| self.watch_play_label(game));
         let has_trailer = self.watch_details(key).is_some_and(|details| !details.trailers.is_empty());
         // On a grid, A opens the card the pad is on rather than selecting a row.
         let primary_hint = if self.watch_tab().is_grid() { tr!("Open") } else { tr!("Select") };
@@ -1724,6 +1730,15 @@ impl CollectionView {
             hints.push(hint(Btn::Start, tr!("Menu")));
         }
         hints
+    }
+}
+
+/// "Continue S2E5", or "Play S1E1" for an episode that is not a continuation.
+fn play_label(episode: &str, goes_on: bool) -> SharedString {
+    if goes_on {
+        tr!("Continue {episode}", episode = episode).into()
+    } else {
+        tr!("Play {episode}", episode = episode).into()
     }
 }
 
@@ -1879,6 +1894,12 @@ mod tests {
         let other = Selection { season: 1, episode: 0 };
         assert_eq!(picked_episode(&details, other).map(|episode| episode.name.as_str()), Some("The North Remembers"));
         assert_eq!(picked_episode(&details, Selection { season: 9, episode: 0 }), None, "no such season");
+    }
+
+    #[test]
+    fn play_names_the_episode_it_starts() {
+        assert_eq!(play_label("S2E5", true).as_ref(), "Continue S2E5");
+        assert_eq!(play_label("S1E1", false).as_ref(), "Play S1E1");
     }
 
     #[test]

@@ -75,6 +75,8 @@
   "Connect Simkl": "Simkl verbinden",
   "Connect TMDB": "TMDB verbinden",
   "Continue watching": "Weiterschauen",
+  "Continue {episode}": "{episode} weiterschauen",
+  "Play {episode}": "{episode} abspielen",
   "Could not bring anything in: {error}": "Es konnte nichts übernommen werden: {error}",
   "Could not load more titles: {error}": "Weitere Titel konnten nicht geladen werden: {error}",
   "Could not load streams: {error}": "Quellen konnten nicht geladen werden: {error}",

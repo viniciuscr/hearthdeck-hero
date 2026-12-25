@@ -4,6 +4,15 @@ Status: specification for Phases 0–5. `docs/FORK.md` owns the fork's
 change-control rules; this document owns the Watch feature's definitions and
 the rules that apply while building it.
 
+> **Revision 2026-12-25 — Play goes on with the series.** Play (and X, and Play on a
+> cover) starts the episode the series goes on with, and its button names it:
+> "Continue S2E5", or "Play S1E1" for a series nobody started and for one watched to
+> its end. The rule is `continuing::goes_on`: the episode left part-way, else the
+> next one out, here or on the account, whichever was later. The episode the list is
+> on is only what the card shows; A on an episode still plays that one. A play that
+> ends and a mark both ask the rule again. A series nobody started opens on its first
+> season, not on the specials.
+
 > **Revision 2026-12-20 — the anime tab's details gain their two rails and the
 > anime sources' metadata.**
 > An anime page's **Community** and **Similar** cards were empty: AniList, the
