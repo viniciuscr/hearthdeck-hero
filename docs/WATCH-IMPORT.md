@@ -5,6 +5,11 @@ Status: **implemented** (drafted 2026-11-18; `heronite_watch::import`). The rule
 `crates/watch-core/src/sync_rules.rs` implements its tables with the tests.
 This document is the reasoning behind them.
 
+> **Revision 2026-12-25 — a placeholder is a title to play.** What this document
+> says below about *greyed* placeholders no longer holds: "no catalogue here listed
+> it" was read as "no source here has it", and an imported library came in grey.
+> The rules are in `docs/WATCH-SYNC-RULES.md`, "One local truth".
+
 ## 1. Why this document exists
 
 Watch currently moves data **one way**: a playback or a manual mark is written
@@ -931,7 +936,7 @@ it decides nothing — a **GAP** number (listed at the end with a recommendation
 | I13 | Two imports of different providers at once | serialised per provider; independent failures |
 | I14 | Sign-out during an import | abort, no snapshot save |
 | I15 | Corrupt cursor file | treated as "no cursor": one full pull |
-| I16 | A title watched remotely but **not in the local library** | a greyed placeholder appears (uninstalled-game style), pressing it says it is not available here |
+| I16 | A title watched remotely but **not in the local library** | it appears like any other title, and pressing it asks for its streams; it is greyed only once a search found none (2026-12-25) |
 | I17 | A title with no IMDb id (anime) | counted as a skip in the report (GAP 5) |
 | I18 | Remote status `hold` / `dropped` | annotation line only, no local state |
 

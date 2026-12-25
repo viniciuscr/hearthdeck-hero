@@ -398,26 +398,21 @@ impl CollectionView {
         cache.shelf_orders.entry(key).or_default().arrange(self.space, fresh)
     }
 
-    /// The Watch space's first page, in the settings' order: a media provider's
-    /// Continue watching (`continue:<provider>`), or a collection a source
-    /// declared. A rail with nothing in it is not drawn, and an id this build
-    /// does not have is skipped.
+    /// The Watch space's first page, in the settings' order: Continue watching
+    /// (`continue:<provider>`, one rail whatever provider the id names), or a
+    /// collection a source declared. A rail with nothing in it is not drawn, and
+    /// an id this build does not have is skipped.
     fn watch_home_rails(&self, all: &[&CollectionGame]) -> Vec<Shelf> {
-        let started = self.watch_started(all);
+        let mut started = Some(self.watch_started(all));
         let wanted = heronite_watch::settings::read(&self.app_paths).home_rails;
         let marked: Vec<(&str, &str)> =
             all.iter().filter_map(|game| Some((crate::fork::watch::sources::rail_marker(game)?, game.key.as_str()))).collect();
         let mut shelves = Vec::new();
         for id in &wanted {
-            if let Some(provider) = id.strip_prefix("continue:") {
-                let resumed = started
-                    .iter()
-                    .copied()
-                    .filter(|(_, game)| game.runner == provider)
-                    .map(|(when, game)| (game.runner.as_str(), game.source_label, when, game));
-                for (kind, title, games) in continue_groups(resumed) {
-                    shelves.push(shelf(kind, title, games));
-                }
+            if id.starts_with("continue:") {
+                // Where a title was watched is not a list of its own: the first of
+                // these ids draws the rail, and another adds nothing.
+                shelves.extend(started.take().and_then(continue_rail));
                 continue;
             }
             if let Some((_, descriptor)) = self.watch.collections.iter().find(|(_, rail)| rail.id == *id) {
@@ -494,21 +489,15 @@ impl CollectionView {
         out
     }
 
-    /// The Shelf tab's rails, in order: where the person stopped (one rail per
-    /// provider that has progress), what they mean to watch, what they like. The
-    /// provider collections are the first page's. A rail with nothing in it is
-    /// not drawn.
+    /// The Shelf tab's rails, in order: where the person stopped, what they mean
+    /// to watch, what they like. The provider collections are the first page's. A
+    /// rail with nothing in it is not drawn.
     fn personal_shelves(&self, lib: &Library) -> Vec<Shelf> {
         let all: Vec<&CollectionGame> = lib.games.iter().map(|game| game.as_ref()).collect();
         let mut shelves = Vec::new();
 
-        // Continue watching, one rail per provider: several providers (Stremio
-        // today, others later) each continue their own titles, so they are not
-        // merged into one list.
-        let resumed = self.watch_started(&all).into_iter().map(|(when, game)| (game.runner.as_str(), game.source_label, when, game));
-        for (kind, title, games) in continue_groups(resumed) {
-            shelves.push(shelf(kind, title, games));
-        }
+        // Continue watching: one list, whichever services the plays came from.
+        shelves.extend(continue_rail(self.watch_started(&all)));
 
         // The two flags: the shelf's snapshots, resolved against this library. A
         // title the projection no longer holds is not drawn (it still is in the
@@ -535,7 +524,7 @@ impl CollectionView {
     }
 
     /// Drops every cached rail, so a toggle or a new progress record shows at
-    /// once: the Shelf's (Continue watching per provider, watchlist, favourites)
+    /// once: the Shelf's (Continue watching, watchlist, favourites)
     /// and the first page's (the provider collections Settings lists).
     pub(crate) fn forget_watch_shelves(&mut self) {
         self.console.sources.borrow_mut().shelves.clear();
@@ -629,38 +618,15 @@ fn fxhash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }
 
-/// The Shelf tab's collection rails: one per enabled collection, in the person's
-/// order, holding the library's titles that carry its mark. What an enabled rail
-/// nothing carries is left out, like every other empty rail.
-///
-/// `marked` is each title's `extra.watchCatalog` and its key: the membership was
-/// decided when the library was refreshed, so this is a grouping, not a request.
-/// The Continue watching rails, one per provider: `(kind, title, the titles)`.
-/// Each item is `(provider id, its label, when the title was last watched, the
-/// title)`. A single provider's rail is just "Continue watching"; with several,
-/// each says which provider's progress it is, and the provider watched most
-/// recently comes first.
-fn continue_groups<'a, G>(items: impl Iterator<Item = (&'a str, &'a str, &'a str, G)>) -> Vec<(String, String, Vec<G>)> {
-    use std::collections::BTreeMap;
-    let mut by_provider: BTreeMap<&str, (&str, Vec<(&str, G)>)> = BTreeMap::new();
-    for (provider, label, when, game) in items {
-        by_provider.entry(provider).or_insert((label, Vec::new())).1.push((when, game));
-    }
-    let several = by_provider.len() > 1;
-    let mut rails: Vec<(&str, &str, String, Vec<G>)> = by_provider
-        .into_iter()
-        .map(|(provider, (label, games))| {
-            let newest = games.iter().map(|(when, _)| *when).max().unwrap_or_default();
-            let title = if several {
-                tr!("Continue watching · {provider}", provider = label).to_string()
-            } else {
-                tr!("Continue watching").to_string()
-            };
-            (provider, newest, title, games.into_iter().map(|(_, game)| game).collect())
-        })
-        .collect();
-    rails.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
-    rails.into_iter().map(|(provider, _, title, games)| (format!("shelf:continue:{provider}"), title, games)).collect()
+/// The Continue watching rail of `started` (each title with when), in its order;
+/// `None` when there is nothing to go on with. One card per title: a title two
+/// providers play has a record for each.
+fn continue_rail(started: Vec<(&str, &CollectionGame)>) -> Option<Shelf> {
+    use crate::fork::watch::sources::{id, kind};
+    let mut drawn = std::collections::HashSet::new();
+    let games: Vec<&CollectionGame> =
+        started.into_iter().map(|(_, game)| game).filter(|game| drawn.insert((kind(game), id(game)))).collect();
+    (!games.is_empty()).then(|| shelf("shelf:continue".to_owned(), tr!("Continue watching").to_string(), games))
 }
 
 /// The published keys `has` names, in the published order: what an extension
@@ -692,6 +658,12 @@ fn collection_shelf<'a>(
     })
 }
 
+/// The Shelf tab's collection rails: one per enabled collection, in the person's
+/// order, holding the library's titles that carry its mark. What an enabled rail
+/// nothing carries is left out, like every other empty rail.
+///
+/// `marked` is each title's `extra.watchCatalog` and its key: the membership was
+/// decided when the library was refreshed, so this is a grouping, not a request.
 #[cfg(test)]
 fn collection_shelves<'a>(
     enabled: &[(String, heronite_watch::collections::CollectionDescriptor)],
@@ -740,20 +712,32 @@ mod tests {
     }
 
     #[test]
-    fn continue_watching_is_one_rail_per_provider_newest_first() {
-        let stremio = [("stremio", "Stremio", "2026-11-14", "s1"), ("stremio", "Stremio", "2026-11-10", "s2")];
-        let netflix = [("netflix", "Netflix", "2026-11-15", "n1")];
-        let items = stremio.iter().chain(netflix.iter()).map(|(provider, label, when, game)| (*provider, *label, *when, *game));
-        let rails = continue_groups(items);
-        assert_eq!(rails.len(), 2, "one rail per provider, never merged");
-        assert_eq!(rails[0].0, "shelf:continue:netflix", "the provider watched most recently first");
-        assert_eq!(rails[0].1, format!("{} · Netflix", tr!("Continue watching")), "each rail says whose progress it is");
-        assert_eq!(rails[0].2, ["n1"]);
-        assert_eq!(rails[1].2.len(), 2);
+    fn continue_watching_is_one_rail_whoever_the_plays_came_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = watch_library(dir.path(), &[("tt1", "stremio"), ("tt2", "netflix"), ("tt2", "stremio")]);
+        let started = lib.games.iter().map(|game| ("2026-12-25", game.as_ref())).collect();
+        let rail = continue_rail(started).expect("a rail");
+        assert_eq!(rail.title.as_ref(), tr!("Continue watching"), "no service's name");
+        assert_eq!(rail.kind.as_ref(), "shelf:continue");
+        assert_eq!(rail.keys.len(), 2, "a title two providers play is one card");
+        assert!(continue_rail(Vec::new()).is_none());
+    }
 
-        let saja = continue_groups(stremio.iter().map(|(provider, label, when, game)| (*provider, *label, *when, *game)));
-        assert_eq!(saja[0].1, tr!("Continue watching"), "a single provider needs no name");
-        assert_eq!(saja[0].0, "shelf:continue:stremio");
+    /// A Watch library holding each `(id, the provider that plays it)`.
+    fn watch_library(root: &std::path::Path, titles: &[(&str, &str)]) -> Library {
+        let paths = heronite_data::DataPaths::at(root.to_path_buf());
+        let game = |(id, provider): &(&str, &str)| {
+            serde_json::json!({
+                "runner": provider,
+                "app_name": format!("{provider}:{id}"),
+                "title": id,
+                "is_installed": true,
+                "extra": { "watchId": id, "stremioType": "series" },
+            })
+        };
+        let games: Vec<_> = titles.iter().map(game).collect();
+        heronite_data::json_store::write(&paths.sideload_library(), &serde_json::json!({ "games": games })).unwrap();
+        Library::load_with(&paths, true).unwrap()
     }
 
     #[test]

@@ -80,6 +80,9 @@ pub struct MovieItem {
     /// The provider says it was finished (`flaggedWatched`).
     #[serde(default)]
     pub finished: bool,
+    /// The episode the position is about, for a series (`video_id`).
+    #[serde(default)]
+    pub video: Option<String>,
     #[serde(default)]
     pub provider: String,
     /// The addon that supplied it, for provenance and error messages.
@@ -177,9 +180,33 @@ pub struct MovieProgress {
     /// Marked "not watched" by hand here: an import must never re-finish it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub unwatched: bool,
+    /// What each tracker files the series under, by tracker: several may, and
+    /// [`MovieProgress::standing`] is the one word they come down to.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub standings: std::collections::BTreeMap<String, StandingFact>,
     /// Fields a newer build wrote; kept so a downgrade cannot drop them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// Where a person says they are with a series, in the words every tracker has.
+/// "Plan to watch" is the watchlist, not one of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Standing {
+    Watching,
+    Completed,
+    OnHold,
+    Dropped,
+}
+
+/// One tracker's [`Standing`], and when this machine first saw it say so: the
+/// trackers date the last episode, not the change of list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StandingFact {
+    pub standing: Standing,
+    pub since: DateTime<Utc>,
 }
 
 impl Default for MovieProgress {
@@ -199,6 +226,7 @@ impl Default for MovieProgress {
             imported_at: None,
             remote_updated_at: None,
             unwatched: false,
+            standings: Default::default(),
             extra: Map::new(),
         }
     }

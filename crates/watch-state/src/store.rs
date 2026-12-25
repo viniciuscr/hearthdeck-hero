@@ -86,6 +86,9 @@ pub fn repair(movies: &mut MoviesFile) -> bool {
             // the two records carries it.
             into.unwatched |= merged.unwatched && !into.finished;
             into.finished |= merged.finished && !into.unwatched;
+            for (tracker, fact) in merged.standings {
+                into.standings.entry(tracker).or_insert(fact);
+            }
             changed = true;
         }
         index += 1;
@@ -143,6 +146,10 @@ pub fn upsert_progress(movies: &mut MoviesFile, progress: MovieProgress) {
             let mut next = progress;
             if next.imdb.is_none() {
                 next.imdb = entry.imdb.clone();
+            }
+            // Nor where the trackers file it: only an import knows.
+            if next.standings.is_empty() {
+                next.standings = std::mem::take(&mut entry.standings);
             }
             *entry = next;
         }

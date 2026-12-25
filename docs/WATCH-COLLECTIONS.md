@@ -1,5 +1,12 @@
 # Watch — Shelf: collections, watchlist and favourites (design)
 
+> **Revision 2026-12-25 — one Continue watching, whoever the plays came from.**
+> Every source is merged into the local records and the screens draw the result, so
+> no rail is split by service any more (owner rule: `docs/WATCH-SYNC-RULES.md`,
+> "One local truth"). This replaces "one rail per provider" wherever it is written
+> below. The settings id stays `continue:<provider>`; whatever it names, it draws
+> the one rail, once.
+
 Status: **spec, revised after a design review.** Fork-owned. Read alongside
 `docs/WATCH.md` (the contracts) and `docs/WATCH-CRATES.md` (the crates). This
 document owns the vocabulary and the rules; the implementation must not widen them
@@ -67,15 +74,15 @@ it draws nothing).
 Rails, top to bottom (revised 2026-11-16: the collections moved to the first
 page):
 
-1. **Continue watching** — one rail per provider that has progress, the one
-   watched most recently first; it says the provider's name when more than one
-   provider has progress. It lists what has **something left to play**
+1. **Continue watching** — one rail, the title watched last first. It lists what has **something left to play**
    (`heronite_watch::continuing`, 2026-12-23; it used to list whatever had a
    last-watched date): a film leaves at its credits (90 %, Stremio's threshold,
    which is also where a play stops resuming) or when marked watched; a series
    leaves when no unwatched episode is out after the last one watched, and comes
-   back when one airs. The episodes are the details cache's, so a series nobody
-   has opened here stays. A play that ends tells the account the same: a film's
+   back when one airs. The episodes are the details cache's. A series whose episodes
+   nobody has loaded stays when it was watched here; one that only an import knows
+   is listed when a tracker files it as being watched. What a tracker has on hold or
+   dropped is left out until it is watched again. A play that ends tells the account the same: a film's
    position is cleared and marked watched there, a series moves to its next
    episode. A mark made by hand is not sent to the account.
 2. **Watchlist** — the local list.

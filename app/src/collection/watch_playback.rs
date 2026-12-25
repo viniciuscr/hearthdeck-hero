@@ -527,16 +527,19 @@ impl CollectionView {
         // What the loaded record already draws: the cheap reason not to read the
         // projection again on every re-focus (`adopt_cached_art` reads it).
         let drawn = (game.game.art_cover.clone(), game.game.art_background.clone());
+        // What the account last saw of it: the episode another device stopped in.
+        let seen = heronite_watch::library::title_of_game(game).watched;
         let title = TitleRef::new(&provider, &id, crate::fork::watch::sources::kind(game))
             .named(&game.title, crate::fork::watch::sources::year(game));
         cx.spawn(async move |this, cx| {
             let answer = move |details: Option<TitleDetails>, app: &AppPaths, title: &TitleRef| {
-                // Where the person stopped, read from the local records: offline
-                // and free, and what the picker opens on.
-                let resume = heronite_watch::progress::local(app, &title.provider, &title.id).and_then(|progress| match &details {
-                    Some(details) => heronite_watch::continuing::opens_on(&progress, details),
-                    None => progress.video_id,
-                });
+                // Where the person stopped, here or on the account, read from what
+                // this machine keeps: offline and free, and what the picker opens on.
+                let progress = heronite_watch::progress::local(app, &title.provider, &title.id);
+                let resume = match &details {
+                    Some(details) => heronite_watch::continuing::resumes_at(progress.as_ref(), seen.as_ref(), details),
+                    None => progress.and_then(|progress| progress.video_id),
+                };
                 let art = details.as_ref().is_some_and(|details| adopt_art(app, title, &drawn, details));
                 Answered { details, resume, art }
             };

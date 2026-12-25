@@ -265,6 +265,8 @@ pub struct Watched {
     pub duration_ms: u64,
     /// `flaggedWatched`: the provider says it is finished.
     pub finished: bool,
+    /// `video_id`: the episode the position is about, for a series.
+    pub video: Option<String>,
 }
 
 impl Watched {
@@ -503,6 +505,7 @@ fn watched_of(item: &MovieItem) -> Option<Watched> {
         position_ms: item.position_ms,
         duration_ms: item.duration_ms,
         finished: item.finished,
+        video: item.video.clone(),
     })
 }
 

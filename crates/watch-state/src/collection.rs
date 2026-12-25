@@ -38,6 +38,8 @@ pub const CATALOGS_KEY: &str = "watchCatalogs";
 pub const POSITION_KEY: &str = "watchPosition";
 pub const DURATION_KEY: &str = "watchDuration";
 pub const FINISHED_KEY: &str = "watchFinished";
+/// The episode the position is about, for a series.
+pub const VIDEO_KEY: &str = "watchVideo";
 /// The day the title came out and how long it runs: a catalogue has no added
 /// date, so "New" measures the first, and the facts line shows the second.
 pub const RELEASED_KEY: &str = "watchReleased";
@@ -443,6 +445,7 @@ fn stored_item(game: &Value, metadata: &Value, timestamps: &Value) -> Option<Mov
         position_ms: extra.get(POSITION_KEY).and_then(Value::as_u64).unwrap_or(0),
         duration_ms: extra.get(DURATION_KEY).and_then(Value::as_u64).unwrap_or(0),
         finished: extra.get(FINISHED_KEY).and_then(Value::as_bool).unwrap_or(false),
+        video: text(extra.get(VIDEO_KEY)),
         last_watched: text(stamp.and_then(|stamp| stamp.get("lastPlayed"))),
         minutes_played: stamp.and_then(|stamp| stamp.get("totalPlayed")).and_then(Value::as_f64).unwrap_or(0.0),
         provider: if imported { String::new() } else { runner.to_owned() },
@@ -542,6 +545,7 @@ fn record_of(title: &Title, provider: Option<&ProviderId>, with_watch: bool) -> 
         position_ms: watched.map_or(0, |seen| seen.position_ms),
         duration_ms: watched.map_or(0, |seen| seen.duration_ms),
         finished: watched.is_some_and(|seen| seen.finished),
+        video: watched.and_then(|seen| seen.video.clone()),
         provider: provider.map(|id| id.as_str().to_owned()).unwrap_or_default(),
         addon: match provider {
             Some(_) => feed.unwrap_or_default(),
@@ -743,6 +747,7 @@ fn game_json(record: &MovieItem, probes: &std::collections::HashMap<String, crat
             POSITION_KEY: record.position_ms,
             DURATION_KEY: record.duration_ms,
             FINISHED_KEY: record.finished,
+            VIDEO_KEY: &record.video,
             // Where the title was listed, and what the last probe found: a
             // null `watchStreams` is "never asked".
             SOURCE_KEY: &record.addon,
@@ -1357,6 +1362,7 @@ mod tests {
             position_ms: 2_271_644,
             duration_ms: 6_628_768,
             finished: false,
+            video: None,
         });
         write_root(dir.path(), &[film]).unwrap();
 
@@ -1387,6 +1393,7 @@ mod tests {
             position_ms: minutes * 60_000,
             duration_ms: 7_200_000,
             finished: false,
+            video: None,
         });
         title
     }

@@ -21,7 +21,9 @@ pub fn from_library(item: &LibraryItem) -> Title {
     let duration_ms = item.state.duration;
     let finished = item.state.flagged_watched > 0 || (duration_ms > 0 && position_ms.saturating_add(60_000) >= duration_ms);
     if at.is_some() || minutes > 0.0 || position_ms > 0 || finished {
-        title.watched = Some(Watched { at, minutes, position_ms, duration_ms, finished });
+        // A film's is its own id, which names no episode.
+        let video = item.state.video_id.clone().filter(|video| *video != item.id);
+        title.watched = Some(Watched { at, minutes, position_ms, duration_ms, finished, video });
     }
     title
 }

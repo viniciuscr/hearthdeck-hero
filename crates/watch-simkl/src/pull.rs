@@ -13,8 +13,9 @@ use url::Url;
 
 use heronite_watch_core::http::HttpStatus;
 use heronite_watch_core::provider::Ctx;
-use heronite_watch_core::pull::{ListAnswer, Pulled, RemoteMembership, RemotePosition, RemoteWatch, WatchSync};
+use heronite_watch_core::pull::{ListAnswer, Pulled, RemoteMembership, RemotePosition, RemoteStanding, RemoteWatch, WatchSync};
 use heronite_watch_core::tracker::{AnimeIds, TrackedTitle, TrackedView};
+use heronite_watch_core::types::Standing;
 
 use crate::auth;
 
@@ -87,6 +88,7 @@ impl WatchSync for SimklPull {
             }
             let shows = answer.shows.into_iter().chain(answer.anime).collect();
             for show in rows::<ShowRow>(shows, "show", &mut unreadable) {
+                pulled.standings.extend(show.standing());
                 let (membership, elsewhere, episodes, missing) = show.into_parts();
                 pulled.elsewhere.extend(elsewhere);
                 pulled.memberships.extend(membership);
@@ -323,6 +325,22 @@ struct EpisodeRow {
 }
 
 impl ShowRow {
+    /// Where Simkl files the series. An anime film is watched or not, no more.
+    fn standing(&self) -> Option<RemoteStanding> {
+        if self.anime_type.as_deref() == Some("movie") {
+            return None;
+        }
+        let standing = match self.status.as_str() {
+            "watching" => Some(Standing::Watching),
+            "completed" => Some(Standing::Completed),
+            "hold" => Some(Standing::OnHold),
+            "dropped" => Some(Standing::Dropped),
+            "plantowatch" => None,
+            _ => return None,
+        };
+        Some(RemoteStanding { title: series_title(self.show.clone())?, standing })
+    }
+
     /// What one show contributes: its watchlist membership when it is on the list,
     /// one fact per watched episode, and the rows that could not be placed.
     ///

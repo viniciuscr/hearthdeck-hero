@@ -157,7 +157,7 @@ impl CollectionView {
                     let refreshed = heronite_watch::library::refresh_if_due(&app);
                     // An anime season watched to its end: the next one joins the
                     // library, for Continue watching to list.
-                    let brought = heronite_watch::continuing::bring_next_seasons(&app).unwrap_or_else(|error| {
+                    let brought = heronite_watch::continuing::bring_next_seasons_if_due(&app).unwrap_or_else(|error| {
                         log::warn!("watch continuing: {error:#}");
                         false
                     });

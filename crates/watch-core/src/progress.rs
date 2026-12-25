@@ -8,7 +8,7 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::types::{EpisodeProgress, MovieProgress, Origin};
+use crate::types::{EpisodeProgress, MovieProgress, Origin, StandingFact};
 
 /// Reached this share of the length: watched. Stremio's own threshold
 /// (`WATCHED_THRESHOLD_COEF`), so a title watched in Stremio is watched here.
@@ -139,6 +139,32 @@ impl MovieProgress {
     /// import, which stamps `updated_at` with the time it ran.
     pub fn observed_at(&self) -> DateTime<Utc> {
         observed_at(self.origin, self.remote_updated_at, self.updated_at)
+    }
+
+    /// When the title was last watched, as far as this record knows: what another
+    /// service's word on it is compared with.
+    ///
+    /// A series an import made has no date of its own (`updated_at` is when the
+    /// import ran), only its episodes' — taken as the record's, an old history
+    /// would hide what the account saw since.
+    pub fn last_seen(&self) -> DateTime<Utc> {
+        let episode = |episode: &EpisodeProgress| observed_at(episode.origin, episode.remote_updated_at, episode.updated_at);
+        let played = self.episodes.is_empty() || self.video_id.is_some();
+        self.episodes.values().map(episode).chain(played.then(|| self.observed_at())).max().unwrap_or_else(|| self.observed_at())
+    }
+
+    /// When something of it was last watched or marked **here**; `None` when all of
+    /// it came from an import.
+    pub fn last_here(&self) -> Option<DateTime<Utc>> {
+        let own = self.origin == Origin::Local && (self.episodes.is_empty() || self.video_id.is_some());
+        let episodes = self.episodes.values().filter(|episode| episode.origin == Origin::Local).map(|episode| episode.updated_at);
+        episodes.chain(own.then_some(self.updated_at)).max()
+    }
+
+    /// The one standing the trackers come down to: the latest change any of them
+    /// had, since moving a show on one of them is the person's last word.
+    pub fn standing(&self) -> Option<StandingFact> {
+        self.standings.values().copied().max_by_key(|fact| fact.since)
     }
 
     /// Where the film (`video_id` is `None`) or one episode stands in this record.

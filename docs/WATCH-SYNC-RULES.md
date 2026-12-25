@@ -5,6 +5,24 @@ the code must do. Every `TABLE` below is written to become a unit test, row for 
 
 ---
 
+## One local truth
+
+1. Every source — the Stremio account, the trackers, an import — is merged into the
+   local records first. The screens draw that result and nothing else: one card per
+   title, one list per purpose, never one per service.
+2. A remote is updated from the merged records, after the merge.
+3. Where a title came from is provenance. It never decides whether the title can be
+   played: a title with an IMDb id can be asked for, and only a stream search that
+   came back empty greys it.
+4. Of two services' words on where a title was left, the later **watch** wins. An
+   import is as old as what it brought, not as the moment it ran
+   (`MovieProgress::last_seen`).
+5. A series' standing (watching, completed, on hold, dropped) is kept per tracker;
+   the latest change of any of them counts (`MovieProgress::standing`), until the
+   series is watched again.
+
+---
+
 ## Types
 
 ```rust

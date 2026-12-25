@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::provider::Ctx;
 use crate::tracker::{TrackedTitle, TrackedView};
+use crate::types::Standing;
 use crate::Result;
 
 /// One watched fact a provider reports.
@@ -49,6 +50,14 @@ pub struct RemoteMembership {
     pub member: bool,
 }
 
+/// Where a provider files a series; `None` when it has it on no such list (it is
+/// only planned).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteStanding {
+    pub title: TrackedTitle,
+    pub standing: Option<Standing>,
+}
+
 /// What a pull's list membership is worth.
 ///
 /// The type exists so the dangerous reading cannot be typed by accident: a pull
@@ -85,6 +94,8 @@ pub struct Pulled {
     /// watchlist, and a local watchlist entry must not be sent for them: the
     /// provider would move them back to "plan to watch".
     pub elsewhere: Vec<TrackedTitle>,
+    /// Where the provider files each series it named.
+    pub standings: Vec<RemoteStanding>,
     /// Items the provider had that cannot be used here (no IMDb id, a
     /// show-level fact): counted, so a pull can say what it left behind.
     pub skipped: usize,

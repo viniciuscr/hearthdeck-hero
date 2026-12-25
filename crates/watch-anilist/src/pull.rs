@@ -27,8 +27,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use heronite_watch_core::provider::Ctx;
-use heronite_watch_core::pull::{ListAnswer, Pulled, RemoteMembership, RemoteWatch, WatchSync};
+use heronite_watch_core::pull::{ListAnswer, Pulled, RemoteMembership, RemoteStanding, RemoteWatch, WatchSync};
 use heronite_watch_core::tracker::{AnimeIds, TrackedTitle, TrackedView};
+use heronite_watch_core::types::Standing;
 
 use crate::client::graphql;
 use crate::media::Media;
@@ -184,6 +185,17 @@ impl Entry {
         let movie = self.media.kind() == "movie";
         if self.status.as_deref().is_some_and(|status| !status.is_empty() && status != "PLANNING") {
             pulled.elsewhere.push(title.clone());
+        }
+        let standing = match self.status.as_deref() {
+            Some("CURRENT" | "REPEATING") => Some(Some(Standing::Watching)),
+            Some("COMPLETED") => Some(Some(Standing::Completed)),
+            Some("PAUSED") => Some(Some(Standing::OnHold)),
+            Some("DROPPED") => Some(Some(Standing::Dropped)),
+            Some("PLANNING") => Some(None),
+            _ => None,
+        };
+        if let Some(standing) = standing.filter(|_| !movie) {
+            pulled.standings.push(RemoteStanding { title: title.clone(), standing });
         }
         match self.status.as_deref() {
             Some("PLANNING") => pulled.memberships.push(RemoteMembership { title, list: "watchlist".into(), member: true }),

@@ -57,7 +57,7 @@ pub struct Parts<'a> {
     pub collections: Vec<(String, Vec<Title>)>,
     /// The person's own shelf: what they kept, whatever the rails said.
     pub shelf: &'a [ShelfTitle],
-    /// Titles a provider knows and nothing here plays.
+    /// Titles an import brought that no rail lists.
     pub placeholders: &'a [Placeholder],
 }
 
@@ -81,9 +81,10 @@ impl Titles {
     /// although the stream provider has it. It is the same stamp a catalogue
     /// puts on every item it lists (`metadata::related_title`).
     ///
-    /// Only the **shelf** is stamped. A placeholder stays bare on purpose: it is
-    /// the import saying no source here has the title, which a list entry never
-    /// claimed.
+    /// A placeholder is stamped by the same rule. An import knows that no catalogue
+    /// here **listed** the title, which says nothing about its streams: nobody has
+    /// asked for them. Whether one exists is the stream probe's to say
+    /// (`extra.watchStreams`), and only that greys a card.
     pub fn from_parts_resolved(parts: Parts<'_>, resolver: Option<&ProviderId>) -> Self {
         let mut titles = Self::default();
         for rail in parts.rails {
@@ -95,7 +96,7 @@ impl Titles {
             titles.insert(shelf_title(item, resolver));
         }
         for placeholder in parts.placeholders {
-            titles.insert(Title::of_item(&placeholder_item(placeholder)));
+            titles.insert(resolved(Title::of_item(&placeholder_item(placeholder)), resolver));
         }
         for (id, items) in parts.collections {
             let rail = RailMark::collection(&id);
@@ -137,7 +138,7 @@ impl Titles {
         let sources = crate::metadata::sources_key(app);
         let mut filled = 0;
         for title in &mut self.items {
-            // A placeholder names no provider, so there is no page that asked.
+            // A title no provider here can be asked for has no page that asked.
             let Some(provider) = title.providers.first() else { continue };
             let reference = TitleRef::new(provider.as_str(), title.key.id.as_str(), title.key.kind.as_str());
             let Some(cached) = details_cache::read(&root, &reference, &sources) else { continue };
@@ -291,6 +292,7 @@ pub fn title_of_game(game: &CollectionGame) -> Title {
         position_ms: field(collection::POSITION_KEY).and_then(serde_json::Value::as_u64).unwrap_or(0),
         duration_ms: field(collection::DURATION_KEY).and_then(serde_json::Value::as_u64).unwrap_or(0),
         finished: field(collection::FINISHED_KEY).and_then(serde_json::Value::as_bool).unwrap_or(false),
+        video: field(collection::VIDEO_KEY).and_then(serde_json::Value::as_str).map(str::to_owned),
         provider: if imported { String::new() } else { game.runner.clone() },
         addon: if imported {
             IMPORTED_ADDON.to_owned()
@@ -307,18 +309,20 @@ pub fn title_of_game(game: &CollectionGame) -> Title {
 /// the length and the flag come from the record this machine wrote.
 fn fold_watch(title: &mut Title, local: &MovieProgress) {
     let provider = title.watched.take();
-    if provider.as_ref().and_then(|seen| seen.at).is_some_and(|at| at > local.updated_at) {
+    let here = local.last_seen();
+    if provider.as_ref().and_then(|seen| seen.at).is_some_and(|at| at > here) {
         title.watched = provider;
         return;
     }
     let minutes = provider.as_ref().map_or(0.0, |seen| seen.minutes);
     title.watched = Some(Watched {
         // When it was watched, not when an import wrote it down.
-        at: Some(local.observed_at()),
+        at: Some(here),
         minutes,
         position_ms: local.position_ms,
         duration_ms: local.duration_ms,
         finished: local.finished,
+        video: local.video_id.clone(),
     });
 }
 
@@ -331,7 +335,12 @@ fn fold_watch(title: &mut Title, local: &MovieProgress) {
 /// watchlist makes it a title to play instead of a greyed placeholder. An id in
 /// another provider's space needs that provider's own API, so it stays bare.
 fn shelf_title(item: &ShelfTitle, resolver: Option<&ProviderId>) -> Title {
-    let mut title = Title::of_shelf(item);
+    resolved(Title::of_shelf(item), resolver)
+}
+
+/// A title no provider was named for, under the one that can be asked for its
+/// streams: any title with an IMDb id.
+fn resolved(mut title: Title, resolver: Option<&ProviderId>) -> Title {
     if title.providers.is_empty() && title.key.id.is_imdb() {
         if let Some(resolver) = resolver {
             title.providers.insert(resolver.clone());
@@ -340,7 +349,7 @@ fn shelf_title(item: &ShelfTitle, resolver: Option<&ProviderId>) -> Title {
     title
 }
 
-/// The item a placeholder is: a title a provider knows and no source here plays.
+/// The item a placeholder is: a title an import knows and no rail listed.
 fn placeholder_item(placeholder: &Placeholder) -> MovieItem {
     MovieItem {
         id: placeholder.imdb.clone(),
@@ -570,9 +579,8 @@ fn items(http: &dyn Transport, app: &AppPaths, collections: &[(String, Collectio
     let shelf = crate::personal::read(app);
     let mut kept = shelf.watchlist;
     kept.extend(shelf.favourites);
-    // Titles a provider knows and no source here has: they appear where titles
-    // appear (greyed — the app greys what is not installed) instead of being
-    // invisible until the library gains them.
+    // Titles an import brought that no rail lists: titles like any other, whose
+    // streams are asked for when their page opens.
     let imported = heronite_watch_state::placeholders::read(app);
     // The collection rails the person turned on: their mark, and the titles they
     // brought that nothing else did. What they did not bring leaves with them.
@@ -989,14 +997,14 @@ mod tests {
         assert!(held.available(), "a kept title is a title to play");
         assert!(held.played_by(&provider()), "under the provider that would resolve its stream");
 
-        // A placeholder is never stamped: it is the import saying no source here
-        // has the title, which a list entry never claimed.
+        // Nor does an import's placeholder say that nothing plays it: no catalogue
+        // listed it, and nobody asked for its streams.
         let placeholders = vec![placeholder("tt9")];
         let titles = Titles::from_parts_resolved(
             Parts { rails: Vec::new(), collections: Vec::new(), shelf: &[], placeholders: &placeholders },
             Some(&provider()),
         );
-        assert!(!titles.titles()[0].available(), "a placeholder still names no player");
+        assert!(titles.titles()[0].played_by(&provider()), "an imported title is a title to play");
 
         // An id in another provider's space needs that provider's own API: this
         // build's stream provider cannot ask for it.
@@ -1119,16 +1127,20 @@ mod tests {
     }
 
     #[test]
-    fn the_production_path_keeps_a_placeholder_unavailable() {
+    fn the_production_path_plays_what_only_an_import_knows() {
         let dir = tempfile::tempdir().unwrap();
         let app = AppPaths { config: dir.path().join("config"), cache: dir.path().join("cache") };
         // Catalogue sources are off by default and Stremio has no account here,
-        // so the only title is the one a provider knows and nothing can play.
+        // so the only title is the one an import brought.
         heronite_watch_state::placeholders::upsert(&app, placeholder("tt9")).unwrap();
 
         let fetched = items(&NoNet, &app, &[]);
         assert_eq!(fetched.titles.len(), 1, "the placeholder is the library");
-        assert!(!fetched.titles[0].available(), "and no provider plays it");
+        assert!(fetched.titles[0].available(), "and its streams can be asked for");
+        heronite_watch_state::collection::write_root(dir.path(), &fetched.titles).unwrap();
+        let library = Library::load_with(&DataPaths::at(dir.path().to_path_buf()), true).unwrap();
+        assert!(library.games[0].installed, "so nothing greys it");
+        assert_eq!(library.games[0].runner, "stremio", "and it stands with every other title");
     }
 
     #[test]
@@ -1147,6 +1159,36 @@ mod tests {
         let held = fetched.titles.iter().find(|title| title.key.id.as_str() == "tt4574334").expect("the kept show is a title");
         assert!(held.available(), "kept, so its stream can be asked for");
         assert_eq!(held.key.id.space, heronite_watch_core::title::IdSpace::Imdb, "and by its IMDb id");
+    }
+
+    #[test]
+    fn an_old_history_does_not_hide_what_the_account_saw_since() {
+        let day = |day: u32| format!("2026-12-{day:02}T20:00:00Z").parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+        // The import ran on the 22nd and brought an episode watched on the 1st.
+        let mut record = MovieProgress { provider: "stremio".into(), id: "tt1".into(), updated_at: day(22), ..Default::default() };
+        let episode = heronite_watch_core::types::EpisodeProgress {
+            finished: true,
+            origin: heronite_watch_core::types::Origin::Imported,
+            updated_at: day(22),
+            remote_updated_at: Some(day(1)),
+            ..Default::default()
+        };
+        record.episodes.insert("tt1:1:1".into(), episode);
+        let mut show = title("tt1", true);
+        let seen = Watched {
+            at: Some(day(20)),
+            position_ms: 600_000,
+            duration_ms: 1_200_000,
+            video: Some("tt1:1:2".into()),
+            ..Default::default()
+        };
+        show.watched = Some(seen.clone());
+        fold_watch(&mut show, &record);
+        assert_eq!(show.watched, Some(seen), "the phone's episode of the 20th is the later one");
+
+        show.watched = None;
+        fold_watch(&mut show, &record);
+        assert_eq!(show.watched.and_then(|seen| seen.at), Some(day(1)), "dated when it was watched, not imported");
     }
 
     #[test]
@@ -1276,6 +1318,7 @@ mod tests {
             position_ms: 2_271_644,
             duration_ms: 6_628_768,
             finished: false,
+            video: Some("tt1:1:2".into()),
         });
         let placeholders = vec![placeholder("tt9")];
         let titles = Titles::from_parts(Parts {

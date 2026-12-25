@@ -25,8 +25,9 @@ use url::Url;
 
 use heronite_watch_core::http::HttpStatus;
 use heronite_watch_core::provider::Ctx;
-use heronite_watch_core::pull::{ListAnswer, Pulled, RemoteMembership, RemoteWatch, WatchSync};
+use heronite_watch_core::pull::{ListAnswer, Pulled, RemoteMembership, RemoteStanding, RemoteWatch, WatchSync};
 use heronite_watch_core::tracker::{AnimeIds, TrackedTitle, TrackedView};
+use heronite_watch_core::types::Standing;
 
 use crate::auth::{session_tokens, PROVIDER};
 use crate::tracker::API;
@@ -201,6 +202,17 @@ impl Row {
         let at = finished.or(updated);
         if !matches!(list_status.status.as_str(), "" | "plan_to_watch") {
             pulled.elsewhere.push(title.clone());
+        }
+        let standing = match list_status.status.as_str() {
+            "watching" => Some(Some(Standing::Watching)),
+            "completed" => Some(Some(Standing::Completed)),
+            "on_hold" => Some(Some(Standing::OnHold)),
+            "dropped" => Some(Some(Standing::Dropped)),
+            "plan_to_watch" => Some(None),
+            _ => None,
+        };
+        if let Some(standing) = standing.filter(|_| !movie) {
+            pulled.standings.push(RemoteStanding { title: title.clone(), standing });
         }
         match list_status.status.as_str() {
             "plan_to_watch" => pulled.memberships.push(RemoteMembership { title, list: "watchlist".into(), member: true }),

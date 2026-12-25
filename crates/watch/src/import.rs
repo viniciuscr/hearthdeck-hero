@@ -23,7 +23,7 @@ use heronite_watch_core::provider::Ctx;
 use heronite_watch_core::pull::{ListAnswer, Pulled, RemoteMembership, RemotePosition, RemoteWatch, WatchSync};
 use heronite_watch_core::sync_rules::{reconcile, Action, Local, Remote, Seen};
 use heronite_watch_core::tracker::{AnimeIds, Delivery, ListChange, TrackedTitle, TrackedView, TrackedWatch};
-use heronite_watch_core::types::{EpisodeProgress, MovieProgress, Origin};
+use heronite_watch_core::types::{EpisodeProgress, MovieProgress, Origin, StandingFact};
 use heronite_watch_mal::MalPull;
 use heronite_watch_simkl::pull::SimklPull;
 use heronite_watch_state::import as cursor;
@@ -56,7 +56,10 @@ const ECHO: chrono::Duration = chrono::Duration::minutes(5);
 /// 4: a film nothing here plays became a placeholder and no record of being
 /// watched, a watch kept no length, and an anime was kept by whichever id the
 /// service gave: the whole history is read once more, which mends all three.
-pub const CURSOR_SCHEMA: u32 = 4;
+///
+/// 5: where each service files a series (watching, completed, on hold, dropped) is
+/// kept: an update names only what moved, so the rest is asked for once.
+pub const CURSOR_SCHEMA: u32 = 5;
 
 /// Beside the lists in a cursor's `list_ids`: every id of the titles the provider
 /// holds as watching, watched, on hold or dropped. "Plan to watch" sent for one
@@ -492,7 +495,7 @@ fn apply_with(
     report.lists_push = pushes.len();
     report.pushes = pushes;
 
-    if watches.is_empty() && positions.is_empty() {
+    if watches.is_empty() && positions.is_empty() && pulled.standings.is_empty() {
         return Ok((report, seen));
     }
 
@@ -695,6 +698,7 @@ fn apply_with(
             stamp(record, provider, now, position.at);
             placed += 1;
         }
+        keep_standings(movies, provider, pulled, &bridge, now);
         Ok(())
     })?;
 
@@ -1399,6 +1403,42 @@ fn place_episode(
     true
 }
 
+/// Keeps where the provider files each series this machine has a record of. A
+/// series with no record was never watched, so there is nothing to file.
+///
+/// A fact keeps its date until the provider says something else: the date is what
+/// tells which of two trackers changed its mind last.
+fn keep_standings(
+    movies: &mut heronite_watch_state::store::MoviesFile,
+    provider: &str,
+    pulled: &Pulled,
+    bridge: &Bridge,
+    now: DateTime<Utc>,
+) {
+    let mut named = HashSet::new();
+    for remote in &pulled.standings {
+        let local = |ids: &AnimeIds| local_match(bridge, ids, movies.progress.iter().map(|record| record.id.as_str()));
+        let Some(key) = key_of(&remote.title, bridge, local) else { continue };
+        let Some(record) = find(movies, &key) else { continue };
+        named.insert(record.id.clone());
+        match remote.standing {
+            Some(standing) if record.standings.get(provider).is_none_or(|known| known.standing != standing) => {
+                record.standings.insert(provider.to_owned(), StandingFact { standing, since: now });
+            }
+            Some(_) => {}
+            None => {
+                record.standings.remove(provider);
+            }
+        }
+    }
+    // Only a whole answer says that a series left the provider's lists.
+    if pulled.lists == ListAnswer::Whole {
+        for record in movies.progress.iter_mut().filter(|record| !named.contains(&record.id)) {
+            record.standings.remove(provider);
+        }
+    }
+}
+
 /// Who wrote it, and when: provenance, never a change of behaviour.
 fn stamp(record: &mut MovieProgress, provider: &str, now: DateTime<Utc>, remote: Option<DateTime<Utc>>) {
     record.origin = Origin::Imported;
@@ -1598,6 +1638,30 @@ mod tests {
             assert_eq!(placeholders::read(&app).items.len(), 1, "the record alone draws nothing");
         }
         assert_eq!(stored(&app, "tt9").episodes.len(), 2);
+    }
+
+    #[test]
+    fn where_a_tracker_files_a_series_is_kept_until_it_says_otherwise() {
+        use heronite_watch_core::pull::RemoteStanding;
+        use heronite_watch_core::types::Standing;
+        let root = tempfile::tempdir().unwrap();
+        let app = app(root.path());
+        let filed = |imdb: &str, standing| RemoteStanding { title: TrackedTitle { kind: "series".into(), ..title(imdb) }, standing };
+        let pull = |standings, lists| {
+            let pulled = Pulled { watches: vec![episode("tt9", 1, 1)], standings, lists, ..Default::default() };
+            apply(&app, "simkl", &pulled, None, &BTreeMap::new()).unwrap();
+            stored(&app, "tt9").standing()
+        };
+        let first = pull(vec![filed("tt9", Some(Standing::Watching)), filed("tt8", Some(Standing::Dropped))], ListAnswer::Whole).unwrap();
+        assert_eq!(first.standing, Standing::Watching);
+        assert_eq!(store::read_movies(&app).progress.len(), 1, "a series nobody watched gets no record");
+        let again = pull(vec![filed("tt9", Some(Standing::Watching))], ListAnswer::Whole);
+        assert_eq!(again, Some(first), "the same word keeps its date");
+        assert_eq!(pull(Vec::new(), ListAnswer::Delta), Some(first), "an update that does not name it says nothing");
+        assert_eq!(pull(vec![filed("tt9", Some(Standing::Dropped))], ListAnswer::Delta).map(|fact| fact.standing), Some(Standing::Dropped));
+        assert_eq!(pull(vec![filed("tt9", None)], ListAnswer::Delta), None, "only planned");
+        pull(vec![filed("tt9", Some(Standing::OnHold))], ListAnswer::Delta);
+        assert_eq!(pull(Vec::new(), ListAnswer::Whole), None, "gone from the service's lists");
     }
 
     #[test]

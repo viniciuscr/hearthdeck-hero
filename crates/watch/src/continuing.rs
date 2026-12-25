@@ -3,18 +3,25 @@
 //! A film leaves once it is played to its credits, or was marked watched. A
 //! series stays while the episode the person stopped in has an end to see or
 //! another one is out after it, and comes back when a new one airs. The episodes
-//! are the ones the details cache holds: nothing here goes to the network, and a
-//! series whose episodes nobody has loaded stays rather than leaving on a guess.
+//! are the ones the details cache holds: nothing here goes to the network.
+//!
+//! A series whose episodes nobody has loaded stays when it was watched here. One
+//! that only an import knows is a history until a tracker says it is being
+//! watched: a show finished years ago is not something to go on with. What a
+//! tracker has on hold or dropped is left out until it is watched again.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use heronite_data::paths::AppPaths;
+use heronite_data::DataPaths;
 use heronite_watch_core::metadata::{Episode, Related, SeasonEntry, TitleDetails, TitleRef};
 pub use heronite_watch_core::progress::ended;
-use heronite_watch_core::title::Title;
-use heronite_watch_core::types::MovieProgress;
+use heronite_watch_core::title::{Title, Watched};
+use heronite_watch_core::types::{MovieProgress, Standing};
 
 use crate::progress::LocalProgress;
 
@@ -44,6 +51,38 @@ pub fn continuing(app: &AppPaths, titles: &[Title]) -> HashMap<String, String> {
 /// How many seasons one pass asks the sources about.
 const ASKED_AT_ONCE: usize = 6;
 
+/// How long an answer that brought nothing (no source knows it, or none could be
+/// reached) stands before the season is asked about again.
+const ASK_AGAIN: Duration = Duration::from_secs(60 * 60);
+
+/// The seasons asked about, and when.
+static ASKED: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+
+/// How long [`bring_next_seasons_if_due`] rests while nothing changed: a season
+/// can air, or a page load its show's episodes, without a write it looks at.
+const LOOK_AGAIN: Duration = Duration::from_secs(10 * 60);
+
+/// What the last look at the next seasons saw of the records and the library.
+type Looked = (Instant, [Option<SystemTime>; 2]);
+static LOOKED: Mutex<Option<Looked>> = Mutex::new(None);
+
+/// [`bring_next_seasons`] when something was watched, the library changed, or the
+/// last look is old. The caller asks every few seconds, and a look reads the whole
+/// library.
+pub fn bring_next_seasons_if_due(app: &AppPaths) -> Result<bool> {
+    let library = DataPaths::at(app.cache.join(heronite_watch_state::collection::ROOT)).sideload_library();
+    let stamps =
+        [heronite_watch_state::store::movies_path(app), library].map(|file| std::fs::metadata(file).and_then(|meta| meta.modified()).ok());
+    {
+        let mut looked = LOOKED.lock().unwrap_or_else(PoisonError::into_inner);
+        if looked.as_ref().is_some_and(|(at, seen)| at.elapsed() < LOOK_AGAIN && *seen == stamps) {
+            return Ok(false);
+        }
+        *looked = Some((Instant::now(), stamps));
+    }
+    bring_next_seasons(app)
+}
+
 /// Puts the season after each one watched to its end in the library, once it is
 /// out, so [`continuing`] has a title to list. `Ok(true)` when one was added.
 ///
@@ -58,7 +97,7 @@ pub fn bring_next_seasons(app: &AppPaths) -> Result<bool> {
         let Some(reference) = reference_of(&card) else { continue };
         let details = match crate::metadata::kept(app, &reference) {
             Some((details, true)) => Some(details),
-            _ if asked == ASKED_AT_ONCE => continue,
+            _ if asked == ASKED_AT_ONCE || !ask_now(&card.id) => continue,
             _ => {
                 asked += 1;
                 crate::metadata::details(app, &reference).unwrap_or_else(|error| {
@@ -72,6 +111,16 @@ pub fn bring_next_seasons(app: &AppPaths) -> Result<bool> {
         }
     }
     Ok(added)
+}
+
+/// Whether a season may be asked about, and that it is.
+fn ask_now(id: &str) -> bool {
+    let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+    if asked.get(id).is_some_and(|at| at.elapsed() < ASK_AGAIN) {
+        return false;
+    }
+    asked.insert(id.to_owned(), Instant::now());
+    true
 }
 
 /// The season after each of `titles` that was watched to its end, with the id of
@@ -122,15 +171,26 @@ fn continues(title: &Title, record: Option<&MovieProgress>, details: impl FnOnce
     let series = title.key.kind.as_str() == "series";
     // The account saw it later than this machine: its position is the one that
     // counts, as it is for the play ([`crate::playback`]).
-    let account = seen.at.is_some_and(|at| record.is_none_or(|record| at > record.updated_at)) || record.is_none();
+    let account = account_later(record, seen);
+    if series && set_aside(record, seen) {
+        return false;
+    }
     let account_stopped = account && seen.position_ms > 0 && !ended(seen.position_ms, seen.duration_ms);
     if account_stopped {
         return true;
     }
     let Some(record) = record else {
-        // Ended there: a film is over, and which episode of a series it was is
-        // not kept with the title.
-        return series && seen.position_ms > 0;
+        // Ended there: a film is over, and a series has the episodes after it.
+        if !series || seen.position_ms == 0 {
+            return false;
+        }
+        let details = details().filter(|details| !details.episodes.is_empty());
+        return match (details, seen.video.as_deref()) {
+            (Some(details), Some(video)) if details.episode_with_id(video).is_some() => {
+                episode_after(None, &details.episodes, video, now).is_some()
+            }
+            _ => true,
+        };
     };
     if !series {
         return !account && record.spot(None, None, None).is_some_and(|spot| spot.resume_ms().is_some());
@@ -145,8 +205,25 @@ fn continues(title: &Title, record: Option<&MovieProgress>, details: impl FnOnce
     }
     match details().filter(|details| !details.episodes.is_empty()) {
         Some(details) => next_episode(record, &details.episodes, now).is_some(),
-        None => true,
+        None => match record.standing() {
+            Some(fact) if record.last_here().is_none_or(|here| fact.since > here) => fact.standing == Standing::Watching,
+            _ => record.last_here().is_some(),
+        },
     }
+}
+
+/// Whether the account's word on a title is later than this machine's record.
+fn account_later(record: Option<&MovieProgress>, seen: &Watched) -> bool {
+    record.is_none_or(|record| seen.at.is_some_and(|at| at > record.last_seen()))
+}
+
+/// Whether a tracker has the series on hold or dropped, and nothing of it was
+/// watched here or on the account since it said so.
+fn set_aside(record: Option<&MovieProgress>, seen: &Watched) -> bool {
+    let Some((record, fact)) = record.and_then(|record| Some((record, record.standing()?))) else { return false };
+    let account = seen.at.filter(|_| account_later(Some(record), seen));
+    let since = record.last_here().max(account);
+    matches!(fact.standing, Standing::OnHold | Standing::Dropped) && since.is_none_or(|at| fact.since > at)
 }
 
 /// The episode a series was left part-way through.
@@ -154,6 +231,36 @@ fn stopped_in(record: &MovieProgress) -> Option<&str> {
     let video = record.video_id.as_deref()?;
     let episode = record.episodes.get(video)?;
     record.spot(Some(video), episode.season, episode.number)?.resume_ms().map(|_| video)
+}
+
+/// The episode a series' page opens on, from everything the library knows: the
+/// record kept here, and what the account saw (`seen`) when that is later — a
+/// series followed on another device has no record of its own here.
+pub fn resumes_at(record: Option<&MovieProgress>, seen: Option<&Watched>, details: &TitleDetails) -> Option<String> {
+    let here = || record.and_then(|record| opens_on(record, details));
+    let Some(seen) = seen.filter(|seen| account_later(record, seen)) else { return here() };
+    let Some(episode) = seen.video.as_deref().and_then(|video| details.episode_with_id(video)) else { return here() };
+    if ended(seen.position_ms, seen.duration_ms) {
+        let next = episode_after(record, &details.episodes, &episode.id, Utc::now()).unwrap_or(episode);
+        return Some(next.id.clone());
+    }
+    // Only pointed at there (Stremio's way to list the next one), and watched here.
+    let watched = record.and_then(|record| record.episode(&episode.id, episode.season, episode.number)).is_some_and(|known| known.finished);
+    if watched && seen.position_ms <= 1 {
+        return here();
+    }
+    Some(episode.id.clone())
+}
+
+/// The first episode after `video` that is out and not watched.
+fn episode_after<'a>(record: Option<&MovieProgress>, episodes: &'a [Episode], video: &str, now: DateTime<Utc>) -> Option<&'a Episode> {
+    let watched = |episode: &Episode| {
+        record.and_then(|record| record.episode(&episode.id, episode.season, episode.number)).is_some_and(|known| known.finished)
+    };
+    let mut order: Vec<&Episode> = episodes.iter().filter(|episode| episode.season > 0).collect();
+    order.sort_by_key(|episode| (episode.season, episode.number));
+    let last = order.iter().position(|episode| episode.id == video)?;
+    order.into_iter().skip(last + 1).find(|episode| is_out(episode, now) && !watched(episode))
 }
 
 /// The episode a series' page opens on: the one left part-way, else the next one
@@ -181,7 +288,7 @@ fn next_episode<'a>(record: &MovieProgress, episodes: &'a [Episode], now: DateTi
     order.sort_by_key(|episode| (episode.season, episode.number));
     let pointed = order.iter().position(|episode| record.video_id.as_deref() == Some(episode.id.as_str()) && watched(episode));
     let last = pointed.or_else(|| order.iter().rposition(|episode| watched(episode)))?;
-    order.into_iter().skip(last + 1).find(|episode| is_out(episode, now) && !watched(episode))
+    episode_after(Some(record), episodes, &order[last].id, now)
 }
 
 /// Whether an episode has aired; one without a date is taken to have.
@@ -216,8 +323,8 @@ pub(crate) fn move_on(app: &AppPaths, kind: &str, progress: &mut MovieProgress) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heronite_watch_core::title::{ProviderId, TitleKey, Watched};
-    use heronite_watch_core::types::{EpisodeProgress, Origin};
+    use heronite_watch_core::title::{ProviderId, TitleKey};
+    use heronite_watch_core::types::{EpisodeProgress, Origin, StandingFact};
 
     const HOUR: u64 = 3_600_000;
 
@@ -227,7 +334,7 @@ mod tests {
 
     fn title(kind: &str, at: DateTime<Utc>, position_ms: u64) -> Title {
         let mut title = Title::new(TitleKey::of_source(kind, "tt1", &ProviderId::declared("stremio")), "A Title");
-        title.watched = Some(Watched { at: Some(at), minutes: 0.0, position_ms, duration_ms: HOUR, finished: false });
+        title.watched = Some(Watched { at: Some(at), minutes: 0.0, position_ms, duration_ms: HOUR, finished: false, video: None });
         title
     }
 
@@ -305,6 +412,67 @@ mod tests {
 
         let synced = title("series", now() + chrono::Duration::seconds(2), HOUR);
         assert!(!continues(&synced, Some(&show(&[1, 2, 3], 3)), || episodes(&aired), now()), "the account's copy of the same play");
+    }
+
+    /// `show`, as an import wrote it: nothing of it was watched here.
+    fn history(watched: &[u32]) -> MovieProgress {
+        let mut record = MovieProgress { video_id: None, position_ms: 0, duration_ms: 0, ..show(watched, 0) };
+        for episode in record.episodes.values_mut() {
+            episode.origin = Origin::Imported;
+            episode.updated_at = now();
+            episode.remote_updated_at = Some(now() - chrono::Duration::days(900));
+        }
+        record
+    }
+
+    fn filed(mut record: MovieProgress, standing: Standing, since: DateTime<Utc>) -> MovieProgress {
+        record.standings.insert("simkl".into(), StandingFact { standing, since });
+        record
+    }
+
+    #[test]
+    fn an_imported_history_is_not_something_to_go_on_with() {
+        let lists = |record: &MovieProgress, details| continues(&title("series", now(), 0), Some(record), move || details, now());
+        let aired = ["2026-01-01", "2026-01-08"];
+        assert!(!lists(&history(&[1]), None), "nobody says it is being watched");
+        assert!(lists(&history(&[1]), episodes(&aired)), "until its episodes show one left");
+        assert!(lists(&filed(history(&[1]), Standing::Watching, now()), None));
+        assert!(!lists(&filed(history(&[1]), Standing::Completed, now()), None));
+        assert!(lists(&show(&[1], 1), None), "watched here");
+    }
+
+    #[test]
+    fn a_dropped_series_stays_out_until_it_is_watched_again() {
+        let aired = || episodes(&["2026-01-01", "2026-01-08"]);
+        let later = now() + chrono::Duration::hours(1);
+        let lists = |record: &MovieProgress, at| continues(&title("series", at, HOUR / 2), Some(record), aired, now());
+        for standing in [Standing::Dropped, Standing::OnHold] {
+            assert!(!lists(&filed(history(&[1]), standing, now()), now() - chrono::Duration::days(900)));
+            assert!(!lists(&filed(show(&[1], 1), standing, later), now()), "said after the last play here");
+            assert!(lists(&filed(show(&[1], 1), standing, now() - chrono::Duration::days(1)), now()), "played here since");
+            assert!(lists(&filed(show(&[1], 1), standing, now()), later), "or on the phone");
+        }
+    }
+
+    #[test]
+    fn a_series_opens_where_another_device_left_it() {
+        let details = episodes(&["2026-01-01", "2026-01-08", "2026-01-15"]).unwrap();
+        let seen = |number: u32, position_ms: u64| Watched {
+            at: Some(now()),
+            position_ms,
+            duration_ms: HOUR,
+            video: Some(format!("tt1:1:{number}")),
+            ..Watched::default()
+        };
+        let at = |number: u32| Some(format!("tt1:1:{number}"));
+        assert_eq!(resumes_at(None, Some(&seen(2, HOUR / 2)), &details), at(2), "half-way, and nothing kept here");
+        assert_eq!(resumes_at(None, Some(&seen(2, HOUR)), &details), at(3), "ended there");
+        assert_eq!(resumes_at(None, Some(&seen(3, HOUR)), &details), at(3), "nothing after it");
+        assert_eq!(resumes_at(Some(&history(&[1])), Some(&seen(2, HOUR / 2)), &details), at(2), "an old import is not later");
+        assert_eq!(resumes_at(Some(&history(&[1, 2])), Some(&seen(1, 1)), &details), at(3), "only pointed at, and watched here");
+        let older = Watched { at: Some(now() - chrono::Duration::days(1)), ..seen(1, HOUR / 2) };
+        assert_eq!(resumes_at(Some(&show(&[1, 2], 2)), Some(&older), &details), at(3), "this machine's word is the later one");
+        assert_eq!(resumes_at(None, None, &details), None);
     }
 
     #[test]

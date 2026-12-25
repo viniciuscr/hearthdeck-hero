@@ -197,15 +197,15 @@ pub fn render_home(d: &mut SettingsPage, _window: &mut Window, cx: &mut Context<
         "What the first page shows. They are drawn in the order they were turned on, and a rail with nothing in it is hidden."
     ))));
 
-    let media: Vec<Provider> = providers().into_iter().filter(|provider| provider.media).collect();
+    // One rail whatever services the plays came from, so one switch.
+    let media: Vec<Provider> = providers().into_iter().filter(|provider| provider.media).take(1).collect();
     if !media.is_empty() {
         let rows: Vec<AnyElement> = media
             .iter()
             .map(|provider| {
                 let id = format!("continue:{}", provider.id);
-                let label = tr!("Continue watching · {provider}", provider = provider.name.clone());
-                let label: SharedString = SharedString::from(label);
-                toggle_row(format!("watch-home:{id}"), label, Some(tr!("What you have started there.")), on(&id))
+                let label = SharedString::from(tr!("Continue watching"));
+                toggle_row(format!("watch-home:{id}"), label, Some(tr!("What you have started, on any service.")), on(&id))
                     .on_click(cx.listener({
                         let id = id.clone();
                         move |d, _, _, cx| set_home_rail(d, &id, None, cx)
@@ -269,9 +269,9 @@ pub(crate) fn home_rows(d: &SettingsPage) -> Vec<Row> {
     let settings = heronite_watch::settings::read(&d.ctx.app);
     let on = |id: &str| settings.home_rails.iter().any(|rail| rail == id);
     let mut rows = vec![Row::header(tr!("Home"))];
-    for provider in providers().into_iter().filter(|provider| provider.media) {
+    for provider in providers().into_iter().filter(|provider| provider.media).take(1) {
         let id = format!("continue:{}", provider.id);
-        let label = tr!("Continue watching · {provider}", provider = provider.name);
+        let label = tr!("Continue watching");
         rows.push(Row::toggle(SharedString::from(format!("watch-home:{id}")), SharedString::from(label), on(&id)));
     }
     for (source, rail) in &d.watch.collections {
