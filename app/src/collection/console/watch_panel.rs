@@ -2,25 +2,67 @@
 //! catalogue's catalogs, orders and key filters, with search on top. This is
 //! fork-owned; upstream's `filters.rs` draws the panel around these rows.
 
+use std::sync::Arc;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::console_theme::TabSpec;
+use heronite_data::CollectionGame;
 use heronite_i18n::{tr, trc};
 use heronite_watch::catalog::{CatalogDescriptor, CatalogSort};
 
 use super::filters::{clicks, segments, FilterBody, Item};
-use super::layouts::WATCH_SORT;
-use crate::collection::CollectionView;
+use super::layouts::{Filters, WATCH_SORT};
+use crate::collection::{CollectionView, Space};
 use crate::console::kit::{self, u};
 use crate::console::picker::{Choice, Picked, Picker};
 use crate::console::pointer::{self, Clickable};
-use crate::console::Pad;
+use crate::console::{look, Pad};
+use crate::fork::watch::my_list::{self, List};
 use crate::fork::watch::sources as watch_sources;
 use crate::icons::Icon;
 use crate::theme;
 use crate::ui::icon;
 
 impl CollectionView {
+    /// The list My list shows on `tab`; `None` for any other tab.
+    pub(super) fn my_list_games(&self, tab: usize, spec: &TabSpec) -> Option<Vec<Arc<CollectionGame>>> {
+        (self.space == Space::Watch && spec.source == my_list::SOURCE).then(|| {
+            let list = self.console.tab_navs.get(tab).map_or(0, |nav| nav.grid.filters.list);
+            self.console_games(List::at(list).source())
+        })
+    }
+
+    /// The titles a Watch tab's grid and its filters are about.
+    pub(super) fn watch_tab_games(&self, tab: usize, spec: &TabSpec) -> Vec<Arc<CollectionGame>> {
+        self.my_list_games(tab, spec).unwrap_or_else(|| self.console_games(&spec.source))
+    }
+
+    /// Opens the My list tab on the list a row's `kind` names. `false` when it
+    /// names none, or the theme has no such tab.
+    pub(super) fn open_my_list(&mut self, kind: &str) -> bool {
+        let Some(list) = List::index_of(kind) else { return false };
+        let Some(tab) = look::theme().tabs.iter().position(|tab| tab.source == my_list::SOURCE) else { return false };
+        self.console.search.clear();
+        let grid = &mut self.tab_nav(tab).grid;
+        grid.filters = Filters { list, ..Filters::default() };
+        grid.index = 0;
+        grid.toolbar = None;
+        grid.restart = true;
+        self.console.tab = tab;
+        self.console.tab_dir = 1.;
+        true
+    }
+
+    /// A Watch grid with nothing in it: an empty list says how it fills, a
+    /// filtered one that nothing matched.
+    pub(super) fn watch_grid_empty(&self, tab: usize, spec: &TabSpec) -> AnyElement {
+        if self.watch_tab_games(tab, spec).is_empty() {
+            return kit::empty(Icon::GridView, tr!("Nothing here yet"), tr!("Titles are added from their own page.")).into_any_element();
+        }
+        kit::empty(Icon::FaSearch, tr!("No titles match"), tr!("Change the filters above or the search (Y).")).into_any_element()
+    }
+
     /// The Watch rows in the Filters panel's body, in draw order, with where
     /// each focusable item sits among them (for the scroll) and the head's
     /// count line. `field` is the search row the shared panel built.
@@ -32,7 +74,7 @@ impl CollectionView {
         spec: &TabSpec,
         field: AnyElement,
     ) -> FilterBody {
-        let games = self.console_games(&spec.source);
+        let games = self.watch_tab_games(target, spec);
         let genres = watch_sources::genres(&games);
         let providers = watch_sources::providers(&games);
         let shown = self.grid_keys(target, spec).len();
@@ -48,7 +90,8 @@ impl CollectionView {
         let at = items.iter().position(|i| *i == focus).unwrap_or(0);
         let to = |item: Item, then: &[Pad]| -> Vec<Pad> { clicks(items, at, item, then) };
         let kinds: Vec<(SharedString, Option<usize>)> = (0..3).map(|kind| (watch_kind_label(kind), None)).collect();
-        let sorts: Vec<(SharedString, Option<usize>)> = super::layouts::WATCH_SORT.iter().map(|label| (tr(label).into(), None)).collect();
+        let sorts: Vec<(SharedString, Option<usize>)> =
+            (0..WATCH_SORT.len()).map(|sort| (watch_sort_label(&spec.source, sort), None)).collect();
         let genre = f.genre.clone().unwrap_or_else(|| tr!("Any genre").to_string());
         let provider = f.provider.clone().unwrap_or_else(|| tr!("Any provider").to_string());
         let row = |item: Item, label: String, ic: Icon, value: AnyElement| {
@@ -64,6 +107,16 @@ impl CollectionView {
         let mut places: Vec<(Item, usize)> = vec![(Item::Search, 0)];
         // Every row below is one `filter_items()` entry, so the panel draws what
         // the chip bar over the covers draws, in the same order.
+        if items.contains(&Item::List) {
+            let lists: Vec<(SharedString, Option<usize>)> =
+                List::ALL.iter().map(|list| (list.label().into(), Some(self.console_games(list.source()).len()))).collect();
+            places.push((Item::List, children.len()));
+            children.push(kit::caption(tr!("List")).into_any_element());
+            children.push(
+                segments(&lists, f.list, focus == Item::List, |k| to(Item::List, &pointer::along(f.list, k, Pad::Left, Pad::Right)))
+                    .into_any_element(),
+            );
+        }
         if items.contains(&Item::Kind) {
             places.push((Item::Kind, children.len()));
             children.push(kit::caption(tr!("Media type")).into_any_element());
@@ -233,7 +286,7 @@ impl CollectionView {
     /// is one pass over them. The pick applies at once; B closes it unchanged.
     pub(super) fn open_watch_pick(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
         let (target, spec) = self.filters_target();
-        let games = self.console_games(&spec.source);
+        let games = self.watch_tab_games(target, &spec);
         let f = self.tab_nav(target).grid.filters.clone();
         let catalog_kind = crate::collection::watch_catalog::feed_kind(&spec.source);
         let mut counts: Option<Vec<usize>> = None;
@@ -262,6 +315,10 @@ impl CollectionView {
                 let current = choice_index(f.provider.as_deref(), &providers);
                 (tr!("Provider").into(), values, current)
             }
+            Item::List => {
+                counts = Some(List::ALL.iter().map(|list| self.console_games(list.source()).len()).collect());
+                (tr!("List").into(), List::ALL.iter().map(|list| list.label().into()).collect(), f.list.min(List::ALL.len() - 1))
+            }
             Item::Kind => (tr!("Media type").into(), (0..3).map(watch_kind_label).collect(), f.kind.min(2)),
             Item::Sort => match catalog_kind {
                 Some(kind) => {
@@ -272,7 +329,7 @@ impl CollectionView {
                     (tr!("Sort").into(), values, current)
                 }
                 None => {
-                    let values: Vec<SharedString> = WATCH_SORT.iter().map(|label| tr(label).into()).collect();
+                    let values: Vec<SharedString> = (0..WATCH_SORT.len()).map(|sort| watch_sort_label(&spec.source, sort)).collect();
                     (tr!("Sort").into(), values, f.sort.min(WATCH_SORT.len() - 1))
                 }
             },
@@ -323,10 +380,11 @@ impl CollectionView {
         let (target, spec) = self.filters_target();
         let catalog_kind = crate::collection::watch_catalog::feed_kind(&spec.source);
         match item {
-            Item::Genre | Item::Provider | Item::Kind => {
-                let games = self.console_games(&spec.source);
+            Item::List | Item::Genre | Item::Provider | Item::Kind => {
+                let games = self.watch_tab_games(target, &spec);
                 let before = self.tab_nav(target).grid.filters.clone();
                 match item {
+                    Item::List => self.tab_nav(target).grid.filters.choose_list(index.min(List::ALL.len() - 1)),
                     Item::Genre => self.tab_nav(target).grid.filters.genre = choice_value(index, &watch_sources::genres(&games)),
                     Item::Provider => self.tab_nav(target).grid.filters.provider = choice_value(index, &watch_sources::providers(&games)),
                     _ => self.tab_nav(target).grid.filters.kind = index.min(2),
@@ -406,10 +464,11 @@ impl CollectionView {
                     let value = if search.is_empty() { SharedString::from("\u{2014}") } else { SharedString::from(search.clone()) };
                     (tr!("Search").into(), value)
                 }
+                Item::List => (tr!("List").into(), List::at(f.list).label().into()),
                 Item::Kind => (tr!("Media type").into(), watch_kind_label(f.kind)),
                 Item::Sort => match catalog_kind {
                     Some(kind) => (tr!("Sort").into(), sort_name(self.watch_feed_sort(kind))),
-                    None => (tr!("Sort").into(), tr(WATCH_SORT.get(f.sort).copied().unwrap_or(WATCH_SORT[0])).into()),
+                    None => (tr!("Sort").into(), watch_sort_label(&spec.source, f.sort)),
                 },
                 Item::Genre => (tr!("Genre").into(), f.genre.clone().unwrap_or_else(|| tr!("Any genre").to_string()).into()),
                 Item::Provider => (tr!("Provider").into(), f.provider.clone().unwrap_or_else(|| tr!("Any provider").to_string()).into()),
@@ -448,6 +507,7 @@ impl CollectionView {
         let before = self.tab_nav(target).grid.filters.clone();
         match item {
             Item::Search => self.console.search.clear(),
+            Item::List => self.tab_nav(target).grid.filters.choose_list(0),
             Item::Kind => self.tab_nav(target).grid.filters.kind = 0,
             Item::Sort => match catalog_kind {
                 Some(kind) => {
@@ -493,6 +553,16 @@ impl CollectionView {
             self.keep_grid_filters(target, (before.show, before.favourites));
             self.console_show_filtered();
         }
+    }
+}
+
+/// A local Watch order's name. The first keeps the order the titles came in: a
+/// feed's own, which is its popularity; My list's, the last added first.
+fn watch_sort_label(source: &str, sort: usize) -> SharedString {
+    match WATCH_SORT.get(sort) {
+        Some(label) if sort > 0 => tr(label).into(),
+        _ if source == my_list::SOURCE => tr!("Recently added").into(),
+        _ => tr(WATCH_SORT[0]).into(),
     }
 }
 

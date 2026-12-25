@@ -25,7 +25,7 @@ pub const PROVIDER_KEYWORDS: &str = "watch providers stremio tmdb simkl cinemeta
 pub const SOURCE_KEYWORDS: &str =
     "watch sources streams catalogs catalogues metadata providers priority order torrent cinemeta tmdb simkl stremio filmes series fontes transmissao catalogos metadados provedores prioridade ordem";
 pub const RECAP_KEYWORDS: &str = "watch recap stats statistics hours watched streak binge year month week filmes series resumo estatisticas horas assistido sequencia ano mes semana";
-pub const HOME_KEYWORDS: &str = "watch home rails continue watching recommended top rated popular shelf filmes series inicio prateleiras continuar assistindo recomendados destaques";
+pub const HOME_KEYWORDS: &str = "watch home rails continue watching recommended top rated popular my list watchlist minha lista filmes series inicio prateleiras continuar assistindo recomendados destaques";
 
 pub fn available() -> bool {
     heronite_watch::available()
@@ -88,7 +88,7 @@ pub fn recap_blurb() -> &'static str {
 }
 
 pub fn home_blurb() -> &'static str {
-    tr!("What the first page shows: each rail says which provider it comes from, and they are drawn in the order they were turned on.")
+    tr!("What the first page shows: your own rows first, then the rest in the order they were turned on. A row with nothing in it is hidden.")
 }
 
 pub fn parse(value: &str) -> Option<Section> {

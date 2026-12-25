@@ -12,9 +12,9 @@
 //!   idempotent and can never undo an edit.
 //! - [`present`] runs when a theme is **taken** (selected, imported, reset, or
 //!   the space's first run). It validates, then adds the tabs and rails the
-//!   space needs to be usable (Movies, Series, Shelf, Continue watching),
+//!   space needs to be usable (My list, Movies, Series, Anime),
 //!   fitted to `MAX_TABS`. It never renames or reorders what the theme already
-//!   brought, and it keeps **one** tab of everything: the presets carry two
+//!   brought (but for the space's own old names, [`renew_tabs`]), and it keeps **one** tab of everything: the presets carry two
 //!   (`Home` and `Library`), and in a space of films the second is the games'
 //!   library grid under another name, where `Movies` and `Series` are what a
 //!   person pages.
@@ -22,11 +22,42 @@
 use heronite_data::console_theme::{ConsoleTheme, Layout, MenuItemSpec, TabSpec, MAX_TABS};
 use heronite_i18n::tr;
 
+use super::my_list::SOURCE;
 use crate::collection::Space;
 
 /// The words the upstream presets use for a home of games. A space of films
-/// keeps the tab and its layout and reads `Watch` instead.
+/// keeps the tab and its layout and reads `Home` instead.
 const GAME_WORDS: [&str; 2] = ["All games", "Games"];
+
+/// What the space itself called its first page and the person's list before they
+/// were Home and My list, in every language it was written in.
+const OLD_HOME: [&str; 10] = ["Watch", "Ansehen", "Ver", "Regarder", "視聴する", "Obejrzyj", "Assistir", "Смотреть", "İzle", "观看"];
+const OLD_LIST: [&str; 5] = ["Shelf", "Regal", "Estantería", "Étagère", "Estante"];
+
+/// The tabs under their names of today: Home, then My list right after it as a
+/// grid. Only a tab still carrying the space's own old name changes; one the
+/// person named is theirs, layout and place included.
+pub(super) fn renew_tabs(theme: &mut ConsoleTheme) {
+    for tab in &mut theme.tabs {
+        if tab.source == "all" && OLD_HOME.contains(&tab.name.as_str()) {
+            tab.name = tr!("Home").to_string();
+        }
+    }
+    if let Some(at) = theme.tabs.iter().position(|tab| tab.source == SOURCE && OLD_LIST.contains(&tab.name.as_str())) {
+        theme.tabs.remove(at);
+        add_my_list(theme);
+    }
+}
+
+/// Puts My list after the home (first, when the theme has none).
+fn add_my_list(theme: &mut ConsoleTheme) {
+    let at = theme.tabs.iter().position(|tab| tab.source == "all").map_or(0, |home| home + 1);
+    theme.tabs.insert(at, my_list_tab());
+}
+
+fn my_list_tab() -> TabSpec {
+    TabSpec::new(tr!("My list"), Layout::Grid, SOURCE)
+}
 
 /// The theme with what `space` cannot show removed. Idempotent: applying it to
 /// its own result changes nothing, so it may run on every load.
@@ -57,7 +88,7 @@ pub fn validate(mut theme: ConsoleTheme, space: Space) -> ConsoleTheme {
                 }
             }
             theme.tabs = theme.tabs.iter().filter_map(watch_tab).collect();
-            // Two `favourites` tabs become one Shelf.
+            // Two `favourites` tabs become one My list.
             let mut shelf = false;
             theme.tabs.retain(|tab| {
                 if tab.source != "shelf" {
@@ -72,7 +103,7 @@ pub fn validate(mut theme: ConsoleTheme, space: Space) -> ConsoleTheme {
             }
             for tab in &mut theme.tabs {
                 if tab.source == "all" && GAME_WORDS.contains(&tab.name.as_str()) {
-                    tab.name = tr!("Watch").to_string();
+                    tab.name = tr!("Home").to_string();
                 }
             }
             // The first page is the rails Settings lists: a theme's game shelves
@@ -94,6 +125,7 @@ pub fn present(theme: ConsoleTheme, space: Space) -> ConsoleTheme {
     if space != Space::Watch {
         return theme;
     }
+    renew_tabs(&mut theme);
     // The presets carry two tabs of everything — `Home` and `Library`, the
     // latter a grid of the whole library. In a space of films that second page
     // is the catalogues' job (`Movies`, `Series`), so the theme keeps only its
@@ -112,9 +144,9 @@ pub fn present(theme: ConsoleTheme, space: Space) -> ConsoleTheme {
         }
     }
     if theme.tabs.len() < MAX_TABS && !theme.tabs.iter().any(|tab| tab.source == "shelf") {
-        theme.tabs.push(TabSpec::new(tr!("Shelf"), Layout::Shelves, "shelf"));
+        add_my_list(&mut theme);
     }
-    // Anime comes after the Shelf: a theme short of room keeps the person's own
+    // Anime comes after My list: a theme short of room keeps the person's own
     // list before a third catalogue (docs/WATCH-ANIME.md).
     add_anime_tab(&mut theme);
     // No shelves: Settings → Watch → Home owns the first page's rails, and a
@@ -131,7 +163,7 @@ pub(super) fn add_anime_tab(theme: &mut ConsoleTheme) {
 
 /// The tab the space starts from when a theme has none it can draw.
 fn watch_home() -> TabSpec {
-    TabSpec::new(tr!("Watch"), Layout::Shelves, "all")
+    TabSpec::new(tr!("Home"), Layout::Shelves, "all")
 }
 
 /// `tabs` keeping only the first of the theme's `all` tabs. In Watch the first
@@ -154,12 +186,12 @@ fn one_tab_of_everything(tabs: Vec<TabSpec>) -> Vec<TabSpec> {
 /// A tab as the Watch space can show it (`None`: it cannot).
 ///
 /// The theme's words and layout are kept: only the sources Watch cannot
-/// resolve are dropped, and a `favourites` tab becomes the Shelf, which is
-/// drawn as rows of covers whatever the theme's layout for it was.
+/// resolve are dropped, and a `favourites` tab becomes My list, a grid
+/// whatever the theme's layout for it was.
 fn watch_tab(tab: &TabSpec) -> Option<TabSpec> {
     let source = tab.source.as_str();
     if source == "favourites" {
-        return Some(TabSpec::new(tr!("Shelf"), Layout::Shelves, "shelf"));
+        return Some(my_list_tab());
     }
     let keep = matches!(source, "all" | "type:movie" | "type:series" | "type:anime" | "shelf")
         || source.starts_with("genre:")
@@ -193,6 +225,39 @@ mod tests {
         let theme = present(full, Space::Watch);
         assert!(theme.tabs.iter().any(|tab| tab.source == "shelf"), "the Shelf before Anime: {:?}", theme.tabs);
         assert!(!theme.tabs.iter().any(|tab| tab.source == "type:anime"), "no room left for Anime");
+    }
+
+    #[test]
+    fn my_list_comes_right_after_the_home() {
+        let mut bare = presets::cinema();
+        bare.tabs.retain(|tab| tab.source == "all");
+        let theme = present(bare, Space::Watch);
+        let sources: Vec<&str> = theme.tabs.iter().map(|tab| tab.source.as_str()).collect();
+        assert_eq!(sources, ["all", "shelf", "type:movie", "type:series", "type:anime"]);
+        assert_eq!(theme.tabs[1].layout, Layout::Grid);
+    }
+
+    #[test]
+    fn a_saved_theme_takes_the_new_names_unless_the_person_chose_theirs() {
+        let mut old = presets::cinema();
+        old.tabs = vec![
+            TabSpec::new("Assistir", Layout::Cinema, "all"),
+            TabSpec::new("Movies", Layout::Grid, "type:movie"),
+            TabSpec::new("Estante", Layout::Shelves, "shelf"),
+        ];
+        renew_tabs(&mut old);
+        let tabs: Vec<(&str, Layout, &str)> = old.tabs.iter().map(|tab| (tab.name.as_str(), tab.layout, tab.source.as_str())).collect();
+        assert_eq!(
+            tabs,
+            [("Home", Layout::Cinema, "all"), ("My list", Layout::Grid, "shelf"), ("Movies", Layout::Grid, "type:movie")],
+            "the home keeps the theme's layout"
+        );
+
+        let mut named = presets::cinema();
+        named.tabs = vec![TabSpec::new("Films", Layout::Cinema, "all"), TabSpec::new("Mine", Layout::Shelves, "shelf")];
+        let before = named.tabs.clone();
+        renew_tabs(&mut named);
+        assert_eq!(named.tabs, before);
     }
 
     #[test]
@@ -268,13 +333,13 @@ mod tests {
     }
 
     #[test]
-    fn the_upstream_home_word_is_read_as_watch() {
+    fn the_upstream_home_word_is_read_as_home() {
         let mut theme = presets::cinema();
         let named = theme.tabs.iter().any(|tab| tab.name == "All games");
         assert!(named, "Cinema's home tab is the case this covers");
         let watch = validate(theme.clone(), Space::Watch);
         let home = watch.tabs.iter().position(|tab| tab.source == "all").expect("the home tab");
-        assert_eq!(watch.tabs[home].name, "Watch");
+        assert_eq!(watch.tabs[home].name, "Home");
         // A name the person chose stays (the home tab is not always the first:
         // a tab this space cannot show is dropped before it).
         let at = theme.tabs.iter().position(|tab| tab.source == "all").expect("the preset's home tab");

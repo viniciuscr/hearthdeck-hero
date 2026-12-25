@@ -13,7 +13,7 @@ use heronite_data::console_theme::{presets, ConsolePrefs, ConsoleTheme};
 use heronite_data::json_store;
 use heronite_data::paths::AppPaths;
 
-use super::space_theme::{add_anime_tab, present, validate};
+use super::space_theme::{add_anime_tab, present, renew_tabs, validate};
 use crate::collection::Space;
 
 /// The upstream theme a fresh Watch lays out for itself: Classic's shelves and
@@ -28,6 +28,16 @@ const ANIME_TAB: &str = "watchAnimeTab";
 fn offer_anime_tab(prefs: &mut ConsolePrefs) {
     if prefs.extra.insert(ANIME_TAB.into(), true.into()).is_none() {
         add_anime_tab(&mut prefs.theme);
+    }
+}
+
+/// Set once a file's Watch and Shelf tabs became Home and My list: after this, a
+/// tab the person calls "Watch" keeps its name.
+const NEW_TABS: &str = "watchHomeTabs";
+
+fn offer_new_tabs(prefs: &mut ConsolePrefs) {
+    if prefs.extra.insert(NEW_TABS.into(), true.into()).is_none() {
+        renew_tabs(&mut prefs.theme);
     }
 }
 
@@ -63,6 +73,7 @@ pub fn load(app: &AppPaths) -> ConsolePrefs {
     match saved {
         Some(mut prefs) => {
             prefs.theme = validate(prefs.theme.normalized(), Space::Watch);
+            offer_new_tabs(&mut prefs);
             offer_anime_tab(&mut prefs);
             prefs
         }
@@ -82,6 +93,7 @@ pub fn defaults(app: &AppPaths) -> ConsolePrefs {
     // a fresh Watch file must not inherit a page choice it never made.
     super::page_config::clear(&mut prefs);
     prefs.theme = default_theme();
+    offer_new_tabs(&mut prefs);
     offer_anime_tab(&mut prefs);
     super::page_config::on_theme_taken(&mut prefs);
     prefs.based_on = base_id().into();
@@ -139,6 +151,22 @@ mod tests {
         prefs.theme.tabs.retain(|tab| tab.source != "type:anime");
         save(&app, &prefs).unwrap();
         assert_eq!(anime(&load(&app)), 0, "removed stays removed");
+    }
+
+    #[test]
+    fn a_file_from_before_gets_the_new_tabs_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_paths(dir.path());
+        let mut old = defaults(&app);
+        old.theme.tabs[0].name = "Watch".into();
+        old.extra.remove(NEW_TABS);
+        save(&app, &old).unwrap();
+
+        let mut prefs = load(&app);
+        assert_eq!(prefs.theme.tabs[0].name, "Home");
+        prefs.theme.tabs[0].name = "Watch".into();
+        save(&app, &prefs).unwrap();
+        assert_eq!(load(&app).theme.tabs[0].name, "Watch", "a name chosen since is the person's");
     }
 
     #[test]

@@ -98,6 +98,8 @@ pub(crate) struct Filters {
     pub group: usize,
     /// Watch: 0 all, 1 films, 2 series.
     pub kind: usize,
+    /// Watch: which of My list's lists (`my_list::List::ALL`).
+    pub list: usize,
     pub store: Option<String>,
     pub system: Option<String>,
     pub genre: Option<String>,
@@ -128,6 +130,14 @@ impl Filters {
         (k.show, k.sort, k.favourites) = (self.show, self.sort, self.favourites);
     }
 
+    /// Fork-Seam: F-008 — another of My list's lists: the genre and the
+    /// provider were picked among the last one's titles, so they go with it.
+    pub(crate) fn choose_list(&mut self, list: usize) {
+        if self.list != list {
+            (self.list, self.genre, self.provider) = (list, None, None);
+        }
+    }
+
     pub(crate) fn from_kept(k: KeptFilters) -> Self {
         let pick = |v: usize, n: usize| if v < n { v } else { 0 };
         Self { show: pick(k.show, SHOW.len()), sort: pick(k.sort, WATCH_SORT.len()), favourites: k.favourites, ..Self::default() }
@@ -146,6 +156,7 @@ impl Default for Filters {
             group: 0,
             // Fork-Seam: F-008 — Watch's filters, all "any" to start.
             kind: 0,
+            list: 0,
             store: None,
             system: None,
             genre: None,
@@ -341,7 +352,10 @@ impl CollectionView {
         let Some(lib) = self.lib.clone() else { return Vec::new() };
         // Every copy, so a filter that only one copy of a game passes
         // ("Installed", a store's smart category) still shows that copy.
-        let games = self.console_copies(&spec.source);
+        // Fork-Seam: F-008 — My list shows the list its filter names.
+        let my_list = self.my_list_games(tab, spec);
+        let own_order = my_list.is_some();
+        let games = my_list.unwrap_or_else(|| self.console_copies(&spec.source));
         let filters = self.tab_nav(tab).grid.filters.clone();
         let search = self.console.search.clone();
         // Fork-Seam: F-008 — a Watch grid is filtered and ordered by the fork's
@@ -361,7 +375,8 @@ impl CollectionView {
         let space = self.space;
         let nav = &mut self.tab_nav(tab).grid;
         let wanted = (search, nav.filters.clone());
-        if nav.order_for.as_ref() != Some(&wanted) {
+        // No page lands in My list: what was just added goes where the sort puts it.
+        if own_order || nav.order_for.as_ref() != Some(&wanted) {
             nav.order.reset();
             nav.order_for = Some(wanted);
         }
@@ -371,7 +386,8 @@ impl CollectionView {
     fn grid_letters(&self, tab: usize) -> bool {
         look::theme().layouts.jump_letters
             && self.console.search.is_empty()
-            && self.console.tab_navs.get(tab).is_none_or(|n| n.grid.filters.sort == 0)
+            // Fork-Seam: F-008 — A–Z is Watch's second order (`WATCH_SORT`).
+            && self.console.tab_navs.get(tab).is_none_or(|n| n.grid.filters.sort == usize::from(self.space == Space::Watch))
     }
 
     fn grid_cols(&self, window: &Window, panel: bool, rail: bool) -> usize {
@@ -504,6 +520,7 @@ impl CollectionView {
         let body = if keys.is_empty() {
             match crate::collection::watch_catalog::feed_kind(&spec.source) {
                 Some(kind) => self.watch_catalog_empty(kind),
+                None if self.space == Space::Watch => self.watch_grid_empty(tab, spec),
                 None => {
                     kit::empty(Icon::FaSearch, tr!("No games match"), tr!("Change the filters above or the search (Y).")).into_any_element()
                 }

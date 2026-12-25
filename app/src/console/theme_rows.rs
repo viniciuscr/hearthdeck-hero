@@ -424,7 +424,7 @@ pub fn source_options(facts: &Facts, space: Space, current: &str) -> Vec<(String
             ("type:movie".into(), tr!("Movies").into()),
             ("type:series".into(), tr!("Series").into()),
             ("type:anime".into(), tr!("Anime").into()),
-            ("shelf".into(), tr!("Shelf").into()),
+            ("shelf".into(), tr!("My list").into()),
         ],
     };
     match space {

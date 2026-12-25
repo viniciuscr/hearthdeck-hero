@@ -1,4 +1,4 @@
-//! The Shelf tab's provider rails, as the app names them.
+//! The home's provider rails, as the app names them.
 //!
 //! A source declares a rail's name in its own English (`Films · Top rated`);
 //! the header is drawn in the person's language instead. A rule says what it is

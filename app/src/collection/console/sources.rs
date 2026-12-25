@@ -14,6 +14,7 @@ use super::super::CollectionView;
 use super::layouts::DrawnOrder;
 use crate::console::ext_surface::{ext_shelf_game_keys, ext_shelf_surface};
 use crate::console::theme_rows;
+use crate::fork::watch::my_list;
 use crate::ui::hui::cached_snapshot;
 
 /// One row of covers.
@@ -258,6 +259,11 @@ impl CollectionView {
             cache.check(self, lib);
             cache.view.get_or_insert_with(|| Arc::new(console_view(lib, self.ui.group_copies))).clone()
         };
+        // Fork-Seam: F-008 — My list is the person's file against this library,
+        // in the file's order.
+        if self.space == crate::collection::Space::Watch && my_list::is_source(source) {
+            return my_list::titles(source, &self.watch.personal, &view);
+        }
         view.iter().filter(|g| self.console_in_source(lib, g, source)).cloned().collect()
     }
 
@@ -336,11 +342,11 @@ impl CollectionView {
     }
 
     fn build_shelves(&self, lib: &Arc<Library>, source: &str) -> Vec<Shelf> {
-        // The person's own shelf is not a theme shelf: it is Continue watching,
-        // the watchlist and the favourites, and its rails hide when empty.
+        // My list is not a theme shelf: in a layout of rows it is a row per
+        // list, and an empty one hides.
         // Only the Watch space has one; a Games theme cannot reach it.
         if source == "shelf" {
-            return if self.space == crate::collection::Space::Watch { self.personal_shelves(lib) } else { Vec::new() };
+            return if self.space == crate::collection::Space::Watch { self.personal_shelves() } else { Vec::new() };
         }
         let theme = crate::console::look::theme();
         let games = self.source_copies(lib, source);
@@ -399,8 +405,8 @@ impl CollectionView {
     }
 
     /// The Watch space's first page, in the settings' order: Continue watching
-    /// (`continue:<provider>`, one rail whatever provider the id names), or a
-    /// collection a source declared. A rail with nothing in it is not drawn, and
+    /// (`continue:<provider>`, one rail whatever provider the id names), the
+    /// person's list, or a collection a source declared. A rail with nothing in it is not drawn, and
     /// an id this build does not have is skipped.
     fn watch_home_rails(&self, all: &[&CollectionGame]) -> Vec<Shelf> {
         let mut started = Some(self.watch_started(all));
@@ -415,6 +421,10 @@ impl CollectionView {
                 shelves.extend(started.take().and_then(continue_rail));
                 continue;
             }
+            if id == my_list::LIST_RAIL {
+                shelves.extend(self.list_row());
+                continue;
+            }
             if let Some((_, descriptor)) = self.watch.collections.iter().find(|(_, rail)| rail.id == *id) {
                 if let Some(rail) = collection_shelf(descriptor, marked.iter().copied()) {
                     shelves.push(rail);
@@ -427,6 +437,21 @@ impl CollectionView {
         // no title here takes no room.
         shelves.extend(self.ext_watch_shelves(all));
         shelves
+    }
+
+    /// "From your list": the watchlist's titles still to start, the last added
+    /// first, cut to a short row whose last tile opens My list. A theme without
+    /// that tab has nowhere to send the rest, so its row holds them all.
+    fn list_row(&self) -> Option<Shelf> {
+        let source = my_list::List::Watchlist.source();
+        let games = self.console_games(source);
+        let mut keys: Vec<SharedString> =
+            games.iter().filter(|game| my_list::to_start(game)).map(|game| SharedString::from(game.key.clone())).collect();
+        let total = keys.len();
+        if crate::console::look::theme().tabs.iter().any(|tab| tab.source == my_list::SOURCE) {
+            keys.truncate(my_list::ROW);
+        }
+        (!keys.is_empty()).then(|| Shelf { title: tr!("From your list").into(), keys, total, kind: source.into(), surface: None })
     }
 
     /// The titles Continue watching lists, the last played first, each with when:
@@ -489,45 +514,24 @@ impl CollectionView {
         out
     }
 
-    /// The Shelf tab's rails, in order: where the person stopped, what they mean
-    /// to watch, what they like. The provider collections are the first page's. A
-    /// rail with nothing in it is not drawn.
-    fn personal_shelves(&self, lib: &Library) -> Vec<Shelf> {
-        let all: Vec<&CollectionGame> = lib.games.iter().map(|game| game.as_ref()).collect();
-        let mut shelves = Vec::new();
-
-        // Continue watching: one list, whichever services the plays came from.
-        shelves.extend(continue_rail(self.watch_started(&all)));
-
-        // The two flags: the shelf's snapshots, resolved against this library. A
-        // title the projection no longer holds is not drawn (it still is in the
-        // file; opening those is the next slice).
-        for (kind, title, items) in [
-            ("shelf:watchlist", tr!("Watchlist"), &self.watch.personal.watchlist),
-            ("shelf:favourites", tr!("Favourites"), &self.watch.personal.favourites),
-        ] {
-            let games: Vec<&CollectionGame> = items
-                .iter()
-                .filter_map(|item| {
-                    // A shelf entry is the title, not the snapshot's provider: the
-                    // same film kept from one source draws on whichever card has it.
-                    all.iter().copied().find(|game| {
-                        crate::fork::watch::sources::id(game) == item.id && crate::fork::watch::sources::kind(game) == item.kind
-                    })
-                })
-                .collect();
-            shelves.push(shelf(kind.to_string(), title.to_string(), games));
-        }
-
-        shelves.retain(|shelf| !shelf.keys.is_empty());
-        shelves
+    /// My list in a layout of rows: one per list, the empty ones left out.
+    fn personal_shelves(&self) -> Vec<Shelf> {
+        my_list::List::ALL
+            .into_iter()
+            .map(|list| {
+                let games = self.console_games(list.source());
+                shelf(list.source().to_owned(), list.label().to_owned(), games.iter().map(|game| game.as_ref()).collect())
+            })
+            .filter(|shelf| !shelf.keys.is_empty())
+            .collect()
     }
 
-    /// Drops every cached rail, so a toggle or a new progress record shows at
-    /// once: the Shelf's (Continue watching, watchlist, favourites)
-    /// and the first page's (the provider collections Settings lists).
+    /// Drops every cached rail and My list's titles, so a toggle or a new
+    /// progress record shows at once.
     pub(crate) fn forget_watch_shelves(&mut self) {
-        self.console.sources.borrow_mut().shelves.clear();
+        let mut cache = self.console.sources.borrow_mut();
+        cache.shelves.clear();
+        cache.games.retain(|source, _| !my_list::is_source(source));
     }
 
     /// `kind` is an extension's shelf the user switched off (Settings → Extensions).
@@ -658,7 +662,7 @@ fn collection_shelf<'a>(
     })
 }
 
-/// The Shelf tab's collection rails: one per enabled collection, in the person's
+/// The home's collection rails: one per enabled collection, in the person's
 /// order, holding the library's titles that carry its mark. What an enabled rail
 /// nothing carries is left out, like every other empty rail.
 ///

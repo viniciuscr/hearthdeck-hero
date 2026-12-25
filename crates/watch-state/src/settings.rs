@@ -44,7 +44,8 @@ pub struct Settings {
     pub hide_placeholders: bool,
     /// The rails the Watch space's **first page** draws, in order
     /// (Settings → Watch → Home). Two kinds of id: `continue:<provider>` is that
-    /// provider's Continue watching, and anything else is a collection a source
+    /// provider's Continue watching, [`LIST_RAIL`] is the row of the person's
+    /// watchlist, and anything else is a collection a source
     /// declared (`tmdb:top-rated:movie`, `tmdb:recommended:movie`). One this
     /// build does not have is skipped, and the list is hand-editable.
     ///
@@ -52,6 +53,11 @@ pub struct Settings {
     /// Shelf: a file written then still reads.
     #[serde(default, alias = "collections")]
     pub home_rails: Vec<String>,
+    /// Whether the person's own rows ([`CONTINUE_RAIL`], [`LIST_RAIL`]) were put
+    /// on the first page once. A file from before they were on by default gets
+    /// them one time; after that, a row turned off stays off.
+    #[serde(default)]
+    pub home_offered: bool,
     /// The **media providers** whose streams the Watch space may use
     /// (Settings → Watch → Sources → Streams). A provider left out keeps its
     /// account and its rails; only asking it for a stream is refused, so a
@@ -73,7 +79,7 @@ pub struct Settings {
     /// Movies and Series leave out the titles the anime list names, once the
     /// Anime tab can show them: an anime belongs to one tab, not two. On by
     /// default because the tab is where it is carried; off puts them back. Home
-    /// rails, Continue watching and the Shelf are the person's own and keep
+    /// rails, Continue watching and My list are the person's own and keep
     /// everything either way.
     #[serde(default = "hide_anime_by_default")]
     pub hide_anime: bool,
@@ -83,6 +89,41 @@ pub struct Settings {
     pub autoplay_next: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// The home's Continue watching. One row whatever provider the id names.
+pub const CONTINUE_RAIL: &str = "continue:stremio";
+/// The home's row of the watchlist ("From your list").
+pub const LIST_RAIL: &str = "list:watchlist";
+
+/// Turns a row of the first page on. The person's own come first (Continue
+/// watching, then their list); any other joins at the end. One already on keeps
+/// its place.
+pub fn rail_on(rails: &mut Vec<String>, id: &str) {
+    if rails.iter().any(|rail| rail == id) {
+        return;
+    }
+    let at = if id.starts_with("continue:") {
+        0
+    } else if id == LIST_RAIL {
+        rails.iter().take_while(|rail| rail.starts_with("continue:")).count()
+    } else {
+        rails.len()
+    };
+    rails.insert(at, id.to_owned());
+}
+
+impl Settings {
+    /// Puts the person's own rows first on the home, once (`home_offered`).
+    fn offer_own_rows(&mut self) {
+        if std::mem::replace(&mut self.home_offered, true) {
+            return;
+        }
+        let on = self.home_rails.iter().position(|rail| rail.starts_with("continue:"));
+        let id = on.map_or_else(|| CONTINUE_RAIL.to_owned(), |at| self.home_rails.remove(at));
+        self.home_rails.insert(0, id);
+        rail_on(&mut self.home_rails, LIST_RAIL);
+    }
 }
 
 fn stop_service_by_default() -> bool {
@@ -135,7 +176,8 @@ impl Default for Settings {
             autoplay_next: false,
             catalog_sources: catalogs_by_default(),
             metadata_sources: metadata_by_default(),
-            home_rails: Vec::new(),
+            home_rails: vec![CONTINUE_RAIL.to_owned(), LIST_RAIL.to_owned()],
+            home_offered: true,
             trackers: trackers_by_default(),
             import_providers: import_by_default(),
             stream_providers: streams_by_default(),
@@ -152,10 +194,12 @@ pub fn path(app: &AppPaths) -> PathBuf {
 /// once in the log.
 pub fn read(app: &AppPaths) -> Settings {
     let path = path(app);
-    json_store::read(&path).unwrap_or_else(|error| {
+    let mut settings: Settings = json_store::read(&path).unwrap_or_else(|error| {
         log::warn!("{}: {error:#}", path.display());
         Settings::default()
-    })
+    });
+    settings.offer_own_rows();
+    settings
 }
 
 static KEPT: Kept<Settings> = Kept::new();
@@ -171,7 +215,10 @@ pub fn kept(app: &AppPaths) -> Arc<Settings> {
 /// from the defaults: one switch would then turn every source and tracker off.
 pub fn update<R>(app: &AppPaths, edit: impl FnOnce(&mut Settings) -> R) -> Result<R> {
     let path = path(app);
-    let changed = json_store::update(&path, |settings: &mut Settings| Ok(edit(settings)));
+    let changed = json_store::update(&path, |settings: &mut Settings| {
+        settings.offer_own_rows();
+        Ok(edit(settings))
+    });
     KEPT.forget();
     changed.with_context(|| format!("changing {}", path.display()))
 }
@@ -248,13 +295,25 @@ mod tests {
     }
 
     #[test]
-    fn no_collection_rail_is_on_to_begin_with() {
+    fn the_home_starts_with_the_persons_own_rows_only() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(
-            read(&app(dir.path())).home_rails.is_empty(),
-            "the Shelf starts with Continue watching, the watchlist and the favourites only"
-        );
-        assert!(Settings::default().home_rails.is_empty());
+        assert_eq!(read(&app(dir.path())).home_rails, [CONTINUE_RAIL, LIST_RAIL], "no collection is on to begin with");
+    }
+
+    #[test]
+    fn a_file_from_before_gets_the_own_rows_once_and_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        let old = serde_json::json!({ "homeRails": ["tmdb:popular:movie", "continue:stremio"] });
+        json_store::write(&path(&app), &old).unwrap();
+        assert_eq!(read(&app).home_rails, [CONTINUE_RAIL, LIST_RAIL, "tmdb:popular:movie"]);
+
+        update(&app, |settings| settings.home_rails.retain(|rail| rail != LIST_RAIL)).unwrap();
+        assert_eq!(read(&app).home_rails, [CONTINUE_RAIL, "tmdb:popular:movie"], "turned off stays off");
+        update(&app, |settings| rail_on(&mut settings.home_rails, LIST_RAIL)).unwrap();
+        assert_eq!(read(&app).home_rails, [CONTINUE_RAIL, LIST_RAIL, "tmdb:popular:movie"], "back on, in its place");
+        update(&app, |settings| rail_on(&mut settings.home_rails, "tmdb:popular:series")).unwrap();
+        assert_eq!(read(&app).home_rails.last().unwrap(), "tmdb:popular:series", "any other joins at the end");
     }
 
     #[test]
@@ -313,6 +372,6 @@ mod tests {
                 scope.spawn(move || update(app, |settings| settings.home_rails.push(n.to_string())).unwrap());
             }
         });
-        assert_eq!(read(&app).home_rails.len(), 8);
+        assert_eq!(read(&app).home_rails.len(), Settings::default().home_rails.len() + 8);
     }
 }

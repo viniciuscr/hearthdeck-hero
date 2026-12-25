@@ -5,6 +5,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_i18n::tr;
 use heronite_watch::account::{create_link, read_link, LinkOffer, LinkPoll};
+use heronite_watch::settings::LIST_RAIL;
 use heronite_watch::{Endpoints, UreqTransport};
 
 use crate::collection::Space;
@@ -194,7 +195,7 @@ pub fn render_home(d: &mut SettingsPage, _window: &mut Window, cx: &mut Context<
     let settings = heronite_watch::settings::read(&d.ctx.app);
     let on = |id: &str| settings.home_rails.iter().any(|rail| rail == id);
     let mut column = div().flex().flex_col().gap(px(14.)).child(caption(tr!("Home"))).child(div().px(px(6.)).child(meta_text(tr!(
-        "What the first page shows. They are drawn in the order they were turned on, and a rail with nothing in it is hidden."
+        "What the first page shows: your own rows first, then the rest in the order they were turned on. A row with nothing in it is hidden."
     ))));
 
     // One rail whatever services the plays came from, so one switch.
@@ -215,6 +216,15 @@ pub fn render_home(d: &mut SettingsPage, _window: &mut Window, cx: &mut Context<
             .collect();
         column = column.child(caption(tr!("Continue watching"))).child(card(rows));
     }
+    let list = toggle_row(
+        format!("watch-home:{LIST_RAIL}"),
+        SharedString::from(tr!("From your list")),
+        Some(tr!("What is on your watchlist and not started yet.")),
+        on(LIST_RAIL),
+    )
+    .on_click(cx.listener(|d, _, _, cx| set_home_rail(d, LIST_RAIL, None, cx)))
+    .into_any_element();
+    column = column.child(caption(tr!("My list"))).child(card(vec![list]));
 
     for provider in providers().into_iter().filter(|provider| provider.collections) {
         let rails: Vec<AnyElement> = d
@@ -274,12 +284,13 @@ pub(crate) fn home_rows(d: &SettingsPage) -> Vec<Row> {
         let label = tr!("Continue watching");
         rows.push(Row::toggle(SharedString::from(format!("watch-home:{id}")), SharedString::from(label), on(&id)));
     }
+    rows.push(Row::toggle(SharedString::from(format!("watch-home:{LIST_RAIL}")), SharedString::from(tr!("From your list")), on(LIST_RAIL)));
     for (source, rail) in &d.watch.collections {
         let name = heronite_watch::collections::source_name(source);
         let label = format!("{} · {name}", crate::fork::watch::rails::title(rail));
         rows.push(Row::toggle(SharedString::from(format!("watch-home:{}", rail.id)), SharedString::from(label), on(&rail.id)));
     }
-    rows.push(Row::info("watch-home-note", tr!("Order"), tr!("Rails are drawn in the order they were turned on.")));
+    rows.push(Row::info("watch-home-note", tr!("Order"), tr!("Your own rows come first, then the rest in the order they were turned on.")));
     rows
 }
 
@@ -292,12 +303,16 @@ pub(crate) fn home_apply(d: &mut SettingsPage, outcome: Outcome, _window: &mut W
     }
 }
 
-/// Turns a rail on or off. The list is also the drawing order, so a rail turned
-/// on joins at the end.
+/// Turns a rail on or off. The list is also the drawing order: `rail_on` says
+/// where one turned on goes.
 fn set_home_rail(d: &mut SettingsPage, id: &str, on: Option<bool>, cx: &mut Context<SettingsPage>) {
     change_settings(d, |settings| {
         let want = on.unwrap_or(!settings.home_rails.iter().any(|rail| rail == id));
-        toggled(&mut settings.home_rails, id, want);
+        if want {
+            heronite_watch::settings::rail_on(&mut settings.home_rails, id);
+        } else {
+            toggled(&mut settings.home_rails, id, false);
+        }
     });
     // The first page's rails are read with the library.
     cx.emit(crate::pages::PageEvent::LibraryChanged);

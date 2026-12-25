@@ -1,4 +1,4 @@
-//! The Shelf tab's provider rails: what the sources declare, and one rail's page.
+//! The home's provider rails: what the sources declare, and one rail's page.
 //!
 //! A collection is a saved query a source answers with its own catalogue, so this
 //! is the catalogue facade with a different question — no new network path, no new

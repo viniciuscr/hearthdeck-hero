@@ -52,6 +52,8 @@ pub(super) enum Item {
     Favourites,
     /// A game filter with a list of values (`super::choices`).
     Pick(Pick),
+    /// Watch: which list of My list.
+    List,
     /// Watch: 0 all, 1 films, 2 series.
     Kind,
     Genre,
@@ -127,8 +129,8 @@ impl CollectionView {
     pub(super) fn filter_items(&self) -> Vec<Item> {
         // Fork-Seam: F-008 — a Watch tab lists its own fields.
         if self.space == Space::Watch {
-            let (_, spec) = self.filters_target();
-            let games = self.console_games(&spec.source);
+            let (target, spec) = self.filters_target();
+            let games = self.watch_tab_games(target, &spec);
             let mut v = vec![Item::Search];
             if let Some(kind) = crate::collection::watch_catalog::feed_kind(&spec.source) {
                 // A catalog tab is browsed by what the provider declares: its
@@ -146,6 +148,9 @@ impl CollectionView {
                     }
                 }
                 return v;
+            }
+            if spec.source == crate::fork::watch::my_list::SOURCE {
+                v.push(Item::List);
             }
             if spec.source.strip_prefix("type:").is_none() {
                 v.push(Item::Kind);
@@ -276,7 +281,7 @@ impl CollectionView {
         };
         // The Watch genre and provider lists are the tab's own, the same the
         // grid applies (`fork/watch/filters.rs`).
-        let watch_games = if self.space == Space::Watch { self.console_games(&spec.source) } else { Vec::new() };
+        let watch_games = if self.space == Space::Watch { self.watch_tab_games(target, &spec) } else { Vec::new() };
         let genres = watch_sources::genres(&watch_games);
         let providers = watch_sources::providers(&watch_games);
         match (pad, items[i]) {
@@ -292,6 +297,7 @@ impl CollectionView {
                 return true;
             }
             (Pad::Left | Pad::Right, Item::Sort) => f.sort = layouts::step(f.sort, WATCH_SORT.len(), pad.dir(), false),
+            (Pad::Left | Pad::Right | Pad::A, Item::List) => f.choose_list(turn(f.list, crate::fork::watch::my_list::List::ALL.len())),
             (Pad::Left | Pad::Right | Pad::A, Item::Kind) => f.kind = turn(f.kind, 3),
             (Pad::Left | Pad::Right, Item::Genre) => {
                 let at = f.genre.as_ref().and_then(|chosen| genres.iter().position(|genre| genre == chosen)).map_or(0, |i| i + 1);

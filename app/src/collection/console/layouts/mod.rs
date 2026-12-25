@@ -15,7 +15,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::console_theme::{GridPanel, HintStyle, Hints, KeptFilters, Layout, TabBar, TabSpec};
 use heronite_data::CollectionGame;
-use heronite_i18n::tr;
+use heronite_i18n::{tr, trn};
 
 pub(super) use grid::{category_options, status_options, Filters, SHOW, SORT, WATCH_SORT};
 pub(super) use spotlight::{Host as SpotHost, Nav as SpotNav};
@@ -337,8 +337,23 @@ fn shelf_click(si: usize, cols: &[usize], i: usize, c: usize) -> Vec<Pad> {
     pointer::focus_or_activate(pads)
 }
 
+/// How many a row holds, in the space's word.
+fn count_label(n: usize) -> String {
+    // Fork-Seam: F-008 — Watch counts titles.
+    if crate::console::themes::active_space() == Space::Watch {
+        trn!(n, "{n} title", "{n} titles")
+    } else {
+        trn!(n, "{n} game", "{n} games")
+    }
+}
+
 /// What a layout shows when the tab has no games.
 fn no_games() -> AnyElement {
+    // Fork-Seam: F-008 — a Watch page is rows of titles, chosen in its settings.
+    if crate::console::themes::active_space() == Space::Watch {
+        let body = tr!("Choose what this page shows in Settings \u{2192} Watch \u{2192} Home.");
+        return kit::empty(Icon::GridView, tr!("Nothing here yet"), body).into_any_element();
+    }
     kit::empty(Icon::GridView, tr!("No games yet"), tr!("Add a game from the menu (\u{2630}).")).into_any_element()
 }
 
@@ -529,6 +544,10 @@ impl CollectionView {
     fn console_open_shelf(&mut self, shelf: &Shelf, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some((ext_id, surface)) = &shelf.surface {
             self.open_ext_surface_by_name(ext_id, surface, serde_json::json!({}), cx);
+            return;
+        }
+        // Fork-Seam: F-008 — a row of the person's list opens it.
+        if self.open_my_list(&shelf.kind) {
             return;
         }
         let status = shelf.kind.strip_prefix("status:").and_then(|id| self.lib.as_ref()?.statuses.iter().position(|s| s.id == id));

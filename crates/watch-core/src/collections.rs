@@ -1,4 +1,4 @@
-//! Rails a provider declares for the Shelf tab.
+//! Rails a provider declares for the home.
 //!
 //! A **collection** is a named rail of titles: a *rule* a catalogue source can
 //! answer ("Top rated", "Popular"). The person turns them on in Settings; the tab

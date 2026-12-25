@@ -38,7 +38,7 @@ pub(super) struct WatchSpace {
     pub(super) catalog: watch_catalog::WatchCatalog,
     /// The collection rails the person has on, in the order they are drawn: read
     /// with the library (`load.rs`), because declaring one builds a transport and
-    /// the Shelf tab's rails are drawn on a render path.
+    /// the home's rails are drawn on a render path.
     pub(super) collections: Vec<(String, heronite_watch::collections::CollectionDescriptor)>,
     /// The rails refresh and the import pull (below).
     pub(super) jobs: WatchJobs,

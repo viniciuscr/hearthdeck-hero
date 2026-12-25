@@ -62,6 +62,21 @@ sorts by `Popular | Rating | Newest | Title`, so the rail is called **Popular**.
 > "Top movies" / "Top series" switches are gone — the collections list is the one
 > switch list, whatever provider declared the rail.
 
+> **Revision 2026-12-25 — Home and My list.** The two tabs did almost the same
+> job, so each has one now. The first tab is **Home** (it was "Watch"): one
+> **Continue watching**, then **From your list** (the watchlist's titles not
+> started yet, the last added first, at most 20, ending in "View all"), then the
+> collections Settings → Watch → Home lists. The first two are on from the start
+> (`homeRails`: `continue:stremio`, `list:watchlist`); a file from before gets
+> them once (`homeOffered`), and a row turned off after that stays off. The other
+> is **My list** (it was "Shelf"; the source is still `shelf`), right after Home:
+> a **grid**, with the list (Watchlist, Favourites, Watched), the media type, the
+> order, the genre and the provider as its filters, and the search. It has **no**
+> Continue watching. The rules are in `app/src/fork/watch/my_list.rs`. A saved
+> theme takes the new names, layout and order once (`watchHomeTabs` in
+> `console-watch.json`), and only for tabs still carrying the space's own old
+> names. Where §2 and §6 say otherwise, this holds.
+
 ## 2. What replaces the Favourites tab
 
 The Watch space gets a tab with source `"shelf"` (name **Shelf**). A

@@ -1,7 +1,7 @@
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::console_theme::{FactStyle, Size3, TabSpec};
-use heronite_i18n::{tr, trn};
+use heronite_i18n::tr;
 
 use super::super::super::CollectionView;
 use super::super::hero::{shelf_heading, HeroMotion, HeroSize};
@@ -72,7 +72,7 @@ pub(super) fn more_tile(id: impl Into<ElementId>, focused: bool, shelf: &Shelf, 
                 .text_color(theme::text_primary())
                 .child(if shelf.surface.is_some() { tr!("More") } else { tr!("View all") }),
         )
-        .child(div().text_size(u(13.)).text_color(theme::text_muted()).child(trn!(shelf.total, "{n} game", "{n} games")));
+        .child(div().text_size(u(13.)).text_color(theme::text_muted()).child(super::count_label(shelf.total)));
     div().flex_none().relative().w(u(w)).h(u(h)).child(focus_frame(id, focused, w, h, face))
 }
 
@@ -84,7 +84,7 @@ fn shelf_summary(shelf: &Shelf, si: usize, how: HeroMotion) -> AnyElement {
         .gap(u(10.))
         .max_w(u(760.))
         .child(kit::title(kit::heading_text(&shelf.title), 46.))
-        .child(div().text_size(u(16.)).text_color(theme::text_muted()).child(trn!(shelf.total, "{n} game", "{n} games")))
+        .child(div().text_size(u(16.)).text_color(theme::text_muted()).child(super::count_label(shelf.total)))
         .child(kit::body_text(if shelf.surface.is_some() { tr!("Press A to open it.") } else { tr!("Press A to see them all.") }));
     let (dx, dy) = how.slide;
     motion::enter_from(SharedString::from(format!("hero-more-{si}-{}", how.replay)), block, 300, dx, dy, 0.25)

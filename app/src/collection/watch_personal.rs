@@ -98,7 +98,7 @@ impl CollectionView {
         match flag.flip(&self.app_paths, &item) {
             Ok(_) => {
                 // The file is the truth, and it is small: one read per press, and
-                // the Shelf tab's rails are rebuilt from it.
+                // My list and the home's row are rebuilt from it.
                 self.watch.personal = personal::read(&self.app_paths);
                 self.watch.personal_ready = true;
                 self.forget_watch_shelves();
