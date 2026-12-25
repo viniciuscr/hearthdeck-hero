@@ -2,7 +2,7 @@
 //! what the screen does when they change (`fork::watch::pages` holds the rules).
 
 use gpui_kit::*;
-use heronite_data::console_theme::Layout;
+use heronite_data::console_theme::{BackgroundSource, Layout};
 use heronite_i18n::tr;
 
 use super::super::CollectionView;
@@ -33,6 +33,17 @@ impl CollectionView {
             && matches!(spec.layout, Layout::Shelves | Layout::Cinema)
             && self.lib.is_some()
             && self.console_shelves(&spec.source).is_empty()
+    }
+
+    /// An empty home shows no title's art: the last one would stay behind the
+    /// words, and it can be a game's. The person's own picture stays.
+    pub(super) fn watch_clear_empty_home(&mut self, cx: &mut Context<Self>) {
+        if self.watch_home_empty() && look::theme().background.source != BackgroundSource::Image {
+            self.console_focus_game(None, cx);
+            self.console.art_key = None;
+            self.console.art_cur = None;
+            self.console.art_layers = Default::default();
+        }
     }
 
     /// Applies a command of the panel; whether anything changed.

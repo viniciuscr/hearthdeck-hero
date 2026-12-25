@@ -966,6 +966,7 @@ impl CollectionView {
                     self.watch_feed_start(kind, cx);
                 }
             }
+            self.watch_clear_empty_home(cx);
             let layout = self.render_layout(tab, &spec, window, cx);
             motion::enter(
                 SharedString::from(format!("console-tab-{tab}-{}-{}", spec.layout.as_str(), look::epoch())),
