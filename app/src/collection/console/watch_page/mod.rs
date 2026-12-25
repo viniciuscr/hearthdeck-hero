@@ -368,7 +368,7 @@ impl CollectionView {
         // A series opens on the episode the stored progress points at.
         let selection =
             details.as_deref().filter(|details| !details.episodes.is_empty()).map(|details| self.watch_ensure_selection(key, details));
-        let locale = self.lib.as_ref().map(|lib| lib.date_locale).unwrap_or_default();
+        let locale = DateLocale::current();
         let origins = crate::fork::watch::sources::origins_with(&g, self.watch_streams_known(&g));
         let facts = facts_line(&origins, details.as_deref(), crate::fork::watch::sources::year(&g));
         let progress = heronite_watch::progress::local(&self.app_paths, &g.runner, crate::fork::watch::sources::id(&g));
@@ -1300,7 +1300,7 @@ impl CollectionView {
             cx.notify();
             return true;
         }
-        let locale = self.lib.as_ref().map(|lib| lib.date_locale).unwrap_or_default();
+        let locale = DateLocale::current();
         let picked_video = self.watch_picked_video(&game);
         // Every card but the streams scrolls with the right stick (and the wheel)
         // whichever side has the focus, and the details with ↑ ↓ too while the
@@ -1547,7 +1547,7 @@ impl CollectionView {
         let details = self.watch_details(&game.key);
         let video = self.watch_picked_video(game);
         self.watch_ensure_streams(game, video.as_deref(), cx);
-        let locale = self.lib.as_ref().map(|lib| lib.date_locale).unwrap_or_default();
+        let locale = DateLocale::current();
         let mut rows = self.watch_rows(game, details.as_deref(), locale);
         rows.extend(self.watch_stream_rows(game, video.as_deref()));
         let wheel = matches!(pad, Pad::ScrollUp | Pad::ScrollDown);
@@ -1806,7 +1806,7 @@ mod tests {
 
     #[test]
     fn the_card_lists_the_films_people_and_no_game_row() {
-        let lines = detail_lines(Some(&matrix()), &[], DateLocale::En);
+        let lines = detail_lines(Some(&matrix()), &[], DateLocale::MonthFirst);
         let labels: Vec<&str> = lines.iter().map(|line| line.label.as_ref()).collect();
         assert_eq!(labels, ["Directed by", "Written by", "Starring", "Released", "Runtime", "Rating", "Genres", "Country", "Awards"]);
         assert_eq!(lines[0].value, "Lana Wachowski, Lilly Wachowski");
@@ -1840,7 +1840,7 @@ mod tests {
     #[test]
     fn a_series_adds_its_status_and_counts() {
         let details = series();
-        let lines = detail_lines(Some(&details), &[], DateLocale::En);
+        let lines = detail_lines(Some(&details), &[], DateLocale::MonthFirst);
         let value = |label: &str| lines.iter().find(|line| line.label == label).map(|line| line.value.as_str());
         assert_eq!(value("Status"), Some("Ended"));
         assert_eq!(value("Seasons"), Some("2"));
@@ -1857,11 +1857,11 @@ mod tests {
         let picked = picked_episode(&details, selection).expect("the season has two episodes");
         assert_eq!(picked.code(), "S1E2");
         assert_eq!(episode_label(picked), "2 \u{b7} The Kingsroad");
-        assert_eq!(episode_desc(picked, false, DateLocale::En), "S1E2 \u{b7} 1/12/2011");
+        assert_eq!(episode_desc(picked, false, DateLocale::MonthFirst), "S1E2 \u{b7} 1/12/2011");
         // The row's id says which episode of the season the list means.
-        assert_eq!(episode_row(picked, 1, WatchedState::Unwatched, false, false, DateLocale::En).id.as_ref(), "episode:1");
+        assert_eq!(episode_row(picked, 1, WatchedState::Unwatched, false, false, DateLocale::MonthFirst).id.as_ref(), "episode:1");
         assert!(
-            episode_row(picked, 1, WatchedState::Watched, false, false, DateLocale::En).icon.is_some(),
+            episode_row(picked, 1, WatchedState::Watched, false, false, DateLocale::MonthFirst).icon.is_some(),
             "a watched episode wears a tick"
         );
         let started = episode_row(
@@ -1870,7 +1870,7 @@ mod tests {
             WatchedState::InProgress { position_ms: 1_200_000, duration_ms: 2_400_000 },
             true,
             false,
-            DateLocale::En,
+            DateLocale::MonthFirst,
         );
         assert!(started.icon.is_some(), "a half-watched episode wears the other mark");
         let desc = started.desc.clone().unwrap_or_default();
@@ -1886,8 +1886,8 @@ mod tests {
         let rows = vec![
             Row::action("primary", "Play"),
             Row::choice("season", "Season", vec!["Season 1".into()], 0),
-            episode_row(&episode(1, 1, "A"), 0, WatchedState::Unwatched, false, false, DateLocale::En),
-            episode_row(&episode(1, 2, "B"), 1, WatchedState::Unwatched, false, false, DateLocale::En),
+            episode_row(&episode(1, 1, "A"), 0, WatchedState::Unwatched, false, false, DateLocale::MonthFirst),
+            episode_row(&episode(1, 2, "B"), 1, WatchedState::Unwatched, false, false, DateLocale::MonthFirst),
         ];
         assert_eq!(focused_episode(&rows, 0), None, "Play is not an episode");
         assert_eq!(focused_episode(&rows, 1), None, "a season is not an episode");
@@ -1914,21 +1914,21 @@ mod tests {
 
     #[test]
     fn without_a_source_the_library_genres_stand_in() {
-        let lines = detail_lines(None, &["Drama".into()], DateLocale::En);
+        let lines = detail_lines(None, &["Drama".into()], DateLocale::MonthFirst);
         assert_eq!(lines, [DetailLine { label: "Genres".into(), value: "Drama".into() }]);
-        assert!(detail_lines(None, &[], DateLocale::En).is_empty());
+        assert!(detail_lines(None, &[], DateLocale::MonthFirst).is_empty());
     }
 
     #[test]
     fn a_watched_film_says_how_much_and_when() {
-        assert_eq!(watched_line(23, None, None, DateLocale::En).as_deref(), Some("23m watched"));
-        assert_eq!(watched_line(0, None, None, DateLocale::En), None);
+        assert_eq!(watched_line(23, None, None, DateLocale::MonthFirst).as_deref(), Some("23m watched"));
+        assert_eq!(watched_line(0, None, None, DateLocale::MonthFirst), None);
         assert_eq!(
-            watched_line(0, None, Some(tr!("Watched").to_string()), DateLocale::En).as_deref(),
+            watched_line(0, None, Some(tr!("Watched").to_string()), DateLocale::MonthFirst).as_deref(),
             Some("Watched"),
             "finished is the mark"
         );
-        let line = watched_line(0, Some("2026-11-12"), None, DateLocale::En).expect("a date is a fact");
+        let line = watched_line(0, Some("2026-11-12"), None, DateLocale::MonthFirst).expect("a date is a fact");
         assert!(line.starts_with("Last watched "), "{line}");
     }
 
