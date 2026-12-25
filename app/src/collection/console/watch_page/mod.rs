@@ -48,7 +48,7 @@ use sections::extensions::Slot;
 mod style;
 
 use super::super::watch_personal::Flag;
-use super::super::watch_playback::{picked_episode, DetailTab, Pane, Selection};
+use super::super::watch_playback::{picked_episode, DetailTab, Following, Pane, Selection};
 use super::super::CollectionView;
 use super::game::facts_table;
 use super::hero::{card_surface, fitted_title, pill_button, PillSize};
@@ -1080,35 +1080,32 @@ impl CollectionView {
     /// An episode of `key` played to its end: the page goes on to the next one,
     /// with the pad on Play, or to the row of the show's next season. With
     /// autoplay on the next episode counts down to its start, unless the play was
-    /// stopped (`may_start`); a season never starts by itself.
-    pub(in crate::collection) fn watch_after_the_end(&mut self, key: &str, may_start: bool, cx: &mut Context<Self>) {
-        let Some(game) = self.lib.as_ref().and_then(|lib| lib.get(key)).cloned() else { return };
-        let Some(details) = self.watch_details(key).filter(|details| !details.episodes.is_empty()) else { return };
+    /// stopped (`may_start`); a season never starts by itself. What follows is
+    /// returned, for the caller to say.
+    pub(in crate::collection) fn watch_after_the_end(&mut self, key: &str, may_start: bool, cx: &mut Context<Self>) -> Option<Following> {
+        let game = self.lib.as_ref().and_then(|lib| lib.get(key)).cloned()?;
+        let details = self.watch_details(key).filter(|details| !details.episodes.is_empty())?;
         let id = crate::fork::watch::sources::id(&game);
-        let Some(progress) = heronite_watch::progress::local(&self.app_paths, &game.runner, id) else { return };
+        let progress = heronite_watch::progress::local(&self.app_paths, &game.runner, id)?;
         if heronite_watch::continuing::caught_up(&progress, &details) {
             let entries = self.watch_show_entries(id, Some(&details));
-            if let Some(next) = season_after(&entries, id) {
-                self.console.game.list.focus = SEASON_ROW + 1;
-                self.console.game.list.reveal_focus();
-                let season = season_label(next.season, next.part);
-                self.watch_notify(tr!("Season finished. Next: {season}", season = season), false, cx);
-            }
-            return;
+            let next = season_after(&entries, id)?;
+            self.console.game.list.focus = SEASON_ROW + 1;
+            self.console.game.list.reveal_focus();
+            let season = season_label(next.season, next.part);
+            return Some(Following { text: tr!("Season finished. Next: {season}", season = season), counting: false });
         }
         let next = heronite_watch::continuing::opens_on(&progress, &details);
-        let Some(episode) = next.as_deref().and_then(|video| details.episode_with_id(video)) else { return };
+        let episode = next.as_deref().and_then(|video| details.episode_with_id(video))?;
         // The record still points at what just played when nothing follows it.
         if progress.video_id.as_deref() == Some(episode.id.as_str()) {
-            return;
+            return None;
         }
         let label = episode_label(episode);
         self.watch_go_on_to(key, &details, episode.id.clone());
         self.watch_focus_play();
-        if may_start && self.watch_count_down_to(&game, &episode.id, &label, cx) {
-            return;
-        }
-        self.watch_notify(tr!("Next: {title}", title = label), false, cx);
+        let counting = may_start && self.watch_count_down_to(&game, &episode.id, &label, cx);
+        Some(Following { text: tr!("Next: {title}", title = label), counting })
     }
 
     /// ◀ ▶ on the season row. A show's season that is a title of its own opens

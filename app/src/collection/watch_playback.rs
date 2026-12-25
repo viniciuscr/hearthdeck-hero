@@ -23,6 +23,7 @@ use super::watch_service::Wanted;
 use super::CollectionView;
 use crate::console::list::{ListNav, Row};
 use crate::console::Pad;
+use crate::fork::watch::end_card::Story;
 use crate::icons::Icon;
 use crate::theme;
 use crate::ui::icon;
@@ -436,6 +437,16 @@ enum StreamsState {
     Loading,
     Ready(Vec<StreamChoice>),
     Error(String),
+}
+
+/// How a playback ended, and what there is to say about it.
+type Played = (heronite_watch::player::PlaybackOutcome, Option<heronite_watch::ending::Ending>);
+
+/// What follows a title that played to its end.
+pub(super) struct Following {
+    pub(super) text: String,
+    /// It is counting down to its start, which already says so.
+    pub(super) counting: bool,
 }
 
 struct Running {
@@ -1822,7 +1833,7 @@ impl CollectionView {
             year: crate::fork::watch::sources::year(game).map(str::to_owned),
             stream,
         };
-        let (key, app_name) = (game.key.clone(), game.app_name.clone());
+        let (key, app_name, title) = (game.key.clone(), game.app_name.clone(), request.title.clone());
         let (tx, rx) = futures::channel::oneshot::channel();
         // Listed, so a quit stops mpv and waits for the position to be saved.
         let job = crate::fork::watch::quit::running(stop.clone());
@@ -1831,7 +1842,11 @@ impl CollectionView {
             .name("watch-playback".into())
             .spawn(move || {
                 let _job = job;
-                let _ = tx.send(heronite_watch::playback::play(&app, &request, &stop, &mut once(shown_tx)));
+                let played = heronite_watch::playback::play(&app, &request, &stop, &mut once(shown_tx)).map(|outcome| {
+                    let ending = heronite_watch::ending::of(&app, &request, &outcome);
+                    (outcome, ending)
+                });
+                let _ = tx.send(played);
             })
             .ok();
 
@@ -1840,7 +1855,7 @@ impl CollectionView {
                 this.update(cx, |this, cx| this.watch_showing(&key, cx)).ok();
             }
             let result = rx.await;
-            this.update(cx, |this, cx| this.watch_finished(&key, &app_name, result, cx)).ok();
+            this.update(cx, |this, cx| this.watch_finished(&key, &app_name, title, result, cx)).ok();
         })
         .detach();
     }
@@ -1883,7 +1898,8 @@ impl CollectionView {
         &mut self,
         key: &str,
         app_name: &str,
-        result: Result<Result<heronite_watch::player::PlaybackOutcome, anyhow::Error>, futures::channel::oneshot::Canceled>,
+        title: String,
+        result: Result<Result<Played, anyhow::Error>, futures::channel::oneshot::Canceled>,
         cx: &mut Context<Self>,
     ) {
         self.playing.remove(app_name);
@@ -1904,10 +1920,17 @@ impl CollectionView {
         self.refresh_focus();
         match result {
             // What the session left in the tracker outbox goes out now.
-            Ok(Ok(outcome)) => {
+            Ok(Ok((outcome, ending))) => {
                 self.watch_learn_resume(key);
+                let mut next = None;
                 if heronite_watch::continuing::ended(outcome.position_ms, outcome.duration_ms) {
-                    self.watch_after_the_end(key, !stopped, cx);
+                    next = self.watch_after_the_end(key, !stopped, cx);
+                }
+                let said = next.as_ref().map(|next| next.text.clone());
+                let carded =
+                    ending.is_some_and(|ending| self.watch_end_card(app_name, Story { key: key.to_owned(), title, ending, next: said }));
+                if let Some(next) = next.filter(|next| !carded && !next.counting) {
+                    self.watch_notify(next.text, false, cx);
                 }
                 // The library takes in what was played: a finished title leaves
                 // Continue watching now, not at the next refresh.

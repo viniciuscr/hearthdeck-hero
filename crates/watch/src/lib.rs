@@ -11,6 +11,7 @@ mod anime_adapters;
 pub mod catalog;
 pub mod collections;
 pub mod continuing;
+pub mod ending;
 pub mod games_library;
 mod identity;
 pub mod import;

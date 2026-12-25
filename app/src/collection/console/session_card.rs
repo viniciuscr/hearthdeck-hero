@@ -13,6 +13,7 @@ use super::backdrop::backdrop_id;
 use crate::console::kit::{self, u};
 use crate::console::sound::{self, Sound};
 use crate::console::{self, look, motion};
+use crate::fork::watch::end_card::{self, Story};
 use crate::theme;
 
 const DELAY: Duration = Duration::from_millis(1500);
@@ -31,6 +32,8 @@ pub(super) struct Ended {
     seconds: u64,
     /// The total afterwards, minutes, when the record says.
     total: Option<u64>,
+    /// A film's or an episode's own words (Fork-Seam: F-033).
+    story: Option<Story>,
 }
 
 impl Ended {
@@ -41,7 +44,7 @@ impl Ended {
             return None;
         }
         let total = record.as_ref().map(|r| r.total_played_minutes.max(0) as u64);
-        Some(Self { app_name: app_name.clone(), seconds: elapsed.as_secs(), total })
+        Some(Self { app_name: app_name.clone(), seconds: elapsed.as_secs(), total, story: None })
     }
 }
 
@@ -61,6 +64,7 @@ struct Card {
     title: SharedString,
     session: String,
     total: String,
+    story: Option<Story>,
     id: u64,
 }
 
@@ -89,6 +93,19 @@ pub(crate) fn remember(ev: &LaunchEvent) {
 }
 
 impl CollectionView {
+    /// Fork-Seam: F-033 — a film or an episode ended. `false` when no card shows
+    /// here (the desktop, or the theme has it off): say it some other way.
+    pub(in crate::collection) fn watch_end_card(&mut self, app_name: &str, story: Story) -> bool {
+        if !console::active() || !look::theme().launch.session_card {
+            return false;
+        }
+        let ui = &mut self.console.session;
+        ui.pending = Some(Ended { app_name: app_name.to_owned(), seconds: story.ending.seconds, total: None, story: Some(story) });
+        ui.front_since = None;
+        ui.frozen = false;
+        true
+    }
+
     /// A launch event while console mode is on.
     pub(super) fn session_card_event(&mut self, ev: &LaunchEvent) {
         if !look::theme().launch.session_card {
@@ -104,7 +121,11 @@ impl CollectionView {
 
     /// The card's text for a session (`None` when the game is gone).
     fn session_card_of(&mut self, e: &Ended) -> Option<Card> {
-        let game = self.game_of_app(&e.app_name)?;
+        let game = match &e.story {
+            // A film and a series can share an app name: the key says which.
+            Some(story) => self.lib.as_ref()?.get(&story.key).cloned()?,
+            None => self.game_of_app(&e.app_name)?,
+        };
         let total = e.total.unwrap_or(game.playtime_minutes.max(e.seconds / 60));
         self.console.session.seq += 1;
         Some(Card {
@@ -112,6 +133,7 @@ impl CollectionView {
             title: game.title.clone().into(),
             session: session_text(e.seconds),
             total: format_playtime_minutes(total),
+            story: e.story.clone(),
             id: self.console.session.seq,
         })
     }
@@ -190,7 +212,7 @@ impl CollectionView {
             log::warn!("HERONITE_DEBUG_SESSION_CARD: no game {name}");
             return;
         };
-        let ended = Ended { app_name: game.app_name.clone(), seconds: 47 * 60, total: None };
+        let ended = Ended { app_name: game.app_name.clone(), seconds: 47 * 60, total: None, story: None };
         if let Some(card) = self.session_card_of(&ended) {
             self.console.session.shown = Some((card, Instant::now()));
             self.console.session.frozen = true;
@@ -198,9 +220,9 @@ impl CollectionView {
     }
 
     /// The faint art behind the card: the game's wide art at the card's size.
-    fn session_card_art(&mut self, key: &SharedString, window: &Window) -> Option<std::sync::Arc<RenderImage>> {
+    fn session_card_art(&mut self, key: &SharedString, height: f32, window: &Window) -> Option<std::sync::Arc<RenderImage>> {
         let px = kit::scale() * window.scale_factor();
-        let size = ((CARD_W * px).round() as u32, (CARD_H * px).round() as u32);
+        let size = ((CARD_W * px).round() as u32, (height * px).round() as u32);
         if !self.art.has_stage(key) {
             return None;
         }
@@ -215,7 +237,8 @@ impl CollectionView {
         self.ensure_session_ticker(window, cx);
         let (card, at) = self.console.session.shown.clone()?;
         let leaving = !self.console.session.frozen && at.elapsed() >= HOLD;
-        let art = self.session_card_art(&card.key, window);
+        let height = if card.story.is_some() { end_card::HEIGHT } else { CARD_H };
+        let art = self.session_card_art(&card.key, height, window);
         let logo = self.console_logo(&card.key, 150., 64., true, window);
         let panel = theme::console_sidebar();
         let mut clear = panel;
@@ -256,12 +279,14 @@ impl CollectionView {
                     .child(div().text_size(u(15.)).text_color(theme::text_dim()).child("·"))
                     .child(figure(card.total.clone(), tr!("total").into())),
             );
+        // Fork-Seam: F-033 — a film or an episode has its own.
+        let words = card.story.as_ref().map_or(words, end_card::words);
         let body = div()
             .id(SharedString::from(format!("console-session-card-{}", card.id)))
             .relative()
             .w(u(CARD_W))
             .max_w(relative(1.))
-            .h(u(CARD_H))
+            .h(u(height))
             .rounded(u(CARD_R))
             .overflow_hidden()
             .bg(Rgba { a: 0.94, ..panel })

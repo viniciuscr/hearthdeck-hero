@@ -317,6 +317,14 @@ fn next_episode<'a>(record: &MovieProgress, episodes: &'a [Episode], now: DateTi
     episode_after(Some(record), episodes, &order[last].id, now)
 }
 
+/// How many episodes of a series are watched, and how many are out (specials left
+/// aside); `None` when its episodes are not known.
+pub(crate) fn tally(record: &MovieProgress, details: &TitleDetails, now: DateTime<Utc>) -> Option<(usize, usize)> {
+    let watched = |episode: &&Episode| record.episode(&episode.id, episode.season, episode.number).is_some_and(|known| known.finished);
+    let out: Vec<&Episode> = details.episodes.iter().filter(|episode| episode.season > 0 && is_out(episode, now)).collect();
+    (!out.is_empty()).then(|| (out.iter().copied().filter(watched).count(), out.len()))
+}
+
 /// Whether an episode has aired; one without a date is taken to have.
 fn is_out(episode: &Episode, now: DateTime<Utc>) -> bool {
     let Some(date) = episode.released.as_deref().map(str::trim).filter(|date| !date.is_empty()) else { return true };

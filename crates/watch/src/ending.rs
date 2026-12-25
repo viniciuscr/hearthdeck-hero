@@ -1,0 +1,191 @@
+//! What there is to say when a playback ends: how long it was, how far it got,
+//! and what it adds up to with what was watched before.
+//!
+//! Numbers only, from this machine's files; the app words them. It reads the whole
+//! session log, so it belongs on the playback's own thread.
+
+use std::collections::BTreeSet;
+
+use chrono::{Local, NaiveDate, Utc};
+use heronite_data::paths::AppPaths;
+use heronite_watch_core::metadata::TitleRef;
+use heronite_watch_core::progress::ended;
+use heronite_watch_player::player::PlaybackOutcome;
+use heronite_watch_state::sessions::{self, WatchSession};
+
+use crate::playback::PlaybackRequest;
+
+/// A playback that ended, and what it adds up to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ending {
+    /// Time the picture moved.
+    pub seconds: u64,
+    /// Time on the title, this one included, wherever it was watched.
+    pub total_seconds: u64,
+    /// How far into the film or episode it stopped, 0 to 100; `None` when the
+    /// player never learnt the length.
+    pub percent: Option<u8>,
+    /// What is left of it, in seconds.
+    pub left_seconds: u64,
+    /// It played to its credits.
+    pub ended: bool,
+    pub series: bool,
+    /// How many sittings a film that ended took, this one included.
+    pub sittings: usize,
+    /// How many episodes of the series are watched, of those that are out; `None`
+    /// when its episodes are not known here.
+    pub episodes: Option<(usize, usize)>,
+    /// Different episodes of the series played to their end today.
+    pub today: usize,
+    /// Days in a row with something watched, today included.
+    pub streak: usize,
+}
+
+/// What to say of `outcome`, once it is saved; `None` for a playback too short to
+/// be watching.
+pub fn of(app: &AppPaths, request: &PlaybackRequest, outcome: &PlaybackOutcome) -> Option<Ending> {
+    if (outcome.played_ms as f64) < sessions::MIN_SESSION_SECS * 1000. {
+        return None;
+    }
+    let log = sessions::read(app).sessions;
+    let mut ending = told(&log, request, outcome, Local::now().date_naive());
+    if ending.series {
+        let title = TitleRef::new(&request.provider, &request.id, &request.kind);
+        let details = crate::metadata::kept(app, &title).map(|(details, _)| details);
+        let record = crate::progress::local(app, &request.provider, &request.id);
+        ending.episodes = details.zip(record).and_then(|(details, record)| crate::continuing::tally(&record, &details, Utc::now()));
+    }
+    Some(ending)
+}
+
+/// [`of`], from the session log alone.
+fn told(log: &[WatchSession], request: &PlaybackRequest, outcome: &PlaybackOutcome, today: NaiveDate) -> Ending {
+    let seconds = outcome.played_ms / 1000;
+    let own: Vec<&WatchSession> = log.iter().filter(|session| session.id == request.id && session.kind == request.kind).collect();
+    let over = |session: &WatchSession| ended(session.position_to_ms, session.duration_ms);
+    // Since the film was last seen through; an import is a whole watch of its own.
+    let sittings = own.iter().rev().skip(1).take_while(|session| !session.imported() && !over(session)).count() + 1;
+    let episodes: BTreeSet<&str> = own
+        .iter()
+        .filter(|session| !session.imported() && over(session) && session.started_at.with_timezone(&Local).date_naive() == today)
+        .filter_map(|session| session.video_id.as_deref())
+        .collect();
+    let known = outcome.duration_ms > 0;
+    Ending {
+        seconds,
+        total_seconds: (own.iter().map(|session| session.seconds()).sum::<f64>() as u64).max(seconds),
+        percent: known.then(|| (outcome.position_ms.saturating_mul(100) / outcome.duration_ms.max(1)).min(100) as u8),
+        left_seconds: outcome.duration_ms.saturating_sub(outcome.position_ms) / 1000,
+        ended: ended(outcome.position_ms, outcome.duration_ms),
+        series: request.kind == "series",
+        sittings,
+        episodes: None,
+        today: episodes.len(),
+        streak: heronite_watch_stats::compute(log, heronite_watch_stats::period(heronite_watch_stats::Span::Week, today)).current_streak,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{DateTime, Duration, TimeZone};
+
+    const HOUR: u64 = 3_600_000;
+
+    /// Noon, so an hour either way is the same day.
+    fn noon() -> DateTime<Utc> {
+        Local.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).unwrap().with_timezone(&Utc)
+    }
+
+    fn request(kind: &str) -> PlaybackRequest {
+        PlaybackRequest {
+            provider: "stremio".into(),
+            imdb: None,
+            id: "tt1".into(),
+            kind: kind.into(),
+            video_id: None,
+            season: None,
+            number: None,
+            title: "A Title".into(),
+            name: "A Title".into(),
+            year: None,
+            stream: Default::default(),
+        }
+    }
+
+    fn session(kind: &str, video: Option<&str>, days_ago: i64, to_ms: u64) -> WatchSession {
+        let started_at = noon() - Duration::days(days_ago);
+        WatchSession {
+            provider: "stremio".into(),
+            kind: kind.into(),
+            id: "tt1".into(),
+            video_id: video.map(str::to_owned),
+            season: None,
+            number: None,
+            title: "A Title".into(),
+            name: "A Title".into(),
+            year: None,
+            started_at,
+            ended_at: started_at + Duration::minutes(30),
+            elapsed_seconds: 1800.,
+            position_from_ms: 0,
+            position_to_ms: to_ms,
+            duration_ms: HOUR,
+            finished: to_ms * 10 >= HOUR * 7,
+            imported_at: None,
+            undated: false,
+            known_by: Vec::new(),
+        }
+    }
+
+    fn outcome(position_ms: u64) -> PlaybackOutcome {
+        PlaybackOutcome { position_ms, duration_ms: HOUR, played_ms: 1_800_000 }
+    }
+
+    fn today() -> NaiveDate {
+        noon().with_timezone(&Local).date_naive()
+    }
+
+    #[test]
+    fn a_film_stopped_part_way_says_what_is_left() {
+        let ending = told(&[session("movie", None, 0, HOUR / 2)], &request("movie"), &outcome(HOUR / 2), today());
+        assert_eq!((ending.percent, ending.left_seconds, ending.ended), (Some(50), 1800, false));
+        assert_eq!((ending.seconds, ending.total_seconds, ending.streak), (1800, 1800, 1));
+        let unknown = told(&[], &request("movie"), &PlaybackOutcome { duration_ms: 0, ..outcome(HOUR / 2) }, today());
+        assert_eq!((unknown.percent, unknown.left_seconds, unknown.ended), (None, 0, false));
+    }
+
+    #[test]
+    fn the_sittings_of_a_film_start_over_once_it_was_seen_through() {
+        let log = [
+            session("movie", None, 9, HOUR),
+            session("movie", None, 2, HOUR / 4),
+            session("movie", None, 1, HOUR / 2),
+            session("movie", None, 0, HOUR),
+        ];
+        let ending = told(&log, &request("movie"), &outcome(HOUR), today());
+        assert!(ending.ended);
+        assert_eq!(ending.sittings, 3, "the watch of nine days ago is another one");
+        assert_eq!(ending.total_seconds, 4 * 1800);
+        assert_eq!(ending.streak, 3);
+    }
+
+    #[test]
+    fn today_counts_episodes_not_sessions() {
+        let log = [
+            session("series", Some("tt1:1:1"), 1, HOUR),
+            session("series", Some("tt1:1:2"), 0, HOUR),
+            session("series", Some("tt1:1:2"), 0, HOUR),
+            session("series", Some("tt1:1:3"), 0, HOUR / 2),
+            session("series", Some("tt1:1:3"), 0, HOUR),
+        ];
+        assert_eq!(told(&log, &request("series"), &outcome(HOUR), today()).today, 2);
+    }
+
+    #[test]
+    fn a_mis_click_has_nothing_to_say() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppPaths { config: dir.path().join("config"), cache: dir.path().join("cache") };
+        assert_eq!(of(&app, &request("movie"), &PlaybackOutcome { played_ms: 5_000, ..outcome(HOUR) }), None);
+    }
+}

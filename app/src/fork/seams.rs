@@ -167,6 +167,12 @@ const SEAMS: &[Seam] = &[
         why: "the grid's Watch filters, its own ordering (`watch_keys`) and its chips, which are the panel's rows",
     },
     Seam {
+        file: "app/src/collection/console/session_card.rs",
+        register: &["F-033"],
+        sites: &["Fork-Seam: F-033", "fn watch_end_card", "end_card::words"],
+        why: "the card of a session that ended also tells a film's or an episode's",
+    },
+    Seam {
         file: "app/src/collection/console/layouts/mod.rs",
         register: &["F-008"],
         sites: &["Fork-Seam: F-008", "self.open_my_list(&shelf.kind)", "crate::console::themes::active_space() == Space::Watch"],

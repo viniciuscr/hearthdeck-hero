@@ -1,0 +1,156 @@
+//! What the card in the corner says once a film or an episode ends: upstream's
+//! session card (`console/session_card.rs`), with the words Watch has for it.
+
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use heronite_data::collection::format_playtime_minutes;
+use heronite_i18n::{tr, trn};
+use heronite_watch::ending::Ending;
+
+use crate::console::kit::{self, u};
+use crate::theme;
+
+/// How many insights fit the line.
+const INSIGHTS: usize = 3;
+
+/// The card's height: it holds more lines than a game's.
+pub const HEIGHT: f32 = 148.;
+
+/// A playback that ended, as the card tells it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Story {
+    /// The Collection key.
+    pub key: String,
+    /// The film, or the show and its episode.
+    pub title: String,
+    pub ending: Ending,
+    /// What comes after it, already worded.
+    pub next: Option<String>,
+}
+
+/// The first line: how it ended.
+fn headline(ending: &Ending) -> String {
+    match (ending.ended, ending.series, ending.percent) {
+        (true, true, _) => tr!("Episode finished").into(),
+        (true, false, _) => tr!("Film finished").into(),
+        (false, _, Some(percent)) => tr!("Stopped at {percent}%", percent),
+        (false, _, None) => tr!("Session ended").into(),
+    }
+}
+
+fn time(seconds: u64) -> String {
+    if seconds < 60 {
+        tr!("<1m").into()
+    } else {
+        format_playtime_minutes(seconds / 60)
+    }
+}
+
+/// The times: this playback, what is left of it, and the title's total when that
+/// is more than this playback.
+fn figures(ending: &Ending) -> Vec<(String, &'static str)> {
+    let mut figures = vec![(time(ending.seconds), tr!("this session"))];
+    if !ending.ended && ending.left_seconds >= 60 {
+        figures.push((time(ending.left_seconds), tr!("left")));
+    }
+    if ending.total_seconds >= ending.seconds + 60 {
+        figures.push((time(ending.total_seconds), tr!("total")));
+    }
+    figures
+}
+
+/// What is worth saying about it, the most telling first.
+fn insights(ending: &Ending) -> Vec<String> {
+    let mut lines = Vec::new();
+    match ending.episodes {
+        Some((seen, all)) if ending.series && seen >= all => lines.push(tr!("Every episode watched").into()),
+        Some((seen, all)) if ending.series && seen > 0 => lines.push(tr!("{seen} of {all} episodes watched", seen, all)),
+        _ => {}
+    }
+    if ending.series && ending.today > 1 {
+        lines.push(trn!(ending.today, "{n} episode today", "{n} episodes today"));
+    }
+    if !ending.series && ending.ended && ending.sittings > 1 {
+        lines.push(trn!(ending.sittings, "Seen in {n} sitting", "Seen in {n} sittings"));
+    }
+    if ending.streak > 1 {
+        lines.push(trn!(ending.streak, "{n} day in a row", "{n} days in a row"));
+    }
+    lines.truncate(INSIGHTS);
+    lines
+}
+
+/// The card's words, in place of a game's.
+pub fn words(story: &Story) -> Div {
+    let ending = &story.ending;
+    let line = |text: String, size: f32| div().text_size(u(size)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(text);
+    let mut times = div().flex().items_baseline().gap(u(10.));
+    for (index, (value, label)) in figures(ending).into_iter().enumerate() {
+        if index > 0 {
+            times = times.child(div().text_size(u(15.)).text_color(theme::text_dim()).child("·"));
+        }
+        times = times.child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(u(6.))
+                .flex_none()
+                .child(div().text_size(u(17.)).font_weight(theme::W_BOLD).text_color(theme::text_primary()).child(value))
+                .child(div().text_size(u(13.)).text_color(theme::text_muted()).child(label)),
+        );
+    }
+    let told = insights(ending);
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(u(3.))
+        .child(line(headline(ending), 13.).text_color(theme::text_muted()))
+        .child(line(story.title.clone(), 19.).font_weight(theme::W_BOLD).text_color(theme::text_primary()))
+        .children(ending.percent.filter(|_| !ending.ended).map(|percent| {
+            div()
+                .my(u(3.))
+                .h(u(4.))
+                .w_full()
+                .rounded(u(2.))
+                .bg(kit::ink(0.16))
+                .child(div().h_full().w(relative(f32::from(percent) / 100.)).rounded(u(2.)).bg(theme::console_focus()))
+        }))
+        .child(times)
+        .when(!told.is_empty(), |words| words.child(line(told.join(" · "), 13.).text_color(theme::text_muted())))
+        .children(story.next.clone().map(|next| line(next, 13.).text_color(theme::text_primary())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stopped() -> Ending {
+        Ending { seconds: 1800, total_seconds: 1800, percent: Some(43), left_seconds: 2400, sittings: 1, streak: 1, ..Default::default() }
+    }
+
+    #[test]
+    fn a_film_left_part_way_says_where_and_how_much_is_left() {
+        let ending = stopped();
+        assert_eq!(headline(&ending), "Stopped at 43%");
+        assert_eq!(figures(&ending), [("30m".to_owned(), "this session"), ("40m".to_owned(), "left")]);
+        assert!(insights(&ending).is_empty(), "a first evening has nothing to compare with");
+    }
+
+    #[test]
+    fn a_film_that_ended_says_how_it_was_seen() {
+        let ending = Ending { ended: true, percent: Some(97), total_seconds: 7200, sittings: 3, streak: 4, ..stopped() };
+        assert_eq!(headline(&ending), "Film finished");
+        assert_eq!(figures(&ending), [("30m".to_owned(), "this session"), ("2h".to_owned(), "total")]);
+        assert_eq!(insights(&ending), ["Seen in 3 sittings", "4 days in a row"]);
+    }
+
+    #[test]
+    fn a_series_says_how_far_along_it_is() {
+        let ending = Ending { ended: true, series: true, episodes: Some((5, 12)), today: 2, sittings: 3, ..stopped() };
+        assert_eq!(headline(&ending), "Episode finished");
+        assert_eq!(insights(&ending), ["5 of 12 episodes watched", "2 episodes today"]);
+        assert_eq!(insights(&Ending { episodes: Some((12, 12)), today: 1, ..ending }), ["Every episode watched"]);
+    }
+}

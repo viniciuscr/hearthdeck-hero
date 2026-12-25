@@ -1,5 +1,6 @@
 //! The Watch space: Stremio-backed films and series.
 
+pub mod end_card;
 pub mod filters;
 pub mod my_list;
 pub mod page_config;
