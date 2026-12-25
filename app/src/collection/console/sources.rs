@@ -542,7 +542,7 @@ impl CollectionView {
 
     /// My list in a layout of rows: one per list, the empty ones left out.
     fn personal_shelves(&self) -> Vec<Shelf> {
-        my_list::List::ALL
+        self.watch_lists()
             .into_iter()
             .map(|list| {
                 let games = self.console_games(list.source());

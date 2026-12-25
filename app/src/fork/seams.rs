@@ -209,6 +209,24 @@ const SEAMS: &[Seam] = &[
         why: "HowLongToBeat knows games, so it is never asked about a film",
     },
     Seam {
+        file: "app/src/console/themes.rs",
+        register: &["F-008"],
+        sites: &["Fork-Seam: F-008", "crate::fork::watch::pages::compose(p)"],
+        why: "in Watch the tabs are written from the person's pages after every change",
+    },
+    Seam {
+        file: "app/src/console/theme_rows/commands.rs",
+        register: &["F-008"],
+        sites: &["Fork-Seam: F-008", "crate::fork::watch::pages::apply(prefs, cmd, &data.watch)", "crate::fork::watch::prefs::reset(prefs)"],
+        why: "the panel's Watch rows change the pages, and there is one reset",
+    },
+    Seam {
+        file: "app/src/collection/console/customize.rs",
+        register: &["F-008"],
+        sites: &["Fork-Seam: F-008", "self.watch_page_panel()", "self.watch_page_outcome(&outcome, window, cx)"],
+        why: "the panel opens on the Watch page behind it, then the pages, then the theme",
+    },
+    Seam {
         file: "app/src/console/theme_rows.rs",
         register: &["F-008", "F-016"],
         sites: &["Fork-Seam: F-008", "crate::fork::watch::prefs::preset(key)", "crate::fork::watch::prefs::built_in(data.space)"],

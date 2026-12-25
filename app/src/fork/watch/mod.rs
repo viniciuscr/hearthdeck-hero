@@ -4,6 +4,7 @@ pub mod end_card;
 pub mod filters;
 pub mod my_list;
 pub mod page_config;
+pub mod pages;
 pub mod prefs;
 pub mod quit;
 pub mod rails;

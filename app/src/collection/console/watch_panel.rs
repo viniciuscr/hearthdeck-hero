@@ -29,8 +29,19 @@ impl CollectionView {
     pub(super) fn my_list_games(&self, tab: usize, spec: &TabSpec) -> Option<Vec<Arc<CollectionGame>>> {
         (self.space == Space::Watch && spec.source == my_list::SOURCE).then(|| {
             let list = self.console.tab_navs.get(tab).map_or(0, |nav| nav.grid.filters.list);
-            self.console_games(List::at(list).source())
+            self.console_games(self.watch_list_at(list).source())
         })
+    }
+
+    /// The lists My list offers, in the person's order.
+    pub(super) fn watch_lists(&self) -> Vec<List> {
+        crate::console::themes::read_for(&self.app_paths, Space::Watch, crate::fork::watch::pages::lists)
+    }
+
+    /// The list a filter's index names (past the end: the first).
+    fn watch_list_at(&self, index: usize) -> List {
+        let lists = self.watch_lists();
+        lists.get(index).or(lists.first()).copied().unwrap_or(List::Watchlist)
     }
 
     /// The titles a Watch tab's grid and its filters are about.
@@ -41,11 +52,11 @@ impl CollectionView {
     /// Opens the My list tab on the list a row's `kind` names. `false` when it
     /// names none, or the theme has no such tab.
     pub(super) fn open_my_list(&mut self, kind: &str) -> bool {
-        let Some(list) = List::index_of(kind) else { return false };
+        let Some(list) = self.watch_lists().iter().position(|list| list.source() == kind) else { return false };
         let Some(tab) = look::theme().tabs.iter().position(|tab| tab.source == my_list::SOURCE) else { return false };
         self.console.search.clear();
         let grid = &mut self.tab_nav(tab).grid;
-        grid.filters = Filters { list, ..Filters::default() };
+        grid.filters = Filters { list, sort: 0, ..Filters::default() };
         grid.index = 0;
         grid.toolbar = None;
         grid.restart = true;
@@ -109,7 +120,7 @@ impl CollectionView {
         // the chip bar over the covers draws, in the same order.
         if items.contains(&Item::List) {
             let lists: Vec<(SharedString, Option<usize>)> =
-                List::ALL.iter().map(|list| (list.label().into(), Some(self.console_games(list.source()).len()))).collect();
+                self.watch_lists().iter().map(|list| (list.label().into(), Some(self.console_games(list.source()).len()))).collect();
             places.push((Item::List, children.len()));
             children.push(kit::caption(tr!("List")).into_any_element());
             children.push(
@@ -316,8 +327,9 @@ impl CollectionView {
                 (tr!("Provider").into(), values, current)
             }
             Item::List => {
-                counts = Some(List::ALL.iter().map(|list| self.console_games(list.source()).len()).collect());
-                (tr!("List").into(), List::ALL.iter().map(|list| list.label().into()).collect(), f.list.min(List::ALL.len() - 1))
+                let lists = self.watch_lists();
+                counts = Some(lists.iter().map(|list| self.console_games(list.source()).len()).collect());
+                (tr!("List").into(), lists.iter().map(|list| list.label().into()).collect(), f.list.min(lists.len() - 1))
             }
             Item::Kind => (tr!("Media type").into(), (0..3).map(watch_kind_label).collect(), f.kind.min(2)),
             Item::Sort => match catalog_kind {
@@ -384,7 +396,7 @@ impl CollectionView {
                 let games = self.watch_tab_games(target, &spec);
                 let before = self.tab_nav(target).grid.filters.clone();
                 match item {
-                    Item::List => self.tab_nav(target).grid.filters.choose_list(index.min(List::ALL.len() - 1)),
+                    Item::List => self.tab_nav(target).grid.filters.choose_list(index),
                     Item::Genre => self.tab_nav(target).grid.filters.genre = choice_value(index, &watch_sources::genres(&games)),
                     Item::Provider => self.tab_nav(target).grid.filters.provider = choice_value(index, &watch_sources::providers(&games)),
                     _ => self.tab_nav(target).grid.filters.kind = index.min(2),
@@ -464,7 +476,7 @@ impl CollectionView {
                     let value = if search.is_empty() { SharedString::from("\u{2014}") } else { SharedString::from(search.clone()) };
                     (tr!("Search").into(), value)
                 }
-                Item::List => (tr!("List").into(), List::at(f.list).label().into()),
+                Item::List => (tr!("List").into(), self.watch_list_at(f.list).label().into()),
                 Item::Kind => (tr!("Media type").into(), watch_kind_label(f.kind)),
                 Item::Sort => match catalog_kind {
                     Some(kind) => (tr!("Sort").into(), sort_name(self.watch_feed_sort(kind))),

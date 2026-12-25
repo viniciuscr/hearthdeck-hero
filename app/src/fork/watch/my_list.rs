@@ -31,12 +31,21 @@ pub enum List {
 }
 
 impl List {
-    /// In the order the tab offers them; the first is what it opens on.
+    /// In the order the tab offers them until the person says otherwise
+    /// ([`super::pages::lists`]); the first is what it opens on.
     pub const ALL: [Self; 3] = [Self::Watchlist, Self::Favourites, Self::Watched];
 
-    /// The list a filter's index names (past the end: the first).
-    pub fn at(index: usize) -> Self {
-        Self::ALL.get(index).copied().unwrap_or(Self::Watchlist)
+    /// What the settings call it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Watchlist => "watchlist",
+            Self::Favourites => "favourites",
+            Self::Watched => "watched",
+        }
+    }
+
+    pub fn by_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|list| list.id() == id)
     }
 
     pub fn source(self) -> &'static str {
@@ -47,9 +56,9 @@ impl List {
         }
     }
 
-    /// Where the list a source (or a row's kind) names sits in [`Self::ALL`].
-    pub fn index_of(source: &str) -> Option<usize> {
-        Self::ALL.iter().position(|list| list.source() == source)
+    /// The list a source (or a row's kind) names.
+    pub fn of_source(source: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|list| list.source() == source)
     }
 
     pub fn label(self) -> &'static str {
@@ -68,14 +77,14 @@ pub fn count(n: usize) -> String {
 
 /// Whether `source` is My list or one of its lists.
 pub fn is_source(source: &str) -> bool {
-    source == SOURCE || List::index_of(source).is_some()
+    source == SOURCE || List::of_source(source).is_some()
 }
 
 /// The titles of `source` (see [`is_source`]) this library holds, the last kept
 /// first; what was watched, the last watched first. One card per title.
 pub fn titles(source: &str, personal: &PersonalLibrary, all: &[Arc<CollectionGame>]) -> Vec<Arc<CollectionGame>> {
-    let lists = match List::index_of(source) {
-        Some(index) => vec![List::at(index)],
+    let lists = match List::of_source(source) {
+        Some(list) => vec![list],
         None => List::ALL.to_vec(),
     };
     let mut by_title: HashMap<(&str, &str), &Arc<CollectionGame>> = HashMap::with_capacity(all.len());
@@ -181,11 +190,10 @@ mod tests {
 
     #[test]
     fn a_list_is_known_by_its_source() {
-        for (index, list) in List::ALL.into_iter().enumerate() {
-            assert_eq!(List::index_of(list.source()), Some(index));
-            assert_eq!(List::at(index), list);
+        for list in List::ALL {
+            assert_eq!(List::of_source(list.source()), Some(list));
+            assert_eq!(List::by_id(list.id()), Some(list));
         }
         assert!(is_source(SOURCE) && !is_source("all"));
-        assert_eq!(List::at(99), List::Watchlist);
     }
 }

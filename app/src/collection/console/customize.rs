@@ -14,8 +14,9 @@ use crate::console::motion;
 use crate::console::osk::{Osk, OskEvent};
 use crate::console::pointer::{self, Clickable};
 use crate::console::sheet::{Sheet, SheetEvent};
-use crate::console::theme_rows::{self, Extra, Facts, Host, ThemeState, PANEL};
+use crate::console::theme_rows::{self, Extra, Facts, Host, ThemeState};
 use crate::console::{hint, Btn, Hint, Pad};
+use crate::fork::watch::theme_rows as watch_rows;
 use crate::icons::Icon;
 use crate::theme;
 use crate::ui::icon;
@@ -119,13 +120,17 @@ impl CollectionView {
             let org = self.organize();
             state.data.facts = Facts::build(lib, &self.categories, &self.smart_groups, |g| org.platform(g));
         }
+        // Fork-Seam: F-008 — the panel opens on the Watch page behind it.
+        if self.space == crate::collection::Space::Watch {
+            state.data.watch = self.watch_page_panel();
+        }
         self.console.customize = Some(CustomizeNav { group: 0, list: ListNav::default(), state, peek: false });
     }
 
     pub(super) fn render_console_customize(&mut self) -> Option<AnyElement> {
         let nav = self.console.customize.as_mut().filter(|n| !n.peek)?;
-        let rows = theme_rows::group_rows(nav.group, &nav.state.ctx());
-        let groups: Vec<SharedString> = PANEL.iter().map(|(g, _)| SharedString::from(tr(g))).collect();
+        let rows = watch_rows::group_rows(nav.group, &nav.state.ctx());
+        let groups: Vec<SharedString> = watch_rows::groups(nav.state.data.space).into_iter().map(SharedString::from).collect();
         let n = groups.len();
         let widths: Vec<f32> = groups.iter().map(|g| kit::text_w(g.chars().count(), 14.)).collect();
         let (first, last) = kit::fit_row(&widths, LABEL_GAP, nav.group, STRIP_ROOM);
@@ -224,7 +229,7 @@ impl CollectionView {
                 return true;
             }
             Pad::LB | Pad::RB => {
-                let n = PANEL.len();
+                let n = watch_rows::groups(nav.state.data.space).len();
                 nav.group = if pad == Pad::RB { (nav.group + 1) % n } else { (nav.group + n - 1) % n };
                 nav.state.moving = false;
                 nav.list.reset();
@@ -232,12 +237,12 @@ impl CollectionView {
             }
             _ => {}
         }
-        let rows = theme_rows::group_rows(nav.group, &nav.state.ctx());
+        let rows = watch_rows::group_rows(nav.group, &nav.state.ctx());
         let focused = nav.list.focused(&rows).map(|r| r.id.to_string());
         match theme_rows::extra_pad(&mut nav.state, pad, focused.as_deref()) {
             Extra::Handled => return true,
             Extra::Run(cmd, delta) => {
-                if theme_rows::change(self, &cmd, cx) && delta != 0 {
+                if self.customize_change(&cmd, cx) && delta != 0 {
                     if let Some(nav) = self.console.customize.as_mut() {
                         nav.list.focus = nav.list.focus.saturating_add_signed(delta as isize);
                     }
@@ -250,7 +255,9 @@ impl CollectionView {
             return false;
         }
         if let outcome @ (Outcome::Changed(..) | Outcome::Activate(_)) = nav.list.on_pad(pad, &rows) {
-            theme_rows::on_outcome(self, outcome, window, cx);
+            if !self.watch_page_outcome(&outcome, window, cx) {
+                theme_rows::on_outcome(self, outcome, window, cx);
+            }
         }
         true
     }
@@ -260,7 +267,7 @@ impl CollectionView {
         if nav.peek {
             return vec![hint(Btn::Y, tr!("Show the panel")), hint(Btn::B, tr!("Close"))];
         }
-        let rows = theme_rows::group_rows(nav.group, &nav.state.ctx());
+        let rows = watch_rows::group_rows(nav.group, &nav.state.ctx());
         let focused = nav.list.focused(&rows).map(|r| r.id.to_string());
         let extra = theme_rows::extra_hints(&nav.state, focused.as_deref());
         if nav.state.moving {

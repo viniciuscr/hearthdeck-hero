@@ -297,7 +297,7 @@ impl CollectionView {
                 return true;
             }
             (Pad::Left | Pad::Right, Item::Sort) => f.sort = layouts::step(f.sort, WATCH_SORT.len(), pad.dir(), false),
-            (Pad::Left | Pad::Right | Pad::A, Item::List) => f.choose_list(turn(f.list, crate::fork::watch::my_list::List::ALL.len())),
+            (Pad::Left | Pad::Right | Pad::A, Item::List) => f.choose_list(turn(f.list, self.watch_lists().len())),
             (Pad::Left | Pad::Right | Pad::A, Item::Kind) => f.kind = turn(f.kind, 3),
             (Pad::Left | Pad::Right, Item::Genre) => {
                 let at = f.genre.as_ref().and_then(|chosen| genres.iter().position(|genre| genre == chosen)).map_or(0, |i| i + 1);

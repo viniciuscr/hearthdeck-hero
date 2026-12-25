@@ -98,7 +98,7 @@ pub(crate) struct Filters {
     pub group: usize,
     /// Watch: 0 all, 1 films, 2 series.
     pub kind: usize,
-    /// Watch: which of My list's lists (`my_list::List::ALL`).
+    /// Watch: which of the lists My list offers (`pages::lists`).
     pub list: usize,
     pub store: Option<String>,
     pub system: Option<String>,

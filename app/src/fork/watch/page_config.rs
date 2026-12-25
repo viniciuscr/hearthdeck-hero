@@ -113,6 +113,7 @@ pub fn strip_hint(theme: &mut ConsoleTheme) {
 /// a default: a style the person picked is never overwritten, and a style an
 /// earlier theme supplied is not left behind when the new theme has none.
 pub fn on_theme_taken(prefs: &mut ConsolePrefs) -> Option<PageStyle> {
+    super::pages::on_theme_taken(prefs);
     let recommended = recommendation(&prefs.theme);
     if source(prefs) == Some(SOURCE_USER) {
         return None;

@@ -122,7 +122,7 @@ pub fn activate(id: &str, cx: &Ctx) -> Step {
         }
         "theme.export" => return Step::Store(StoreOp::Export),
         "theme.import" => return Step::Store(StoreOp::Import),
-        "theme.reset" | "tab.add" => return press(),
+        "theme.reset" | "tab.add" | crate::fork::watch::pages::RESET => return press(),
         "shelf.add" => {
             return Step::Pick { id: id.into(), title: tr!("Add a shelf").into(), rows: pick_rows(cx) };
         }
@@ -156,7 +156,7 @@ pub fn activate(id: &str, cx: &Ctx) -> Step {
 
 /// Whether the row can be moved with X and ↑ ↓.
 pub fn movable(id: &str) -> bool {
-    flat_index(id, "shelf.").is_some() || flat_index(id, "menu.").is_some()
+    flat_index(id, "shelf.").is_some() || flat_index(id, "menu.").is_some() || crate::fork::watch::pages::movable(id)
 }
 
 pub fn removable(id: &str) -> bool {
@@ -192,6 +192,10 @@ fn taken(prefs: &mut ConsolePrefs, space: crate::collection::Space) {
 }
 
 fn apply(prefs: &mut ConsolePrefs, cmd: &Command, data: &Data) {
+    // Fork-Seam: F-008 — Watch's pages are edited beside the theme, not in it.
+    if data.space == crate::collection::Space::Watch && crate::fork::watch::pages::apply(prefs, cmd, &data.watch) {
+        return;
+    }
     let id = cmd.id.as_str();
     let t = &mut prefs.theme;
     match (id, &cmd.arg) {

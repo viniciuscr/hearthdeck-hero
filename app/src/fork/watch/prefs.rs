@@ -9,11 +9,13 @@
 
 use std::path::{Path, PathBuf};
 
-use heronite_data::console_theme::{presets, ConsolePrefs, ConsoleTheme};
+use heronite_data::console_theme::{presets, ConsolePrefs, ConsoleTheme, SORT_LAST_PLAYED};
 use heronite_data::json_store;
 use heronite_data::paths::AppPaths;
 use heronite_i18n::n_;
+use serde_json::Value;
 
+use super::pages;
 use super::space_theme::{add_anime_tab, present, renew_tabs, validate};
 use crate::collection::Space;
 
@@ -88,9 +90,61 @@ pub fn reset_theme(space: Space) -> ConsoleTheme {
 /// both end here.
 pub fn reset(prefs: &mut ConsolePrefs) {
     prefs.theme = default_theme();
+    pages::forget_layouts(prefs);
     super::page_config::on_theme_taken(prefs);
     prefs.based_on = OWN.into();
     prefs.last_tab = 0;
+}
+
+/// Where the file keeps the built-in theme as it was when it was taken: what
+/// differs from it is the person's, and the rest follows the theme when a new
+/// version of the app improves it.
+const THEME_BASE: &str = "watchThemeBase";
+
+/// The look of `theme`: the pages are not part of it.
+fn look_of(theme: &ConsoleTheme) -> Value {
+    let mut look = serde_json::to_value(theme).unwrap_or_default();
+    if let Some(look) = look.as_object_mut() {
+        look.remove("tabs");
+    }
+    look
+}
+
+/// Remembers the theme just taken.
+pub(super) fn keep_theme_base(prefs: &mut ConsolePrefs) {
+    prefs.extra.insert(THEME_BASE.into(), look_of(&prefs.theme));
+}
+
+/// Brings what changed in the built-in theme since it was taken, but where the
+/// person changed it too.
+fn follow_the_theme(prefs: &mut ConsolePrefs) {
+    let Some(base) = preset(&prefs.based_on) else { return };
+    let now = look_of(&present(base.normalized(), Space::Watch));
+    let then = prefs.extra.get(THEME_BASE).filter(|then| then.get("id") == now.get("id") && **then != now);
+    if let (Some(then), Ok(mut mine)) = (then, serde_json::to_value(&prefs.theme)) {
+        bring(&mut mine, then, &now);
+        match serde_json::from_value(mine) {
+            Ok(theme) => prefs.theme = theme,
+            Err(error) => log::warn!("watch theme: keeping it as saved: {error}"),
+        }
+    }
+    prefs.extra.insert(THEME_BASE.into(), now);
+}
+
+/// Each value of `mine` still as it was in `then` becomes the one of `now`.
+fn bring(mine: &mut Value, then: &Value, now: &Value) {
+    let (Some(mine), Some(now)) = (mine.as_object_mut(), now.as_object()) else { return };
+    for (key, new) in now {
+        let old = then.get(key).unwrap_or(&Value::Null);
+        match mine.get_mut(key) {
+            Some(value) if value.is_object() && new.is_object() => bring(value, old, new),
+            Some(value) if value == old => *value = new.clone(),
+            Some(_) => {}
+            None => {
+                mine.insert(key.clone(), new.clone());
+            }
+        }
+    }
 }
 
 /// A file from before the theme had a name of its own gets it. What the person
@@ -120,8 +174,20 @@ pub fn load(app: &AppPaths) -> ConsolePrefs {
         Some(mut prefs) => {
             prefs.theme = validate(prefs.theme.normalized(), Space::Watch);
             name_the_unnamed(&mut prefs);
-            offer_new_tabs(&mut prefs);
-            offer_anime_tab(&mut prefs);
+            follow_the_theme(&mut prefs);
+            // The tabs are written from the pages, which a file from before
+            // they were kept apart makes from its tabs, brought up to date first.
+            if !pages::kept(&prefs) {
+                offer_new_tabs(&mut prefs);
+                offer_anime_tab(&mut prefs);
+                pages::adopt(&mut prefs);
+                // Its catalogues opened A–Z because that is where the games'
+                // default order sits among Watch's.
+                if prefs.kept_filters.sort == SORT_LAST_PLAYED {
+                    prefs.kept_filters.sort = 0;
+                }
+            }
+            pages::compose(&mut prefs);
             prefs
         }
         None => {
@@ -139,9 +205,10 @@ pub fn defaults(app: &AppPaths) -> ConsolePrefs {
     // The Games prefs are copied for their global options, not their `extra`:
     // a fresh Watch file must not inherit a page choice it never made.
     super::page_config::clear(&mut prefs);
+    pages::clear(&mut prefs);
+    prefs.kept_filters.sort = 0;
     reset(&mut prefs);
-    offer_new_tabs(&mut prefs);
-    offer_anime_tab(&mut prefs);
+    pages::compose(&mut prefs);
     prefs
 }
 
@@ -158,6 +225,7 @@ fn write(path: &Path, prefs: &ConsolePrefs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::console::theme_rows::Command;
     use heronite_data::console_theme::{Layout, TabSpec};
     use heronite_data::paths::DataPaths;
 
@@ -169,11 +237,18 @@ mod tests {
         AppPaths::for_data(&DataPaths::at(dir.to_path_buf()))
     }
 
+    /// A file as it was before the pages were kept apart from the theme.
+    fn from_before(app: &AppPaths) -> ConsolePrefs {
+        let mut prefs = defaults(app);
+        pages::clear(&mut prefs);
+        prefs
+    }
+
     #[test]
     fn a_watch_file_keeps_its_tabs_across_loads() {
         let dir = tempfile::tempdir().unwrap();
         let app = app_paths(dir.path());
-        let mut prefs = defaults(&app);
+        let mut prefs = from_before(&app);
         prefs.theme.tabs[0].name = "Films".into();
         prefs.theme.tabs.push(TabSpec::new("Games", Layout::Grid, "genre:Drama"));
         save(&app, &prefs).unwrap();
@@ -189,14 +264,15 @@ mod tests {
         let anime = |prefs: &ConsolePrefs| prefs.theme.tabs.iter().filter(|tab| tab.source == "type:anime").count();
         let dir = tempfile::tempdir().unwrap();
         let app = app_paths(dir.path());
-        let mut old = defaults(&app);
+        let mut old = from_before(&app);
         old.theme.tabs.retain(|tab| tab.source != "type:anime");
         old.extra.remove(ANIME_TAB);
         save(&app, &old).unwrap();
 
         let mut prefs = load(&app);
         assert_eq!(anime(&prefs), 1, "the tab comes without taking a theme again");
-        prefs.theme.tabs.retain(|tab| tab.source != "type:anime");
+        let off = Command::changed("pages.4", crate::console::list::Value::Toggle(false));
+        assert!(pages::apply(&mut prefs, &off, &pages::Panel::default()));
         save(&app, &prefs).unwrap();
         assert_eq!(anime(&load(&app)), 0, "removed stays removed");
     }
@@ -205,15 +281,14 @@ mod tests {
     fn a_file_from_before_gets_the_new_tabs_once() {
         let dir = tempfile::tempdir().unwrap();
         let app = app_paths(dir.path());
-        let mut old = defaults(&app);
+        let mut old = from_before(&app);
         old.theme.tabs[0].name = "Watch".into();
         old.extra.remove(NEW_TABS);
         save(&app, &old).unwrap();
 
-        let mut prefs = load(&app);
-        assert_eq!(prefs.theme.tabs[0].name, "Home");
-        prefs.theme.tabs[0].name = "Watch".into();
-        save(&app, &prefs).unwrap();
+        assert_eq!(load(&app).theme.tabs[0].name, "Home");
+        old.extra.insert(NEW_TABS.into(), true.into());
+        save(&app, &old).unwrap();
         assert_eq!(load(&app).theme.tabs[0].name, "Watch", "a name chosen since is the person's");
     }
 
@@ -247,6 +322,27 @@ mod tests {
         let changed = load(&app);
         assert_eq!(changed.theme.nav.wrap, old.theme.nav.wrap);
         assert!(edited(&changed), "a change is still one");
+    }
+
+    #[test]
+    fn a_theme_that_improves_reaches_the_person_and_their_changes_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_paths(dir.path());
+        let mut prefs = defaults(&app);
+        let shipped = prefs.theme.clone();
+        // As an older version of the app had it: two things were different then.
+        prefs.theme.nav.wrap = !shipped.nav.wrap;
+        prefs.theme.shelf_limit = shipped.shelf_limit + 5;
+        keep_theme_base(&mut prefs);
+        // And the person changed one of them, and another.
+        prefs.theme.shelf_limit = shipped.shelf_limit + 9;
+        prefs.theme.dim_others = !shipped.dim_others;
+        save(&app, &prefs).unwrap();
+
+        let again = load(&app).theme;
+        assert_eq!(again.nav.wrap, shipped.nav.wrap, "what they left alone follows the theme");
+        assert_eq!(again.shelf_limit, shipped.shelf_limit + 9, "what they changed is theirs");
+        assert_eq!(again.dim_others, !shipped.dim_others);
     }
 
     /// The space's file and the Games file are separate: loading the Watch prefs

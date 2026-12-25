@@ -90,6 +90,8 @@ pub struct Data {
     /// The space being edited: its sources, shelves and words. `Default` is
     /// Games, which is what an editor reading no space means.
     pub space: Space,
+    /// Fork-Seam: F-008 — the Watch page being edited and the home's rows.
+    pub watch: crate::fork::watch::pages::Panel,
     /// The themes installed as packages (`heronite_themes::console`), ready to apply; picked as [`PACKAGE`]`<id>`.
     pub installed: Vec<InstalledLook>,
 }
@@ -287,7 +289,15 @@ pub fn is_edited(prefs: &ConsolePrefs, data: &Data) -> bool {
 pub fn is_edited_for(space: Space, prefs: &ConsolePrefs, data: &Data) -> bool {
     let present = crate::fork::watch::space_theme::present;
     let validate = crate::fork::watch::space_theme::validate;
-    base_theme(prefs, data).is_none_or(|base| structure(present(base, space)) != structure(validate(prefs.theme.clone(), space)))
+    let look = |theme: ConsoleTheme| {
+        let mut theme = structure(theme);
+        // The pages are the person's in Watch, whatever the theme (`fork::watch::pages`).
+        if space == Space::Watch {
+            theme.tabs.clear();
+        }
+        theme
+    };
+    base_theme(prefs, data).is_none_or(|base| look(present(base, space)) != look(validate(prefs.theme.clone(), space)))
 }
 
 /// The theme without the words of the tabs a space presents there itself: those

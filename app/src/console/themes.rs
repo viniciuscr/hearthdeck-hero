@@ -155,6 +155,10 @@ pub fn update_for(app: &AppPaths, space: Space, change: impl FnOnce(&mut Console
         let before = p.theme.clone();
         change(p);
         p.theme = validate(std::mem::take(&mut p.theme).normalized(), space);
+        // Fork-Seam: F-008 — in Watch the tabs are the person's pages, not the theme's.
+        if space == Space::Watch {
+            crate::fork::watch::pages::compose(p);
+        }
         (before, p.clone())
     };
     // Covers of a shape the new theme draws and the old one did not.

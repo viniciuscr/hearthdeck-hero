@@ -190,7 +190,7 @@ pub fn render_home(d: &mut SettingsPage, _window: &mut Window, cx: &mut Context<
     let settings = heronite_watch::settings::read(&d.ctx.app);
     let on = |id: &str| settings.home_rails.iter().any(|rail| rail == id);
     let mut column = div().flex().flex_col().gap(px(14.)).child(caption(tr!("Home"))).child(div().px(px(6.)).child(meta_text(tr!(
-        "What the first page shows: your own rows first, then the rest in the order they were turned on. A row with nothing in it is hidden."
+        "What the first page shows. A row with nothing in it is hidden. To move rows, use ☰ → Customize → This page on the couch."
     ))));
 
     // One rail whatever services the plays came from, so one switch.
@@ -285,7 +285,11 @@ pub(crate) fn home_rows(d: &SettingsPage) -> Vec<Row> {
         let label = format!("{} · {name}", crate::fork::watch::rails::title(rail));
         rows.push(Row::toggle(SharedString::from(format!("watch-home:{}", rail.id)), SharedString::from(label), on(&rail.id)));
     }
-    rows.push(Row::info("watch-home-note", tr!("Order"), tr!("Your own rows come first, then the rest in the order they were turned on.")));
+    rows.push(Row::info(
+        "watch-home-note",
+        tr!("Order"),
+        tr!("Move the rows on the page itself: \u{2630} \u{2192} Customize \u{2192} This page."),
+    ));
     rows
 }
 

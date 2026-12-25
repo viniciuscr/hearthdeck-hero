@@ -166,7 +166,9 @@ fn a_language_switch_is_not_an_edit() {
     }
     assert!(!is_edited_for(Space::Watch, &prefs, &Data::default()), "another language is not an edit");
     prefs.theme.tabs.push(heronite_data::console_theme::TabSpec::new("Drame", Layout::Grid, "genre:Drama"));
-    assert!(is_edited_for(Space::Watch, &prefs, &Data::default()), "a tab of the theme's own is");
+    assert!(!is_edited_for(Space::Watch, &prefs, &Data::default()), "nor is a page: they are the person's");
+    prefs.theme.nav.wrap = !prefs.theme.nav.wrap;
+    assert!(is_edited_for(Space::Watch, &prefs, &Data::default()), "the look is the theme's");
 }
 
 #[test]

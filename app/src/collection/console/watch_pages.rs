@@ -1,0 +1,114 @@
+//! The Customize panel's Watch side: the page behind it, the home's rows, and
+//! what the screen does when they change (`fork::watch::pages` holds the rules).
+
+use gpui_kit::*;
+use heronite_data::console_theme::Layout;
+use heronite_i18n::tr;
+
+use super::super::CollectionView;
+use crate::collection::Space;
+use crate::console::list::Outcome;
+use crate::console::look;
+use crate::console::theme_rows::{self, Arg, Command, Host};
+use crate::fork::watch::pages::{self, Panel, Rails};
+
+impl CollectionView {
+    /// What the panel edits: the page on screen, and the home's rows with every
+    /// one the sources offer.
+    pub(super) fn watch_page_panel(&self) -> Panel {
+        let offered = heronite_watch::collections::descriptors(&self.app_paths).into_iter().map(|(source, rail)| {
+            let title = crate::fork::watch::rails::title(&rail);
+            (rail.id, format!("{title} · {}", heronite_watch::collections::source_name(&source)))
+        });
+        let ids = heronite_watch::settings::read(&self.app_paths).home_rails;
+        Panel { page: self.console_tab_spec().1.source, rails: Rails::new(&ids, offered.collect()) }
+    }
+
+    /// The home on screen has no row to show: A opens what it can.
+    pub(super) fn watch_home_empty(&self) -> bool {
+        let (_, spec) = self.console_tab_spec();
+        self.space == Space::Watch
+            && !self.console.results
+            && spec.source == pages::HOME
+            && matches!(spec.layout, Layout::Shelves | Layout::Cinema)
+            && self.lib.is_some()
+            && self.console_shelves(&spec.source).is_empty()
+    }
+
+    /// Applies a command of the panel; whether anything changed.
+    pub(super) fn customize_change(&mut self, cmd: &Command, cx: &mut Context<Self>) -> bool {
+        if self.space != Space::Watch {
+            return theme_rows::change(self, cmd, cx);
+        }
+        if pages::is_rail(&cmd.id) {
+            let changed = self.theme_state().is_some_and(|state| state.data.watch.rails.run(cmd));
+            if changed {
+                self.keep_home_rails(cx);
+            }
+            return changed;
+        }
+        if cmd.id == pages::RESET && self.console_tab_spec().1.source == pages::HOME {
+            if let Some(state) = self.theme_state() {
+                state.data.watch.rails.reset();
+            }
+            self.keep_home_rails(cx);
+        }
+        let changed = theme_rows::change(self, cmd, cx);
+        if changed && ["page", "list.", "theme."].iter().any(|start| cmd.id.starts_with(start)) {
+            self.follow_watch_page();
+        }
+        changed
+    }
+
+    /// A value changed or a row pressed on the panel; `false` when it is one of
+    /// the theme's.
+    pub(super) fn watch_page_outcome(&mut self, outcome: &Outcome, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.space != Space::Watch {
+            return false;
+        }
+        match outcome {
+            Outcome::Activate(id) if pages::is_add_rail(id) => {
+                let Some(rows) = self.theme_state().map(|state| pages::rail_picks(&state.data.watch.rails)) else { return true };
+                let add = id.to_string();
+                self.open_sheet(tr!("Add a row"), None, rows, window, cx, move |view, picked, _, cx| {
+                    view.customize_change(&Command::new(add.clone(), Arg::Pick(picked.to_owned())), cx);
+                });
+            }
+            Outcome::Activate(id) if id.as_ref() == pages::RESET => {
+                self.customize_change(&Command::new(pages::RESET, Arg::Press), cx);
+            }
+            // The start options wake the controller's watcher: the panel's own way.
+            Outcome::Changed(id, value) if !id.starts_with("startup.") => {
+                self.customize_change(&Command::changed(id, value.clone()), cx);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Writes the home's rows and draws them: what is here at once, what a
+    /// source has to answer when the library's refresh brings it.
+    fn keep_home_rails(&mut self, cx: &mut Context<Self>) {
+        let Some(ids) = self.theme_state().map(|state| state.data.watch.rails.ids()) else { return };
+        if let Err(error) = heronite_watch::settings::update(&self.app_paths, |settings| settings.home_rails = ids) {
+            log::warn!("saving the home's rows: {error:#}");
+            if let Some(state) = self.theme_state() {
+                state.set_error(error);
+            }
+        }
+        self.forget_watch_shelves();
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// The pages may have moved: the screen stays on the one it showed, or goes
+    /// home when that one was turned off.
+    fn follow_watch_page(&mut self) {
+        let Some(page) = self.theme_state().map(|state| state.data.watch.page.clone()) else { return };
+        let tab = look::theme().tabs.iter().position(|tab| tab.source == page).unwrap_or(0);
+        self.console.tab_navs.clear();
+        self.console.tab = tab;
+        crate::console::themes::remember_tab(&self.app_paths, tab);
+        self.forget_watch_shelves();
+    }
+}

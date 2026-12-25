@@ -351,7 +351,7 @@ fn count_label(n: usize) -> String {
 fn no_games() -> AnyElement {
     // Fork-Seam: F-008 — a Watch page is rows of titles, chosen in its settings.
     if crate::console::themes::active_space() == Space::Watch {
-        let body = tr!("Choose what this page shows in Settings \u{2192} Watch \u{2192} Home.");
+        let body = tr!("Its rows are chosen in \u{2630} \u{2192} Customize.");
         return kit::empty(Icon::GridView, tr!("Nothing here yet"), body).into_any_element();
     }
     kit::empty(Icon::GridView, tr!("No games yet"), tr!("Add a game from the menu (\u{2630}).")).into_any_element()

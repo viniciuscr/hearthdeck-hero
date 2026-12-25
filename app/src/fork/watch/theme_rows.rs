@@ -1,15 +1,12 @@
-//! The Watch space edits its own tabs, shelves and hero; the cards that belong
-//! to games are hidden.
+//! The Customize panel in the Watch space: its own groups, then the theme's; the
+//! cards that belong to games are hidden.
 //!
-//! - **Tabs and shelves** are editable: the sources and kinds the pickers offer
-//!   are the space's (`theme_rows::source_options`, `addable_kinds`), and the
-//!   theme file keeps what the person chose (`space_theme::validate` only
-//!   removes what Watch cannot draw).
+//! - **Tabs** are the space's pages, which are the person's and not the theme's:
+//!   the panel's own groups edit them ([`super::pages`]).
 //! - **Hero** is editable: its two game-worded lines say watch facts instead
 //!   (`CollectionView::console_facts` / `console_stats`).
-//! - **Shelves** stay locked: in Watch the first page's rails are the ones
-//!   Settings → Watch → Home lists, so a theme's shelves would be a second,
-//!   invisible owner of the same screen.
+//! - **Shelves** stay locked: the home's rows are the person's too (`homeRails`),
+//!   so a theme's shelves would be a second, invisible owner of the same screen.
 //! - **Menu** stays locked: its entries are the shell's and Watch has no
 //!   stores, downloads or emulators to put in them.
 //! - **Game page** stays locked: a film page is fork-owned (`watch_page.rs`) and
@@ -19,11 +16,42 @@ use heronite_data::console_theme::ConsoleTheme;
 use heronite_i18n::tr;
 
 use crate::collection::Space;
-use crate::console::theme_rows::Card;
+use crate::console::list::Row;
+use crate::console::theme_rows::{Card, Ctx, PANEL};
 
 /// The space the editor is in, and whether `card` is game-only.
 pub fn locked_in(space: Space, card: Card) -> bool {
-    space == Space::Watch && matches!(card, Card::Menu | Card::GamePage | Card::Shelves)
+    space == Space::Watch && matches!(card, Card::Menu | Card::GamePage | Card::Shelves | Card::Tabs)
+}
+
+/// The groups the space puts before the theme's.
+const PAGE_GROUPS: usize = 2;
+
+fn own_groups(space: Space) -> usize {
+    if space == Space::Watch {
+        PAGE_GROUPS
+    } else {
+        0
+    }
+}
+
+/// The panel's groups in `space`, by name.
+pub fn groups(space: Space) -> Vec<&'static str> {
+    let theirs = PANEL.iter().map(|(name, _)| tr(name));
+    match space {
+        Space::Games => theirs.collect(),
+        // What is left of "Screens" without the tabs and shelves is the theme.
+        Space::Watch => [tr!("This page"), tr!("Pages"), tr!("Theme")].into_iter().chain(theirs.skip(1)).collect(),
+    }
+}
+
+/// The rows of the panel's group `group`.
+pub fn group_rows(group: usize, cx: &Ctx) -> Vec<Row> {
+    match group.checked_sub(own_groups(cx.data.space)) {
+        Some(theirs) => crate::console::theme_rows::group_rows(theirs, cx),
+        None if group == 0 => super::pages::page_rows(cx),
+        None => super::pages::pages_rows(cx),
+    }
 }
 
 /// What the Theme row calls a theme that was changed. In Watch it says which one,
@@ -38,6 +66,7 @@ pub fn changed_name(space: Space, base: Option<&ConsoleTheme>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::console::theme_rows::Data;
     use crate::fork::watch::prefs::own_theme;
     use crate::fork::watch::space_theme::present;
     use heronite_data::console_theme::{presets, ConsolePrefs};
@@ -50,16 +79,21 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_edited_in_watch_counts_as_edited() {
-        use heronite_data::console_theme::{Layout, TabSpec};
-        let mut prefs =
-            ConsolePrefs { theme: present(own_theme(), Space::Watch), based_on: "hearthdeck-watch".into(), ..Default::default() };
-        prefs.theme.tabs.push(TabSpec::new("Drama", Layout::Grid, "genre:Drama"));
-        assert!(prefs.theme.tabs.len() > 2);
-        assert!(
-            crate::console::theme_rows::is_edited_for(Space::Watch, &prefs, &crate::console::theme_rows::Data::default()),
-            "a tab the theme did not bring is an edit"
-        );
+    fn the_panel_opens_on_the_page_in_watch_and_as_it_was_in_games() {
+        assert_eq!(groups(Space::Games).len(), PANEL.len());
+        assert_eq!(groups(Space::Watch)[..3], ["This page", "Pages", "Theme"]);
+        assert_eq!(groups(Space::Watch).len(), PANEL.len() + PAGE_GROUPS);
+        let data = Data {
+            space: Space::Watch,
+            watch: crate::fork::watch::pages::Panel { page: "all".into(), ..Default::default() },
+            ..Default::default()
+        };
+        let mut prefs = ConsolePrefs::default();
+        crate::fork::watch::prefs::reset(&mut prefs);
+        let has = |group, id: &str| group_rows(group, &Ctx { prefs: &prefs, data: &data }).iter().any(|row| row.id.as_ref() == id);
+        assert!(has(0, "page.layout"));
+        assert!(has(1, "pages.1"));
+        assert!(has(2, "theme.use"));
     }
 
     #[test]
@@ -75,11 +109,11 @@ mod tests {
 
     #[test]
     fn watch_hides_only_the_game_cards() {
-        for card in [Card::Menu, Card::GamePage, Card::Shelves] {
+        for card in [Card::Menu, Card::GamePage, Card::Shelves, Card::Tabs] {
             assert!(locked_in(Space::Watch, card), "{card:?} is not lockable in Watch");
             assert!(!locked_in(Space::Games, card), "{card:?} is hidden in Games");
         }
-        for card in [Card::Theme, Card::Tabs, Card::Hero, Card::Background, Card::Interface, Card::Colours, Card::Controls, Card::Covers] {
+        for card in [Card::Theme, Card::Hero, Card::Background, Card::Interface, Card::Colours, Card::Controls, Card::Covers] {
             assert!(!locked_in(Space::Watch, card), "{card:?} should stay editable in Watch");
         }
     }

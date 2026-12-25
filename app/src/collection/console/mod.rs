@@ -20,6 +20,7 @@ mod sources;
 mod status;
 mod tile;
 mod watch_page;
+mod watch_pages;
 mod watch_panel;
 
 use std::time::{Duration, Instant};
@@ -633,6 +634,7 @@ impl CollectionView {
                 Pad::RB => self.switch_tab(1),
                 Pad::B if self.console.results => self.console.results = false,
                 Pad::B => self.open_sidebar(cx),
+                Pad::A if self.watch_home_empty() => self.open_console_customize(),
                 _ => {}
             }
         }
@@ -801,6 +803,9 @@ impl CollectionView {
         }
         match &self.console.screen {
             Screen::Game(key) => self.game_hints(key),
+            Screen::Tabs if self.watch_home_empty() => {
+                vec![hint(Btn::A, tr!("Choose rows")), hint(Btn::Bumpers, tr!("Tabs")), hint(Btn::Start, tr!("Menu"))]
+            }
             Screen::Tabs => {
                 let (tab, spec) = self.console_shown_tab();
                 let mut h = self.layout_hints(tab, &spec);
