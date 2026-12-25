@@ -118,6 +118,10 @@ impl CollectionView {
     /// landing appends instead of re-sorting the row under the person.
     fn xbox_row(&mut self, tab: usize, spec: &TabSpec) -> (Vec<Arc<CollectionGame>>, Vec<SharedString>) {
         let games = self.console_games(&spec.source);
+        if let Some(mut lead) = self.home_lead(&spec.source) {
+            lead.truncate(RECENT);
+            return (games, lead);
+        }
         let fresh: Vec<SharedString> = top_recent(&games, RECENT).into_iter().map(|g| SharedString::from(g.key.clone())).collect();
         let space = self.space;
         let nav = &mut self.tab_nav(tab).xbox;
@@ -135,7 +139,7 @@ impl CollectionView {
             return super::no_games();
         }
         let theme = look::theme();
-        let shelves = if theme.layouts.xbox_groups { self.console_shelves(&spec.source) } else { Vec::new() };
+        let shelves = if theme.layouts.xbox_groups { self.shelves_under_lead(&spec.source) } else { Vec::new() };
         let m = self.xbox_metrics(window);
 
         let nav = &mut self.tab_nav(tab).xbox;
@@ -306,7 +310,7 @@ impl CollectionView {
         if games.is_empty() {
             return false;
         }
-        let shelves = if look::theme().layouts.xbox_groups { self.console_shelves(&spec.source) } else { Vec::new() };
+        let shelves = if look::theme().layouts.xbox_groups { self.shelves_under_lead(&spec.source) } else { Vec::new() };
         let m = self.xbox_metrics(window);
         let wrap = look::theme().nav.wrap;
         let nav = &mut self.tab_nav(tab).xbox;

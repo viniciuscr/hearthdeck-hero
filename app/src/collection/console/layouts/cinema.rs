@@ -205,6 +205,9 @@ fn order(source: &str, games: &[std::sync::Arc<CollectionGame>]) -> Vec<SharedSt
 
 impl CollectionView {
     fn cinema_keys(&mut self, tab: usize, spec: &TabSpec) -> Vec<SharedString> {
+        if let Some(lead) = self.home_lead(&spec.source) {
+            return lead;
+        }
         let fresh = order(&spec.source, &self.console_games(&spec.source));
         let space = self.space;
         let nav = &mut self.tab_nav(tab).cinema;
@@ -378,7 +381,7 @@ impl CollectionView {
 
     fn cinema_shelves(&self, spec: &TabSpec) -> Vec<Shelf> {
         let main = spec.source.as_str();
-        self.console_shelves(main).into_iter().filter(|s| s.kind.as_ref() != main).collect()
+        self.shelves_under_lead(main).into_iter().filter(|s| s.kind.as_ref() != main).collect()
     }
 
     pub(super) fn render_cinema(&mut self, tab: usize, spec: &TabSpec, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

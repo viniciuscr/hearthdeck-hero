@@ -284,6 +284,10 @@ fn debug_target() -> Option<(String, Option<String>)> {
 impl CollectionView {
     /// The games of the row: the tab's, the most recently played first.
     fn spotlight_keys(&self, spec: &TabSpec) -> Vec<SharedString> {
+        if let Some(mut lead) = self.home_lead(&spec.source) {
+            lead.truncate(ROW_GAMES);
+            return lead;
+        }
         let games = self.console_games(&spec.source);
         top_recent(&games, ROW_GAMES).into_iter().map(|g| SharedString::from(g.key.clone())).collect()
     }
@@ -292,13 +296,15 @@ impl CollectionView {
     /// catalogue page landing cannot re-sort the icons under the person.
     fn spotlight_row_keys(&mut self, tab: usize, spec: &TabSpec) -> Vec<SharedString> {
         let fresh = self.spotlight_keys(spec);
+        // The Watch home's row comes in its own order.
+        let lead = self.home_lead(&spec.source).is_some();
         let space = self.space;
         let nav = &mut self.tab_nav(tab).spotlight;
         if nav.order_for.as_deref() != Some(spec.source.as_str()) {
             nav.order.reset();
             nav.order_for = Some(spec.source.clone());
         }
-        let keys = nav.order.arrange(space, fresh);
+        let keys = if lead { fresh } else { nav.order.arrange(space, fresh) };
         nav.drawn.clone_from(&keys);
         keys
     }

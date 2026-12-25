@@ -444,6 +444,20 @@ impl CollectionView {
         shelves
     }
 
+    /// Fork-Seam: F-008 — what a layout with a main row of its own puts there on
+    /// the Watch home: the first of the page's rows (Continue watching, unless
+    /// Settings says otherwise), in its order. `None` on every other tab, whose
+    /// main row is the layout's: the last played, which here would be a history of
+    /// what was finished.
+    pub(super) fn home_lead(&self, source: &str) -> Option<Vec<SharedString>> {
+        leads(self.space, source).then(|| self.cached_shelves(source).first().map(|shelf| shelf.keys.clone()).unwrap_or_default())
+    }
+
+    /// The rows under a layout's main row: the one it already shows is left out.
+    pub(super) fn shelves_under_lead(&self, source: &str) -> Vec<Shelf> {
+        self.cached_shelves(source).iter().skip(usize::from(leads(self.space, source))).cloned().collect()
+    }
+
     /// "From your list": the watchlist's titles still to start, the last added
     /// first, cut to a short row whose last tile opens My list. A theme without
     /// that tab has nowhere to send the rest, so its row holds them all.
@@ -627,6 +641,11 @@ fn fxhash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }
 
+/// Whether a tab is the Watch home, whose first row leads.
+fn leads(space: crate::collection::Space, source: &str) -> bool {
+    space == crate::collection::Space::Watch && source == "all"
+}
+
 /// The Continue watching rail of `started` (each title with when), in its order;
 /// `None` when there is nothing to go on with. One card per title: a title two
 /// providers play has a record for each.
@@ -718,6 +737,31 @@ mod tests {
         assert_eq!(titles[1].1, ["stremio:tt2"]);
         assert!(shelves.iter().all(|shelf| shelf.total == shelf.keys.len()), "a rail is not cut by the theme's shelf limit");
         assert!(shelves.iter().all(|shelf| shelf.kind.starts_with("collection:")), "a rail says what it is");
+    }
+
+    #[test]
+    fn only_the_watch_home_hands_its_first_row_to_the_layout() {
+        use crate::collection::Space;
+        assert!(leads(Space::Watch, "all"));
+        assert!(!leads(Space::Watch, "type:movie"), "a catalogue keeps its own order");
+        assert!(!leads(Space::Watch, "shelf"));
+        assert!(!leads(Space::Games, "all"), "games go on with the last played");
+    }
+
+    /// Every layout with a main row asks for the lead: one that sorts the library
+    /// by the last played there shows a second, stale Continue watching.
+    #[test]
+    fn a_main_row_never_lists_the_watch_history() {
+        let layouts = [
+            ("cinema", include_str!("layouts/cinema.rs")),
+            ("xbox", include_str!("layouts/xbox.rs")),
+            ("dashboard", include_str!("layouts/dashboard.rs")),
+            ("spotlight", include_str!("layouts/spotlight/mod.rs")),
+        ];
+        for (name, code) in layouts {
+            assert!(code.contains("self.home_lead(&spec.source)"), "{name}");
+            assert!(!code.contains("self.console_shelves("), "{name} would draw the lead twice");
+        }
     }
 
     #[test]

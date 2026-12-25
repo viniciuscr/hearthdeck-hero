@@ -181,7 +181,7 @@ const SEAMS: &[Seam] = &[
     Seam {
         file: "app/src/collection/console/sources.rs",
         register: &["F-008", "F-024", "F-025"],
-        sites: &["Fork-Seam: F-008", "my_list::is_source(source)", "hide_placeholders"],
+        sites: &["Fork-Seam: F-008", "my_list::is_source(source)", "hide_placeholders", "fn home_lead"],
         why: "My list's titles come from the person's file, and the other tabs can leave out what nothing here plays",
     },
     Seam {

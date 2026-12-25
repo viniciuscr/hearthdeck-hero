@@ -317,7 +317,13 @@ impl CollectionView {
         // reloads: a page landing appends to it instead of re-sorting the
         // tiles under the person.
         let space = self.space;
-        let recent: Vec<SharedString> = {
+        let lead = self.home_lead(&spec.source).map(|mut lead| {
+            lead.truncate(RECENT);
+            lead
+        });
+        let recent: Vec<SharedString> = if let Some(lead) = lead {
+            lead
+        } else {
             let nav = &mut self.tab_nav(tab).dashboard;
             if nav.recent_for.as_deref() != Some(spec.source.as_str()) {
                 nav.recent_order.reset();
