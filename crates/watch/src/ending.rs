@@ -123,14 +123,21 @@ pub struct LastTime {
     pub total_seconds: u64,
     /// As [`Ending::episodes`].
     pub episodes: Option<(usize, usize)>,
+    /// The episode about to play, when its page was read: season, number, name.
+    pub starting: Option<(u32, u32, String)>,
 }
 
 /// When the series was last watched, here or elsewhere; `None` for the first time.
-/// It reads the whole session log: not for the UI's thread.
-pub fn last_time(app: &AppPaths, provider: &str, id: &str) -> Option<LastTime> {
+/// `video` is the episode about to play. It reads the whole session log: not for
+/// the UI's thread.
+pub fn last_time(app: &AppPaths, provider: &str, id: &str, video: Option<&str>) -> Option<LastTime> {
     let mut last = left(&sessions::read(app).sessions, id, Local::now().date_naive())?;
     let details = crate::metadata::kept(app, &TitleRef::new(provider, id, "series")).map(|(details, _)| details);
     let record = crate::progress::local(app, provider, id);
+    last.starting = details.as_ref().zip(video).and_then(|(details, video)| {
+        let episode = details.episodes.iter().find(|episode| episode.id == video)?;
+        Some((episode.season, episode.number, episode.name.clone()))
+    });
     last.episodes = details.zip(record).and_then(|(details, record)| crate::continuing::tally(&record, &details, Utc::now()));
     Some(last)
 }
@@ -145,6 +152,7 @@ fn left(log: &[WatchSession], id: &str, today: NaiveDate) -> Option<LastTime> {
         episode: last.season.zip(last.number),
         total_seconds: own().map(|session| session.seconds()).sum::<f64>() as u64,
         episodes: None,
+        starting: None,
     })
 }
 

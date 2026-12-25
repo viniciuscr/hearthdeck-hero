@@ -1212,11 +1212,11 @@ impl CollectionView {
 
     /// Reads where the series was left, for the launch screen to say to a person
     /// who comes back to it. The play does not wait for it.
-    fn watch_remind(&mut self, game: &CollectionGame, cx: &mut Context<Self>) {
+    fn watch_remind(&mut self, game: &CollectionGame, video: &str, cx: &mut Context<Self>) {
         let (app, provider) = (self.app_paths.clone(), game.runner.clone());
-        let (key, id) = (game.key.clone(), crate::fork::watch::sources::id(game).to_owned());
+        let (key, id, video) = (game.key.clone(), crate::fork::watch::sources::id(game).to_owned(), video.to_owned());
         cx.spawn(async move |this, cx| {
-            let last = cx.background_spawn(async move { heronite_watch::ending::last_time(&app, &provider, &id) }).await;
+            let last = cx.background_spawn(async move { heronite_watch::ending::last_time(&app, &provider, &id, Some(&video)) }).await;
             this.update(cx, |this, cx| {
                 // Its picture may be up already.
                 if this.watch_is_loading(&key) {
@@ -1248,8 +1248,8 @@ impl CollectionView {
             self.watch_play_series(game, cx);
             return;
         }
-        if video.is_some() {
-            self.watch_remind(game, cx);
+        if let Some(video) = video {
+            self.watch_remind(game, video, cx);
         }
         let same = self.watch.playback.item.as_deref() == Some(game.key.as_str()) && self.watch.playback.video.as_deref() == video;
         match (same, &self.watch.playback.state) {
@@ -1829,6 +1829,9 @@ impl CollectionView {
 
     /// A on a stream's row: that one, and no other.
     pub(super) fn watch_play_stream(&mut self, game: &CollectionGame, index: usize, cx: &mut Context<Self>) {
+        if let Some(video) = self.watch.playback.video.clone() {
+            self.watch_remind(game, &video, cx);
+        }
         self.watch_play_source(game, index, None, cx);
     }
 

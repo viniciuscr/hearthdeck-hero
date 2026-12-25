@@ -670,9 +670,9 @@ impl CollectionView {
             layer = layer.child(div().absolute().inset_0().flex().items_center().justify_center().children(centre));
             // Fork-Seam: F-033 — between two episodes, what was watched so far.
             let recap = if failed.is_none() { self.console.session.recap(&key).map(crate::fork::watch::end_card::recap) } else { None };
-            // And after days away, where the series was left.
+            // Else, on the way back to a series, where it was left.
             let recap = match recap {
-                None if failed.is_none() => self.console.session.last_time(&key).and_then(crate::fork::watch::end_card::reminder),
+                None if failed.is_none() => self.console.session.last_time(&key).map(crate::fork::watch::end_card::reminder),
                 recap => recap,
             };
             let counting = failed.is_none() && self.watch_counts_down();

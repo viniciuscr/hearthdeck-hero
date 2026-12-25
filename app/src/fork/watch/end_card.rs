@@ -139,29 +139,30 @@ pub fn recap(story: &Story) -> Div {
     panel(words(&Story { next: None, ..story.clone() }))
 }
 
-/// What the same place says to a person who comes back to a series after days:
-/// when it was, and how far along it is. `None` for a shorter time away.
-pub fn reminder(last: &LastTime) -> Option<Div> {
-    let (first, second) = reminded(last)?;
-    Some(panel(
+/// What the same place says to a person who comes back to a series: the episode
+/// about to play, when the last one was, and how far along they are.
+pub fn reminder(last: &LastTime) -> Div {
+    let (first, rest) = reminded(last);
+    panel(
         div()
             .flex()
             .flex_col()
             .gap(u(3.))
             .child(div().text_size(u(19.)).font_weight(theme::W_BOLD).text_color(theme::text_primary()).child(first))
-            .when(!second.is_empty(), |lines| {
-                lines.child(div().text_size(u(15.)).text_color(theme::text_muted()).child(second.join(" · ")))
-            }),
-    ))
+            .children(rest.into_iter().map(|line| div().text_size(u(15.)).text_color(theme::text_muted()).child(line))),
+    )
 }
 
-fn reminded(last: &LastTime) -> Option<(String, Vec<String>)> {
-    if last.days < AWAY {
-        return None;
-    }
-    let mut first = trn!(last.days, "Last watched {n} day ago", "Last watched {n} days ago");
-    if let Some((season, number)) = last.episode {
-        first.push_str(&format!(" · S{season}E{number}"));
+fn reminded(last: &LastTime) -> (String, Vec<String>) {
+    let mut when = match last.days {
+        0 => tr!("Last watched today").to_owned(),
+        1 => tr!("Last watched yesterday").to_owned(),
+        days => trn!(days, "Last watched {n} day ago", "Last watched {n} days ago"),
+    };
+    let starting = last.starting.as_ref().map(|(season, number, _)| (*season, *number));
+    // The same episode again needs saying once.
+    if let Some((season, number)) = last.episode.filter(|episode| Some(*episode) != starting) {
+        when.push_str(&format!(" · S{season}E{number}"));
     }
     let mut second = Vec::new();
     if let Some((seen, all)) = last.episodes.filter(|(seen, _)| *seen > 0) {
@@ -170,7 +171,14 @@ fn reminded(last: &LastTime) -> Option<(String, Vec<String>)> {
     if last.total_seconds >= 60 {
         second.push(tr!("{time} total", time = time(last.total_seconds)));
     }
-    Some((first, second))
+    let far = Some(second.join(" · ")).filter(|line| !line.is_empty());
+    match &last.starting {
+        Some((season, number, name)) => {
+            let name = Some(name).filter(|name| !name.is_empty()).map(|name| format!(" · {name}")).unwrap_or_default();
+            (format!("S{season}E{number}{name}"), std::iter::once(when).chain(far).collect())
+        }
+        None => (when, far.into_iter().collect()),
+    }
 }
 
 fn panel(content: Div) -> Div {
@@ -197,12 +205,14 @@ mod tests {
     }
 
     #[test]
-    fn only_days_away_are_worth_a_reminder() {
-        let last = LastTime { days: 6, episode: Some((1, 4)), total_seconds: 15_000, episodes: Some((5, 12)) };
-        let (first, second) = reminded(&last).unwrap();
-        assert_eq!(first, "Last watched 6 days ago · S1E4");
-        assert_eq!(second, ["5 of 12 episodes watched", "4h 10m total"]);
-        assert!(reminded(&LastTime { days: 1, ..last }).is_none());
+    fn a_series_come_back_to_says_what_starts_and_where_it_was_left() {
+        let far = "5 of 12 episodes watched · 4h 10m total";
+        let last = LastTime { days: 6, episode: Some((1, 4)), total_seconds: 15_000, episodes: Some((5, 12)), starting: None };
+        assert_eq!(reminded(&last), ("Last watched 6 days ago · S1E4".to_owned(), vec![far.to_owned()]));
+        let next = LastTime { days: 1, starting: Some((1, 5, "The Fifth".into())), ..last.clone() };
+        assert_eq!(reminded(&next), ("S1E5 · The Fifth".to_owned(), vec!["Last watched yesterday · S1E4".to_owned(), far.to_owned()]));
+        let again = LastTime { days: 0, starting: Some((1, 4, String::new())), ..last };
+        assert_eq!(reminded(&again), ("S1E4".to_owned(), vec!["Last watched today".to_owned(), far.to_owned()]));
     }
 
     #[test]

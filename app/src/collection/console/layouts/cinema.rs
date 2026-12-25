@@ -221,6 +221,9 @@ impl CollectionView {
     }
 
     fn cinema_facts(&self, g: &CollectionGame) -> Div {
+        if self.space == crate::collection::Space::Watch {
+            return self.cinema_watch_facts(g);
+        }
         let dash = || "\u{2014}".to_string();
         // Fork-Seam: F-008 — in the Watch space a film is watched, not played.
         let played = played_time(g).map(|time| super::super::hero::watched_or_played(self.space, &time)).unwrap_or_else(dash);
@@ -241,6 +244,19 @@ impl CollectionView {
         let beat = self.wiki.hltb(&g.title, &g.game.title).map(|h| h.main_story).filter(|h| *h > 0.);
         if let Some(hours) = beat {
             row = row.child(rule()).child(fact(tr!("Time to beat"), div().child(heronite_data::hltb::format_hours(hours))));
+        }
+        row
+    }
+
+    /// Fork-Seam: F-008 — a film's facts, without the games' words and without
+    /// the ones there is nothing to say about.
+    fn cinema_watch_facts(&self, g: &CollectionGame) -> Div {
+        let watched = played_time(g).map(|time| (tr!("Watched"), time));
+        let last = self.console_last_played(g).as_deref().and_then(played_ago).map(|ago| (tr!("Last watched"), ago));
+        let year = release_year(g).map(|year| (tr!("Released"), year.to_string()));
+        let mut row = div().flex().items_center();
+        for (i, (label, value)) in [last, watched, year].into_iter().flatten().enumerate() {
+            row = row.children((i > 0).then(rule)).child(fact(label, div().child(value)));
         }
         row
     }
