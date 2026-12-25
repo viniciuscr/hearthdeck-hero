@@ -114,6 +114,40 @@ fn told(log: &[WatchSession], request: &PlaybackRequest, outcome: &PlaybackOutco
     }
 }
 
+/// Where a series was left, for a person who comes back to it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LastTime {
+    pub days: usize,
+    /// The season and the number of the episode last watched, when known.
+    pub episode: Option<(u32, u32)>,
+    pub total_seconds: u64,
+    /// As [`Ending::episodes`].
+    pub episodes: Option<(usize, usize)>,
+}
+
+/// When the series was last watched, here or elsewhere; `None` for the first time.
+/// It reads the whole session log: not for the UI's thread.
+pub fn last_time(app: &AppPaths, provider: &str, id: &str) -> Option<LastTime> {
+    let mut last = left(&sessions::read(app).sessions, id, Local::now().date_naive())?;
+    let details = crate::metadata::kept(app, &TitleRef::new(provider, id, "series")).map(|(details, _)| details);
+    let record = crate::progress::local(app, provider, id);
+    last.episodes = details.zip(record).and_then(|(details, record)| crate::continuing::tally(&record, &details, Utc::now()));
+    Some(last)
+}
+
+/// [`last_time`], from the session log alone.
+fn left(log: &[WatchSession], id: &str, today: NaiveDate) -> Option<LastTime> {
+    let own = || log.iter().filter(|session| session.id == id && session.kind == "series");
+    let last = own().filter(|session| !session.undated).max_by_key(|session| session.started_at)?;
+    let days = (today - last.started_at.with_timezone(&Local).date_naive()).num_days();
+    Some(LastTime {
+        days: days.max(0) as usize,
+        episode: last.season.zip(last.number),
+        total_seconds: own().map(|session| session.seconds()).sum::<f64>() as u64,
+        episodes: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,6 +231,18 @@ mod tests {
         assert_eq!(ending.sittings, 3, "the watch of nine days ago is another one");
         assert_eq!(ending.total_seconds, 4 * 1800);
         assert_eq!(ending.streak, 3);
+    }
+
+    #[test]
+    fn a_series_come_back_to_says_where_it_was_left() {
+        let mut later = session("series", Some("tt1:1:4"), 6, HOUR);
+        (later.season, later.number) = (Some(1), Some(4));
+        let undated = WatchSession { undated: true, ..session("series", Some("tt1:1:5"), 0, HOUR) };
+        // An import is appended after what was watched later than it.
+        let log = [later, session("series", Some("tt1:1:3"), 9, HOUR), undated];
+        let last = left(&log, "tt1", today()).unwrap();
+        assert_eq!((last.days, last.episode, last.total_seconds), (6, Some((1, 4)), 3 * 1800));
+        assert_eq!(left(&log, "tt2", today()), None);
     }
 
     #[test]

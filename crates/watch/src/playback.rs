@@ -191,6 +191,8 @@ fn streams_by(
 pub enum Moment {
     /// The picture is up.
     Showing,
+    /// Only minutes are left of it: time to look for what follows. Said once.
+    NearlyOver,
     /// The player closed and this machine's records are written. The account is
     /// told next, which nothing on screen has to wait for.
     Saved(PlaybackOutcome),
@@ -218,6 +220,7 @@ pub fn play(app: &AppPaths, request: &PlaybackRequest, stop: &AtomicBool, heard:
     // Saved as it plays, on this machine only: a crash or a power cut costs
     // seconds, not the evening.
     let mut shown = false;
+    let mut near = false;
     let mut save = |outcome: &PlaybackOutcome| {
         // The first report only says the picture is up; there is nothing to keep yet.
         if !std::mem::replace(&mut shown, true) {
@@ -225,6 +228,10 @@ pub fn play(app: &AppPaths, request: &PlaybackRequest, stop: &AtomicBool, heard:
             return;
         }
         save_local(app, provider.id(), request, previous.as_ref(), outcome);
+        if !near && nearly_over(outcome) {
+            near = true;
+            heard(Moment::NearlyOver);
+        }
     };
     let outcome = play_url(request, resolved, start_ms, stop, &mut save)?;
     let saved = save_local(app, provider.id(), request, previous.as_ref(), &outcome);
@@ -286,6 +293,13 @@ const IDS_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
 /// How long a play waits for the account's position once its stream is resolved.
 /// Offline, the position kept here is enough.
 const REMOTE_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// What follows is looked for when this much is left.
+const NEARLY_OVER_MS: u64 = 5 * 60 * 1000;
+
+fn nearly_over(outcome: &PlaybackOutcome) -> bool {
+    outcome.duration_ms > 0 && outcome.duration_ms.saturating_sub(outcome.position_ms) <= NEARLY_OVER_MS
+}
 
 /// A title played here this recently is not asked about: nobody watched it
 /// elsewhere meanwhile.
@@ -435,6 +449,14 @@ mod tests {
             episodes: Default::default(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn what_follows_is_looked_for_in_the_last_minutes() {
+        let at = |minute: u64| PlaybackOutcome { position_ms: minute * 60_000, duration_ms: 45 * 60_000, played_ms: 0 };
+        assert!(!nearly_over(&at(20)));
+        assert!(nearly_over(&at(41)));
+        assert!(!nearly_over(&PlaybackOutcome { duration_ms: 0, ..at(41) }), "its length is not known yet");
     }
 
     #[test]

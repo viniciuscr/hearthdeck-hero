@@ -5,7 +5,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::collection::format_playtime_minutes;
 use heronite_i18n::{tr, trn};
-use heronite_watch::ending::Ending;
+use heronite_watch::ending::{Ending, LastTime};
 
 use crate::console::kit::{self, u};
 use crate::theme;
@@ -136,6 +136,44 @@ pub fn words(story: &Story) -> Div {
 /// what was watched so far, until its picture is up. That screen has the title's
 /// art and says what is next.
 pub fn recap(story: &Story) -> Div {
+    panel(words(&Story { next: None, ..story.clone() }))
+}
+
+/// What the same place says to a person who comes back to a series after days:
+/// when it was, and how far along it is. `None` for a shorter time away.
+pub fn reminder(last: &LastTime) -> Option<Div> {
+    let (first, second) = reminded(last)?;
+    Some(panel(
+        div()
+            .flex()
+            .flex_col()
+            .gap(u(3.))
+            .child(div().text_size(u(19.)).font_weight(theme::W_BOLD).text_color(theme::text_primary()).child(first))
+            .when(!second.is_empty(), |lines| {
+                lines.child(div().text_size(u(15.)).text_color(theme::text_muted()).child(second.join(" · ")))
+            }),
+    ))
+}
+
+fn reminded(last: &LastTime) -> Option<(String, Vec<String>)> {
+    if last.days < AWAY {
+        return None;
+    }
+    let mut first = trn!(last.days, "Last watched {n} day ago", "Last watched {n} days ago");
+    if let Some((season, number)) = last.episode {
+        first.push_str(&format!(" · S{season}E{number}"));
+    }
+    let mut second = Vec::new();
+    if let Some((seen, all)) = last.episodes.filter(|(seen, _)| *seen > 0) {
+        second.push(tr!("{seen} of {all} episodes watched", seen, all));
+    }
+    if last.total_seconds >= 60 {
+        second.push(tr!("{time} total", time = time(last.total_seconds)));
+    }
+    Some((first, second))
+}
+
+fn panel(content: Div) -> Div {
     div().absolute().top(u(68.)).right(u(28.)).w(u(500.)).max_w(relative(0.9)).child(
         div()
             .w_full()
@@ -145,17 +183,26 @@ pub fn recap(story: &Story) -> Div {
             .bg(Rgba { a: 0.72, ..theme::console_sidebar() })
             .border_1()
             .border_color(kit::ink(0.12))
-            .child(words(&Story { next: None, ..story.clone() })),
+            .child(content),
     )
 }
 
 #[cfg(test)]
 mod tests {
     // By name: gpui has a `test` of its own.
-    use super::{figures, headline, insights, Ending};
+    use super::{figures, headline, insights, reminded, Ending, LastTime};
 
     fn stopped() -> Ending {
         Ending { seconds: 1800, total_seconds: 1800, percent: Some(43), left_seconds: 2400, sittings: 1, streak: 1, ..Default::default() }
+    }
+
+    #[test]
+    fn only_days_away_are_worth_a_reminder() {
+        let last = LastTime { days: 6, episode: Some((1, 4)), total_seconds: 15_000, episodes: Some((5, 12)) };
+        let (first, second) = reminded(&last).unwrap();
+        assert_eq!(first, "Last watched 6 days ago · S1E4");
+        assert_eq!(second, ["5 of 12 episodes watched", "4h 10m total"]);
+        assert!(reminded(&LastTime { days: 1, ..last }).is_none());
     }
 
     #[test]

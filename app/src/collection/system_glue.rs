@@ -33,6 +33,12 @@ impl CollectionView {
     }
 
     fn system_launch_now(&mut self, req: LaunchRequest, cx: &mut Context<Self>) {
+        // Watch lists films, not games: the game is read from the library itself,
+        // and what is on screen stays.
+        if self.space == crate::collection::Space::Watch {
+            self.launch_left_out(req, cx);
+            return;
+        }
         let Some(lib) = self.lib.clone() else { return };
         let Some(game) = candidate_keys(&req).iter().find_map(|k| lib.get(k)).cloned() else {
             if lib.hidden_left_out() {

@@ -391,6 +391,10 @@ impl CollectionView {
         if c.playing.is_some() && c.leaving.is_none() {
             return self.now_playing_pad(pad, cx);
         }
+        // The next episode counts down: A does not wait for it.
+        if pad == Pad::A && self.watch_skip_countdown(cx) {
+            return true;
+        }
         if pad == Pad::B {
             // Fork-Seam: F-031 — putting it away calls a loading title off.
             self.watch_cancel_loading();
@@ -666,7 +670,13 @@ impl CollectionView {
             layer = layer.child(div().absolute().inset_0().flex().items_center().justify_center().children(centre));
             // Fork-Seam: F-033 — between two episodes, what was watched so far.
             let recap = if failed.is_none() { self.console.session.recap(&key).map(crate::fork::watch::end_card::recap) } else { None };
-            layer = layer.child(status_line(id, step, failed)).children(recap);
+            // And after days away, where the series was left.
+            let recap = match recap {
+                None if failed.is_none() => self.console.session.last_time(&key).and_then(crate::fork::watch::end_card::reminder),
+                recap => recap,
+            };
+            let counting = failed.is_none() && self.watch_counts_down();
+            layer = layer.child(status_line(id, step, failed)).children(counting.then(countdown_hints)).children(recap);
         }
 
         // In, then on leaving to black and out (worked out here, so the
@@ -706,6 +716,22 @@ impl CollectionView {
                 .into_any_element(),
         )
     }
+}
+
+/// Under the countdown to the next episode: what the buttons do.
+fn countdown_hints() -> Div {
+    let keys = look::glyphs() == heronite_data::console_theme::Glyphs::Keyboard;
+    let item = |button, label: &'static str| kit::hint_item(&hint(button, label), keys, 15., 8.).text_color(theme::white_a(0.72));
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom(u(44.))
+        .flex()
+        .justify_center()
+        .gap(u(28.))
+        .child(item(Btn::A, tr!("Play now")))
+        .child(item(Btn::B, tr!("Cancel")))
 }
 
 fn status_line(id: u64, step: SharedString, failed: Option<SharedString>) -> Div {

@@ -215,6 +215,9 @@ pub(super) struct WatchPlayback {
     series_pending: Option<String>,
     /// The next episode, counting down to start by itself.
     up_next: Option<UpNext>,
+    /// The sources of the episode after the one that plays, looked for before that
+    /// one ends.
+    ahead: Option<Ahead>,
     /// How many episodes started by themselves since the last press on Play.
     unattended: u32,
     /// The card of the grid on screen (the stills, Similar, Community) the pad
@@ -248,6 +251,16 @@ struct UpNext {
     key: String,
     video: String,
 }
+
+/// Sources found before they were asked for.
+struct Ahead {
+    next: UpNext,
+    streams: Vec<StreamChoice>,
+    at: std::time::Instant,
+}
+
+/// Older ones are asked for again.
+const AHEAD_KEEPS: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// How many sources one press on Play goes through before it says none opened.
 const SOURCES_PER_PLAY: u32 = 4;
@@ -443,6 +456,7 @@ enum StreamsState {
 /// What a playback's thread tells the view.
 enum Heard {
     Showing,
+    NearlyOver,
     Ended(Result<Played, anyhow::Error>),
 }
 
@@ -971,6 +985,15 @@ impl CollectionView {
         if !current {
             self.watch.playback.streams_nav.reset();
         }
+        // Found while the episode before it still played.
+        let ahead = self.watch.playback.ahead.take_if(|ahead| ahead.next.key == key && Some(&ahead.next.video) == video.as_ref());
+        if let Some(ahead) = ahead.filter(|ahead| ahead.at.elapsed() < AHEAD_KEEPS) {
+            self.watch.playback.item = Some(key.clone());
+            self.watch.playback.video = video.clone();
+            self.watch.playback.selected = 0;
+            self.watch_streams_arrived(&key, &video, Ok(ahead.streams), cx);
+            return;
+        }
         self.watch.playback.item = Some(key.clone());
         self.watch.playback.video = video.clone();
         self.watch.playback.state = StreamsState::Loading;
@@ -1108,9 +1131,11 @@ impl CollectionView {
             return false;
         }
         let next = UpNext { key: game.key.clone(), video: video.to_owned() };
+        // Before the sources: an answer that is there already would find no play held,
+        // and take the launch screen away.
+        self.watch.playback.up_next = Some(next.clone());
         // Found while it counts, so the episode starts when it ends.
         self.watch_ensure_streams(game, Some(video), cx);
-        self.watch.playback.up_next = Some(next.clone());
         let (game, label) = (game.clone(), label.to_owned());
         cx.spawn(async move |this, cx| {
             for left in (1..=UP_NEXT_SECONDS).rev() {
@@ -1141,6 +1166,69 @@ impl CollectionView {
         true
     }
 
+    /// Whether the next episode counts down to start.
+    pub(super) fn watch_counts_down(&self) -> bool {
+        self.watch.playback.up_next.is_some()
+    }
+
+    /// A during the countdown: the next episode starts now. `false` when none
+    /// counts down.
+    pub(super) fn watch_skip_countdown(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(next) = self.watch.playback.up_next.clone() else { return false };
+        let Some(game) = self.lib.as_ref().and_then(|lib| lib.get(&next.key)).cloned() else { return false };
+        self.watch.playback.up_next = None;
+        // Somebody is there.
+        self.watch.playback.unattended = 0;
+        self.watch_start_picked(&game, Some(&next.video), cx);
+        true
+    }
+
+    /// Looks for the sources of the episode after `video`, which is about to end,
+    /// when that one may start by itself. Nothing on screen changes: they are there
+    /// when the countdown asks for them.
+    fn watch_look_ahead(&mut self, key: &str, video: &str, cx: &mut Context<Self>) {
+        if !self.watch_may_go_on(key) {
+            return;
+        }
+        let Some(details) = self.watch_details(key) else { return };
+        let Some(game) = self.lib.as_ref().and_then(|lib| lib.get(key)).cloned() else { return };
+        let title_id = crate::fork::watch::sources::id(&game).to_owned();
+        let progress = heronite_watch::progress::local(&self.app_paths, &game.runner, &title_id);
+        let Some(next) = heronite_watch::continuing::follows(progress.as_ref(), &details, video) else { return };
+        let (app, provider, id) = (self.app_paths.clone(), game.runner.clone(), next.clone());
+        let next = UpNext { key: key.to_owned(), video: next };
+        cx.spawn(async move |this, cx| {
+            let search = cx
+                .background_spawn(async move { heronite_watch::playback::streams(&app, &provider, "series", &id, &title_id, &mut |_| {}) });
+            // A failure is not kept: the countdown asks again.
+            let Ok(streams) = search.await else { return };
+            if !streams.is_empty() {
+                let ahead = Ahead { next, streams, at: std::time::Instant::now() };
+                this.update(cx, |this, _| this.watch.playback.ahead = Some(ahead)).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Reads where the series was left, for the launch screen to say to a person
+    /// who comes back to it. The play does not wait for it.
+    fn watch_remind(&mut self, game: &CollectionGame, cx: &mut Context<Self>) {
+        let (app, provider) = (self.app_paths.clone(), game.runner.clone());
+        let (key, id) = (game.key.clone(), crate::fork::watch::sources::id(game).to_owned());
+        cx.spawn(async move |this, cx| {
+            let last = cx.background_spawn(async move { heronite_watch::ending::last_time(&app, &provider, &id) }).await;
+            this.update(cx, |this, cx| {
+                // Its picture may be up already.
+                if this.watch_is_loading(&key) {
+                    this.watch_reminds(&key, last);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// [`Self::watch_play_picked`] without its second-press meaning: what an
     /// answer that a press waited for calls.
     fn watch_start_picked(&mut self, game: &CollectionGame, video: Option<&str>, cx: &mut Context<Self>) {
@@ -1159,6 +1247,9 @@ impl CollectionView {
         if video.is_none() && crate::fork::watch::sources::kind(game) == "series" {
             self.watch_play_series(game, cx);
             return;
+        }
+        if video.is_some() {
+            self.watch_remind(game, cx);
         }
         let same = self.watch.playback.item.as_deref() == Some(game.key.as_str()) && self.watch.playback.video.as_deref() == video;
         match (same, &self.watch.playback.state) {
@@ -1849,6 +1940,7 @@ impl CollectionView {
             stream,
         };
         let (key, app_name, title) = (game.key.clone(), game.app_name.clone(), request.title.clone());
+        let playing = request.video_id.clone();
         let (tx, mut rx) = unbounded();
         // Listed, so a quit stops mpv and waits for the position to be saved.
         let job = crate::fork::watch::quit::running(stop.clone());
@@ -1859,6 +1951,7 @@ impl CollectionView {
                 let played = heronite_watch::playback::play(&app, &request, &stop, &mut |moment| {
                     let heard = match moment {
                         Moment::Showing => Heard::Showing,
+                        Moment::NearlyOver => Heard::NearlyOver,
                         Moment::Saved(outcome) => {
                             let ending = heronite_watch::ending::of(&app, &request, &outcome);
                             Heard::Ended(Ok((outcome, ending)))
@@ -1880,6 +1973,11 @@ impl CollectionView {
                 match heard {
                     Heard::Showing => {
                         this.update(cx, |this, cx| this.watch_showing(&key, true, cx)).ok();
+                    }
+                    Heard::NearlyOver => {
+                        if let Some(video) = &playing {
+                            this.update(cx, |this, cx| this.watch_look_ahead(&key, video, cx)).ok();
+                        }
                     }
                     Heard::Ended(ended) => {
                         result = Ok(ended);

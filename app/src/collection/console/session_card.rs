@@ -83,6 +83,8 @@ pub(super) struct SessionUi {
     /// The episode that ended last, for the screen the next one starts from
     /// (Fork-Seam: F-033).
     recap: Option<(Story, Instant)>,
+    /// Where the series that is starting was left (its key first).
+    last_time: Option<(String, heronite_watch::ending::LastTime)>,
 }
 
 impl SessionUi {
@@ -90,6 +92,11 @@ impl SessionUi {
     pub(super) fn recap(&self, key: &str) -> Option<&Story> {
         let (story, at) = self.recap.as_ref()?;
         (story.key == key && at.elapsed() < RECAP).then_some(story)
+    }
+
+    /// Where `key` was left, while it starts.
+    pub(super) fn last_time(&self, key: &str) -> Option<&heronite_watch::ending::LastTime> {
+        self.last_time.as_ref().filter(|(of, _)| of == key).map(|(_, last)| last)
     }
 }
 
@@ -136,8 +143,14 @@ impl CollectionView {
     /// Another title's picture is up: the card of the last one had its time.
     pub(in crate::collection) fn watch_end_card_done(&mut self) {
         let ui = &mut self.console.session;
+        ui.last_time = None;
         ui.pending.take_if(|ended| ended.story.is_some());
         ui.shown.take_if(|(card, _)| card.story.is_some());
+    }
+
+    /// The series `key` is starting: `last` is where it was left.
+    pub(in crate::collection) fn watch_reminds(&mut self, key: &str, last: Option<heronite_watch::ending::LastTime>) {
+        self.console.session.last_time = last.map(|last| (key.to_owned(), last));
     }
 
     /// The card's text for a session (`None` when the game is gone).

@@ -289,6 +289,11 @@ fn episode_after<'a>(record: Option<&MovieProgress>, episodes: &'a [Episode], vi
     order.into_iter().skip(last + 1).find(|episode| is_out(episode, now) && !watched(episode))
 }
 
+/// The episode that follows `video` once that is watched.
+pub fn follows(record: Option<&MovieProgress>, details: &TitleDetails, video: &str) -> Option<String> {
+    episode_after(record, &details.episodes, video, Utc::now()).map(|episode| episode.id.clone())
+}
+
 /// The episode a series' page opens on: the one left part-way, else the next one
 /// to watch, else the last one played.
 pub fn opens_on(record: &MovieProgress, details: &TitleDetails) -> Option<String> {

@@ -187,6 +187,14 @@ impl CollectionView {
         }
         self.ui.console_mode = on;
         self.save_ui();
+        // The app starts from the games' state, whichever space this was left in.
+        if self.space == crate::collection::Space::Watch {
+            let mut games = heronite_data::ui_state::UiState::load(&self.app_paths);
+            games.console_mode = on;
+            if let Err(err) = games.save(&self.app_paths) {
+                log::warn!("saving ui state: {err:#}");
+            }
+        }
         if on {
             self.mark_onboarding(crate::dialogs::onboarding::Step::Console);
             self.enter_console(go_fullscreen, window, cx);
