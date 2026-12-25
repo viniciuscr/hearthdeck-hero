@@ -124,7 +124,8 @@ pub fn words(story: &Story) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // By name: gpui has a `test` of its own.
+    use super::{figures, headline, insights, Ending};
 
     fn stopped() -> Ending {
         Ending { seconds: 1800, total_seconds: 1800, percent: Some(43), left_seconds: 2400, sittings: 1, streak: 1, ..Default::default() }
