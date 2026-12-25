@@ -167,6 +167,18 @@ const SEAMS: &[Seam] = &[
         why: "the grid's Watch filters, its own ordering (`watch_keys`) and its chips, which are the panel's rows",
     },
     Seam {
+        file: "app/src/collection/console/layouts/mod.rs",
+        register: &["F-008"],
+        sites: &["Fork-Seam: F-008", "self.open_my_list(&shelf.kind)", "crate::console::themes::active_space() == Space::Watch"],
+        why: "Watch counts titles, says where an empty page is set up, and opens My list from its row",
+    },
+    Seam {
+        file: "app/src/collection/console/sources.rs",
+        register: &["F-008", "F-024", "F-025"],
+        sites: &["Fork-Seam: F-008", "my_list::is_source(source)", "hide_placeholders"],
+        why: "My list's titles come from the person's file, and the other tabs can leave out what nothing here plays",
+    },
+    Seam {
         file: "app/src/collection/console/layouts/spotlight/mod.rs",
         register: &["F-012", "F-010"],
         sites: &["Fork-Seam: F-012", "played_line(self.space, g, self.console_last_played(g).as_deref(), true)", "watch_facts::store_line"],
