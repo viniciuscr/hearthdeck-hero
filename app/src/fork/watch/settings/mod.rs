@@ -12,7 +12,6 @@ use crate::collection::Space;
 use crate::console::layers::HasLayer;
 use crate::console::list::{Outcome, Row, Value};
 use crate::console::themes;
-use crate::fork::watch::prefs::default_theme as watch_default_theme;
 use crate::pages::settings::SettingsPage;
 use crate::pages::PageCtx;
 use crate::theme;
@@ -157,11 +156,7 @@ pub fn render(d: &mut SettingsPage, _window: &mut Window, cx: &mut Context<Setti
         tr!("Reset Watch theme"),
         true,
         cx.listener(|d, _, _, cx| {
-            themes::update_for(&d.ctx.app, Space::Watch, |prefs| {
-                prefs.theme = watch_default_theme();
-                prefs.based_on = crate::fork::watch::prefs::base_id().into();
-                prefs.last_tab = 0;
-            });
+            themes::update_for(&d.ctx.app, Space::Watch, crate::fork::watch::prefs::reset);
             cx.notify();
         }),
     );
@@ -2451,12 +2446,7 @@ pub(crate) fn console_apply(d: &mut SettingsPage, outcome: Outcome, _window: &mu
     };
     match outcome {
         Outcome::Activate(id) if id.as_ref() == "watch-reset" => {
-            themes::update_for(&d.ctx.app, Space::Watch, |prefs| {
-                prefs.theme = watch_default_theme();
-                super::page_config::on_theme_taken(prefs);
-                prefs.based_on = crate::fork::watch::prefs::base_id().into();
-                prefs.last_tab = 0;
-            });
+            themes::update_for(&d.ctx.app, Space::Watch, crate::fork::watch::prefs::reset);
             cx.notify();
         }
         // The page's own choice: the space's file only, never the Games one.

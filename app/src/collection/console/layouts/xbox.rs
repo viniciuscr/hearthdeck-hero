@@ -202,7 +202,19 @@ impl CollectionView {
             tiles = tiles.child(tile.on_pads(super::shelf_click(at, &levels, 0, i)));
         }
         let tiles = tiles.child(row.driver());
-        let home = div().flex_none().relative().h(u(m.home)).child(tiles);
+        // Fork-Seam: F-008 — the Watch home's row says which one it is.
+        let lead = self.home_lead_title(&spec.source).map(|(title, total)| {
+            div()
+                .absolute()
+                .left(u(SIDE))
+                .top(u(m.row_top - PAD - CAPTION))
+                .h(u(CAPTION))
+                .flex()
+                .items_end()
+                .text_color(theme::text_primary())
+                .child(shelf_heading(&title, Some(total), 17.))
+        });
+        let home = div().flex_none().relative().h(u(m.home)).children(lead).child(tiles);
 
         // The shelves.
         let mut screen_col = div()

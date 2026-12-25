@@ -453,6 +453,13 @@ impl CollectionView {
         leads(self.space, source).then(|| self.cached_shelves(source).first().map(|shelf| shelf.keys.clone()).unwrap_or_default())
     }
 
+    /// The name of the row [`Self::home_lead`] hands over, and how many it holds:
+    /// the layout draws the covers, so it has to say which row they are.
+    pub(super) fn home_lead_title(&self, source: &str) -> Option<(SharedString, usize)> {
+        let shelves = leads(self.space, source).then(|| self.cached_shelves(source))?;
+        shelves.first().map(|shelf| (shelf.title.clone(), shelf.total))
+    }
+
     /// The rows under a layout's main row: the one it already shows is left out.
     pub(super) fn shelves_under_lead(&self, source: &str) -> Vec<Shelf> {
         self.cached_shelves(source).iter().skip(usize::from(leads(self.space, source))).cloned().collect()

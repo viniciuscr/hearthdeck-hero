@@ -60,6 +60,15 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
         run: cargo test --workspace --no-fail-fast
+      # The app as this commit draws it, to look at a change without building it
+      # or releasing it. Not a release: unoptimised, and without the app's keys.
+      - name: Build the app to look at
+        run: cargo build -p heronite
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-to-look-at
+          path: target/debug/hearthdeck-hero
+          retention-days: 3
       # Providers are cargo features, so the default build alone never proves
       # the facade's wiring: check both ends of the matrix.
       - name: Watch provider features

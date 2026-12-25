@@ -32,6 +32,8 @@ const SHELF_TOP: f32 = 24.;
 /// How far the shelves' shade takes to come in under the top bar, design px.
 const DEEP_FADE: f32 = 120.;
 const BLOCK_GAP: f32 = 46.;
+/// How much further up the block sits when the main row has a name of its own.
+const LEAD: f32 = 20.;
 pub(super) const LOGO: (f32, f32) = (720., 210.);
 const LOGO_GAP: f32 = 8.;
 /// The name's quiet line in the logo's place (no logo).
@@ -439,6 +441,10 @@ impl CollectionView {
             nav.row.jump(Goal::Offset(row_offset(index, tw, side, view, current) * k));
         }
 
+        // Fork-Seam: F-008 — on the Watch home the main row is one of the page's
+        // rows, so it says which one.
+        let lead = self.home_lead_title(&spec.source);
+        let lead_h = if lead.is_some() { LEAD } else { 0. };
         // The main row: one scrolling line of covers, the ones out of sight empty boxes.
         let seen = super::in_sight(glide.handle().offset().x, tw + GAP, width);
         let mut row = div()
@@ -464,14 +470,14 @@ impl CollectionView {
         let row = motion::spring(("cinema-main-row", tab), row, motion::SOFT, deep, |d, k| d.opacity(1. - k.clamp(0., 1.)));
 
         // The game's block, and its achievements on the right, while the focus rests on the main row.
-        let block_bottom = body_h - geo.row_top + BLOCK_GAP - RING_ROOM;
+        let block_bottom = body_h - geo.row_top + BLOCK_GAP - RING_ROOM + lead_h;
         let mut over = div().absolute().left_0().right_0().top_0().h(u(body_h));
         if let (Some(g), false, false) = (game.as_ref(), moving, deep) {
             let id = format!("cinema-{tab}-{}-{returns}", all[index]);
             let block_w = (vw * 0.5).clamp(520., 900.);
             // The logo takes what is left over the facts and the genres, so a
             // larger interface scale does not push it up under the top bar.
-            let room = block_top_room(geo.row_top);
+            let room = block_top_room(geo.row_top) - lead_h;
             let block = self.cinema_block(g, &id, LOGO_SLIDE, block_w, room.clamp(48., LOGO.1), window);
             let shade_h = FACTS_H + GENRES_H + 130.;
             over = over
@@ -495,6 +501,17 @@ impl CollectionView {
         // The shelves under it, quieter: smaller covers, the focused one bright.
         let (sw, sh) = (geo.shelf_w, geo.shelf_h);
         let mut content = div().relative().w_full().h(u(geo.total)).child(row);
+        if let Some((title, total)) = lead {
+            let label = div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(u(geo.row_top + RING_ROOM - LABEL_H - 10.))
+                .h(u(LABEL_H))
+                .child(shelf_title(&title, total, side));
+            content = content
+                .child(motion::spring(("cinema-main-title", tab), label, motion::SOFT, deep, |d, k| d.opacity(1. - k.clamp(0., 1.))));
+        }
         for (si, shelf) in shelves.iter().enumerate() {
             let lv = si + 1;
             let top = geo.shelf_top(si);

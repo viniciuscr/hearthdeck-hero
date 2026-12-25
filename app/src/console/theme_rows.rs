@@ -107,7 +107,8 @@ pub fn find_theme(key: &str, data: &Data) -> Option<ConsoleTheme> {
     if let Some(id) = key.strip_prefix(PACKAGE) {
         return data.installed.iter().find(|l| l.theme.id == id).map(|l| l.theme.clone());
     }
-    presets::by_id(key).or_else(|| data.saved.iter().find(|t| t.id == key).cloned())
+    // Fork-Seam: F-008 — Watch has a theme of its own beside upstream's.
+    crate::fork::watch::prefs::preset(key).or_else(|| data.saved.iter().find(|t| t.id == key).cloned())
 }
 
 pub struct Ctx<'a> {
@@ -309,9 +310,7 @@ fn structure(mut theme: ConsoleTheme) -> ConsoleTheme {
 
 /// The preset, installed or saved theme the prefs started from (`None` once it was deleted or uninstalled).
 pub fn base_theme(prefs: &ConsolePrefs, data: &Data) -> Option<ConsoleTheme> {
-    // Fork-Seam: F-008 — Watch starts from Classic, which upstream no longer
-    // lists among the offered presets.
-    crate::fork::watch::prefs::preset(&prefs.based_on).or_else(|| find_theme(&prefs.based_on, data))
+    find_theme(&prefs.based_on, data)
 }
 
 /// The saved theme the prefs are based on, when there is one.
@@ -321,7 +320,7 @@ pub fn based_on_saved<'a>(prefs: &ConsolePrefs, saved: &'a [ConsoleTheme]) -> Op
 
 /// Built-in themes, then the installed ones, then the saved ones, as `(key, name)` ([`find_theme`]).
 pub fn theme_list(data: &Data) -> Vec<(String, String)> {
-    presets::all()
+    crate::fork::watch::prefs::built_in(data.space)
         .into_iter()
         .map(|t| (t.id.clone(), tr(&t.name).to_string()))
         .chain(data.installed.iter().map(|l| (package_key(l), l.theme.name.clone())))
@@ -336,7 +335,7 @@ fn theme_rows(cx: &Ctx) -> Vec<Row> {
     let current = list.iter().position(|(id, _)| *id == p.based_on).filter(|_| !edited);
     let mut names: Vec<SharedString> = list.iter().map(|(_, n)| SharedString::from(n.clone())).collect();
     if current.is_none() {
-        names.push(tr!("Customised").into());
+        names.push(crate::fork::watch::theme_rows::changed_name(cx.data.space, base_theme(p, cx.data).as_ref()).into());
     }
     let index = current.unwrap_or(names.len() - 1);
     let mut v = vec![Row::choice("theme.use", tr!("Theme"), names, index).desc(theme_note(p, cx.data, edited))];
@@ -351,7 +350,7 @@ fn theme_rows(cx: &Ctx) -> Vec<Row> {
     }
     v.push(Row::action("theme.export", tr!("Export to a file…")).icon(Icon::OpenInNew));
     v.push(Row::action("theme.import", tr!("Import from a file…")).icon(Icon::Download));
-    let default = presets::default_theme();
+    let default = crate::fork::watch::prefs::reset_theme(cx.data.space);
     v.push(Row::action("theme.reset", tr!("Back to {name}", name = tr(&default.name))).icon(Icon::History));
     v
 }

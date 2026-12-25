@@ -762,9 +762,9 @@ the rules that apply while building it.
 > Consequences, all intended: a preset's layouts reach Watch (Living room's
 > **Series X** home is a Series X screen there), a theme taken in Watch keeps
 > **one** tab of everything — its home — so Classic's Library grid does not
-> follow it (Revision 2026-11-28), a fresh Watch starts from **Classic**
-> with `basedOn: "classic"` (so the Theme row names it instead of reading
-> "Customised"), and Customize → **Tabs**, **Shelves** and **Hero** are editable
+> follow it (Revision 2026-11-28), a fresh Watch starts from
+> **Hearthdeck**, the space's own theme (upstream's base under a name the
+> Theme row can show), and Customize → **Tabs**, **Shelves** and **Hero** are editable
 > in Watch while **Menu** and **Game page** stay locked (their entries and
 > styles are the games').
 >

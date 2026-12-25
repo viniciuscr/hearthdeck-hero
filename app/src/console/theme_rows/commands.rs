@@ -218,6 +218,7 @@ fn apply(prefs: &mut ConsolePrefs, cmd: &Command, data: &Data) {
                 taken(prefs, data.space);
             }
         }
+        ("theme.reset", Arg::Press) if data.space == crate::collection::Space::Watch => crate::fork::watch::prefs::reset(prefs),
         ("theme.reset", Arg::Press) => {
             prefs.theme = crate::fork::watch::space_theme::present(presets::default_theme(), data.space);
             prefs.based_on = presets::DEFAULT.into();

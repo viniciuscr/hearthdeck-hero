@@ -212,8 +212,9 @@ F-015, F-016; `app/src/fork/watch/space_theme.rs`):
   renamed "Watch"; Games keeps the shell's own space switch. It is
   idempotent, so a person's own tab edits survive a restart.
 - The tab ceiling is six (upstream: four), because the Watch home, movies,
-  series and shelf already fill four. **Classic** is the base the Watch space
-  starts from, not an offered preset.
+  series and shelf already fill four. Watch starts from
+  **Hearthdeck**, a theme of its own (upstream's base under our name): the
+  picker lists it first, and every reset goes back to it.
 - A theme cannot tell which space will use it; the engine adapts it.
 - The five game-page styles (`classic`, `hero`, `tabs`, `sheet`, `showcase`)
   belong to the games' detail page and the editor locks that row in Watch.

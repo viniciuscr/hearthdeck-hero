@@ -151,8 +151,14 @@ const SEAMS: &[Seam] = &[
     Seam {
         file: "app/src/collection/console/layouts/cinema.rs",
         register: &["F-008", "F-016"],
-        sites: &["Fork-Seam: F-008", "watched_or_played(self.space, &time)"],
-        why: "the page's facts say watched, not played",
+        sites: &["Fork-Seam: F-008", "watched_or_played(self.space, &time)", "self.home_lead_title(&spec.source)"],
+        why: "the page's facts say watched, not played, and the Watch home's main row says which one it is",
+    },
+    Seam {
+        file: "app/src/collection/console/layouts/xbox.rs",
+        register: &["F-008"],
+        sites: &["Fork-Seam: F-008", "self.home_lead_title(&spec.source)"],
+        why: "the Watch home's main row is one of the page's rows, and says which",
     },
     Seam {
         file: "app/src/collection/console/filters.rs",
@@ -205,8 +211,8 @@ const SEAMS: &[Seam] = &[
     Seam {
         file: "app/src/console/theme_rows.rs",
         register: &["F-008", "F-016"],
-        sites: &["Fork-Seam: F-008", "crate::fork::watch::prefs::preset(&prefs.based_on)"],
-        why: "Watch starts from Classic, which upstream no longer offers as a theme",
+        sites: &["Fork-Seam: F-008", "crate::fork::watch::prefs::preset(key)", "crate::fork::watch::prefs::built_in(data.space)"],
+        why: "Watch has a theme of its own, which the picker lists first and the reset goes back to",
     },
     Seam {
         file: "app/src/pages/settings/console/mod.rs",
