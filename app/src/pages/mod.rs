@@ -8,6 +8,7 @@ pub mod epic;
 pub mod ext_page;
 pub mod methods;
 pub mod settings;
+pub mod shelf;
 pub mod side_nav;
 pub mod software;
 pub mod stats;
@@ -25,7 +26,7 @@ use heronite_i18n::tr;
 
 use crate::icons::Icon;
 use crate::theme;
-use crate::ui::controls::{close_button, help_text, page_heading, CAPTION_H};
+use crate::ui::controls::{close_button, help_text, page_heading};
 use crate::ui::{glass, icon};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -232,6 +233,8 @@ pub enum PageEvent {
     RestoreRemoved,
     OpenStores,
     ShowGame(String),
+    /// The Collection with only the games of a page's shelf.
+    ShowGames(shelf::Of),
     Play(String),
     Uninstall(String),
     ResetPanelWidths,
@@ -391,11 +394,25 @@ pub fn caption_with(text: impl Into<SharedString>, action: impl IntoElement) -> 
         .items_center()
         .justify_between()
         .gap(px(12.))
-        .h(px(CAPTION_H))
         .mt(px(14.))
-        .mb(px(6.))
-        .child(div().mx(px(6.)).text_size(px(12.)).line_height(px(CAPTION_H)).text_color(theme::text_muted()).child(text.into()))
+        .mb(px(8.))
+        .child(crate::ui::controls::caption(text).mt_0().mb_0())
         .child(action)
+}
+
+/// A caption with a button at its end: as tall as the button, and clear of
+/// the card under it ([`caption_with`] is for a line of text).
+pub fn caption_button(text: impl Into<SharedString>, button: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .mt(px(14.))
+        .mb(px(10.))
+        .child(crate::ui::controls::caption(text).mt_0().mb_0())
+        .child(button)
 }
 
 /// Empty / info row inside a card.

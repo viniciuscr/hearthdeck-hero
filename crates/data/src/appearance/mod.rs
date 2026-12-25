@@ -208,6 +208,8 @@ pub struct Appearance {
     /// What shows behind the Collection while no game is selected.
     pub home_background: HomeBackground,
     pub animated_backgrounds: bool,
+    /// Covers that are a video or an animated picture play.
+    pub animated_covers: bool,
     pub motion: Motion,
     pub start_view: StartView,
     pub open_with_game: bool,
@@ -258,6 +260,7 @@ impl Appearance {
         background_slideshow: false,
         home_background: HomeBackground::DEFAULT,
         animated_backgrounds: false,
+        animated_covers: false,
         motion: Motion::DEFAULT,
         start_view: StartView::DEFAULT,
         open_with_game: true,
@@ -368,6 +371,7 @@ impl Appearance {
             background_slideshow: flag("backgroundSlideshow", d.background_slideshow),
             home_background: name("homeBackground").and_then(HomeBackground::parse).unwrap_or_default(),
             animated_backgrounds: flag("animatedBackgrounds", d.animated_backgrounds),
+            animated_covers: flag("animatedCovers", d.animated_covers),
             motion: name("motion").and_then(Motion::parse).unwrap_or_default(),
             start_view: name("startView").and_then(StartView::parse).unwrap_or_default(),
             open_with_game: flag("openWithGame", d.open_with_game),
@@ -413,6 +417,7 @@ impl Appearance {
             "backgroundSlideshow": self.background_slideshow,
             "homeBackground": self.home_background.as_str(),
             "animatedBackgrounds": self.animated_backgrounds,
+            "animatedCovers": self.animated_covers,
             "motion": self.motion.as_str(),
             "startView": self.start_view.as_str(),
             "openWithGame": self.open_with_game,
@@ -520,12 +525,13 @@ mod tests {
             background_slideshow: true,
             home_background: HomeBackground::RandomScreenshot,
             animated_backgrounds: true,
+            animated_covers: true,
             motion: Motion::Reduced,
             start_view: StartView::Grid,
             open_with_game: false,
             auto_view: AutoView { on: true, width: 1600. },
             quick_toolbar_controls: true,
-            tab_style: TabStyle::Icons,
+            tab_style: TabStyle::Labels,
             sections: Sections::DEFAULT.moved(Section::Related, -10).toggled(Section::Timeline).toggled(Section::Media),
             dlc_view: DlcView::Card,
         };
@@ -535,13 +541,15 @@ mod tests {
         assert_eq!(on_disk["future"], json!([1]));
         assert_eq!(on_disk["interfaceMode"], "solid");
         assert_eq!(on_disk["animatedBackgrounds"], true);
+        assert_eq!(on_disk["animatedCovers"], true);
         const { assert!(!Appearance::DEFAULT.animated_backgrounds, "off unless turned on") };
+        const { assert!(!Appearance::DEFAULT.animated_covers, "off unless turned on") };
         assert_eq!(on_disk["interfaceSolidTint"], "midnight");
         assert_eq!(on_disk["interfaceSolidTintLight"], "frost");
         assert_eq!(on_disk["theme"], "system");
         assert_eq!(on_disk["customPalette"]["accent"], "#010203");
         assert_eq!(on_disk["homeBackground"], "random-screenshot");
-        assert_eq!(on_disk["tabStyle"], "icons");
+        assert_eq!(on_disk["tabStyle"], "labels");
         assert_eq!(on_disk["openWithGame"], false);
         assert_eq!(on_disk["interfaceSolidColour"], "#280a14");
         assert_eq!(on_disk["interfaceSolidColourLight"], Value::Null);

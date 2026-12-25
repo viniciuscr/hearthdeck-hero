@@ -126,7 +126,7 @@ fn caption(g: &CollectionGame, sort: SortMode, o: &Organize, locale: DateLocale)
 fn chosen_caption(g: &CollectionGame, lib: &Library, ui: &UiState, o: &Organize, space: crate::collection::Space) -> Option<Caption> {
     let watch = space == crate::collection::Space::Watch;
     match theme::appearance().cover_label {
-        CoverLabel::Auto => caption(g, ui.sort, o, lib.date_locale),
+        CoverLabel::Auto => caption(g, ui.sort, o, DateLocale::current()),
         CoverLabel::Playtime | CoverLabel::Title | CoverLabel::Nothing => None,
         CoverLabel::LastPlayed => Some(match g.last_played.as_deref().and_then(days_since) {
             Some(days) => Caption { icon: Icon::History, text: days_ago(days).into(), muted: false, rating: None, tint: None },

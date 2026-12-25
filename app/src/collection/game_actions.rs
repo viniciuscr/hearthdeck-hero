@@ -286,7 +286,7 @@ impl CollectionView {
                 A::Mods,
                 "mods",
                 tr!("Mods"),
-                Icon::Extension,
+                Icon::AutoAwesome,
                 "mod mods nexus thunderstore plugin plugins fomod load order modificacoes complementos",
             ));
         }

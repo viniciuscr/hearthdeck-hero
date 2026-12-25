@@ -48,6 +48,7 @@ pub(super) enum Act {
     Path(&'static str, bool, SharedString),
     Do(Run),
     Sandbox(Option<heronite_launch::sandbox::Exception>),
+    SandboxSystemHome,
     /// A row of the host's: it does what the row says.
     Host,
 }
@@ -339,7 +340,7 @@ impl SettingsPanel {
 
     fn c_global(&self, view: GlobalView, cx: &App) -> Vec<Item> {
         match view {
-            GlobalView::General => self.c_general(cx),
+            GlobalView::General | GlobalView::Folders | GlobalView::GameBehaviour | GlobalView::Wine => self.c_general(cx),
             GlobalView::Downloads => self.c_downloads(cx),
             GlobalView::Advanced => vec![self.c_toggle(
                 "disableLogs",
@@ -1183,6 +1184,7 @@ impl PadTarget for SettingsPanel {
             Outcome::Changed(id, value) => match (act(&id), value) {
                 (Act::Toggle(key, default), _) => self.toggle(key, default, cx),
                 (Act::Sandbox(e), _) => self.toggle_sandbox(e, cx),
+                (Act::SandboxSystemHome, _) => self.toggle_system_home(cx),
                 (Act::GsToggle(field), _) => {
                     let now = self.gs_flag(field);
                     self.set_gamescope(field, Value::Bool(!now), cx);

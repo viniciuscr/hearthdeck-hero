@@ -1,6 +1,6 @@
 //! Interface language. The English text is the key: `tr!("Play")` is "Play"
 //! in English and its entry in `locales/<lang>/*.json` in the other languages
-//! (`pt-BR`, `es`, `de`, `fr`, `zh-CN`, `ru`, `tr`, `pl`; English again when there is none, so nothing
+//! (`pt-BR`, `es`, `de`, `fr`, `zh-CN`, `ru`, `tr`, `ja`, `pl`; English again when there is none, so nothing
 //! ever shows up empty).
 //!
 //! - `tr!("Play")` gives a `&'static str`;
@@ -33,15 +33,16 @@ pub enum Lang {
     ZhCn,
     Ru,
     Tr,
+    Ja,
     Pl,
 }
 
 impl Lang {
-    pub const ALL: [Lang; 9] = [Lang::En, Lang::PtBr, Lang::Es, Lang::De, Lang::Fr, Lang::ZhCn, Lang::Ru, Lang::Tr, Lang::Pl];
+    pub const ALL: [Lang; 10] = [Lang::En, Lang::PtBr, Lang::Es, Lang::De, Lang::Fr, Lang::ZhCn, Lang::Ru, Lang::Tr, Lang::Ja, Lang::Pl];
     /// The languages with a `locales/` folder.
-    pub const TRANSLATED: [Lang; 8] = [Lang::PtBr, Lang::Es, Lang::De, Lang::Fr, Lang::ZhCn, Lang::Ru, Lang::Tr, Lang::Pl];
+    pub const TRANSLATED: [Lang; 9] = [Lang::PtBr, Lang::Es, Lang::De, Lang::Fr, Lang::ZhCn, Lang::Ru, Lang::Tr, Lang::Ja, Lang::Pl];
     /// The languages the completeness gate requires: every key translated.
-    /// fr, zh-CN, ru, tr and pl are upstream's files as they are: the fork's own
+    /// fr, zh-CN, ru, tr, ja and pl are upstream's files as they are: the fork's own
     /// strings are not translated into them and fall back to English
     /// (`docs/FORK.md` F-020).
     pub const COMPLETE: [Lang; 3] = [Lang::PtBr, Lang::Es, Lang::De];
@@ -57,6 +58,7 @@ impl Lang {
             Lang::ZhCn => "zh-CN",
             Lang::Ru => "ru",
             Lang::Tr => "tr",
+            Lang::Ja => "ja",
             Lang::Pl => "pl",
         }
     }
@@ -72,6 +74,7 @@ impl Lang {
             Lang::ZhCn => "简体中文",
             Lang::Ru => "Русский",
             Lang::Tr => "Türkçe",
+            Lang::Ja => "日本語",
             Lang::Pl => "Polski",
         }
     }
@@ -79,7 +82,7 @@ impl Lang {
     /// A language or locale code (`pt-BR`, `pt_BR.UTF-8`, `en_US`, `es_MX`,
     /// `de_AT`...); any Portuguese is Brazilian Portuguese, any Spanish the
     /// neutral `es`, any German `de`, any French `fr`, any Chinese `zh-CN`,
-    /// any Russian `ru`, any Turkish `tr` and any Polish `pl`.
+    /// any Russian `ru`, any Turkish `tr`, Japanese `ja` or Polish `pl`.
     pub fn parse(code: &str) -> Option<Lang> {
         let base = code.trim().split(['.', '@']).next().unwrap_or("");
         let lang = base.split(['_', '-']).next().unwrap_or("").to_ascii_lowercase();
@@ -92,6 +95,7 @@ impl Lang {
             "zh" => Some(Lang::ZhCn),
             "ru" => Some(Lang::Ru),
             "tr" => Some(Lang::Tr),
+            "ja" => Some(Lang::Ja),
             "pl" => Some(Lang::Pl),
             _ => None,
         }
@@ -106,7 +110,8 @@ impl Lang {
             5 => Lang::ZhCn,
             6 => Lang::Ru,
             7 => Lang::Tr,
-            8 => Lang::Pl,
+            8 => Lang::Ja,
+            9 => Lang::Pl,
             _ => Lang::En,
         }
     }
@@ -115,13 +120,13 @@ impl Lang {
     /// (German capitalizes them, like English).
     pub fn lowercase_names(self) -> bool {
         // Chinese has no letter case: either answer is a no-op there.
-        matches!(self, Lang::PtBr | Lang::Es | Lang::Fr | Lang::ZhCn | Lang::Ru | Lang::Pl)
+        matches!(self, Lang::PtBr | Lang::Es | Lang::Fr | Lang::ZhCn | Lang::Ru | Lang::Ja | Lang::Pl)
     }
 
     /// Decimal separator (`1.5` / `1,5`).
     pub fn decimal_separator(self) -> char {
         match self {
-            Lang::En | Lang::ZhCn => '.',
+            Lang::En | Lang::ZhCn | Lang::Ja => '.',
             Lang::PtBr | Lang::Es | Lang::De | Lang::Fr | Lang::Ru | Lang::Tr | Lang::Pl => ',',
         }
     }
@@ -279,6 +284,7 @@ fn translations(lang: Lang) -> Option<&'static HashMap<String, String>> {
     static ZH_CN_MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
     static RU_MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
     static TR_MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
+    static JA_MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
     static PL_MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
     let cell = match lang {
         Lang::En => return None,
@@ -289,6 +295,7 @@ fn translations(lang: Lang) -> Option<&'static HashMap<String, String>> {
         Lang::ZhCn => &ZH_CN_MAP,
         Lang::Ru => &RU_MAP,
         Lang::Tr => &TR_MAP,
+        Lang::Ja => &JA_MAP,
         Lang::Pl => &PL_MAP,
     };
     Some(cell.get_or_init(|| {
@@ -347,6 +354,7 @@ pub fn embedded_files(lang: Lang) -> &'static [(&'static str, &'static str)] {
         Lang::ZhCn => ZH_CN,
         Lang::Ru => RU,
         Lang::Tr => TR,
+        Lang::Ja => JA,
         Lang::Pl => PL,
     }
 }
@@ -578,7 +586,7 @@ pub fn grouped_number(v: &serde_json::Number) -> String {
 
 fn grouped_text(text: &str, lang: Lang) -> String {
     let sep = match lang {
-        Lang::En | Lang::ZhCn => ',',
+        Lang::En | Lang::ZhCn | Lang::Ja => ',',
         Lang::PtBr | Lang::Es | Lang::De | Lang::Tr => '.',
         Lang::Fr | Lang::Ru | Lang::Pl => '\u{202f}',
     };
@@ -756,7 +764,9 @@ mod tests {
         assert_eq!(Lang::parse("FR_ci"), Some(Lang::Fr));
         assert_eq!(Lang::parse("tr_TR.UTF-8"), Some(Lang::Tr));
         assert_eq!(Lang::Tr.native_name(), "Türkçe");
-        assert_eq!(Lang::parse("ja_JP"), None);
+        assert_eq!(Lang::parse("ja_JP"), Some(Lang::Ja));
+        assert_eq!(Lang::parse("ja-JP"), Some(Lang::Ja));
+        assert_eq!(Lang::Ja.native_name(), "日本語");
         assert_eq!(Lang::parse("C"), None);
         assert_eq!(Preference::parse("pt-BR"), Preference::Fixed(Lang::PtBr));
         assert_eq!(Preference::parse("fr"), Preference::Fixed(Lang::Fr));
@@ -775,7 +785,7 @@ mod tests {
         assert_eq!(lang_from_env(env(&[("LANG", "pt_BR.UTF-8")])), Lang::PtBr);
         assert_eq!(lang_from_env(env(&[("LANG", "pt_BR.UTF-8"), ("LC_MESSAGES", "en_US.UTF-8")])), Lang::En);
         assert_eq!(lang_from_env(env(&[("LANG", "en_US.UTF-8"), ("LC_ALL", "pt_BR.UTF-8")])), Lang::PtBr);
-        assert_eq!(lang_from_env(env(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "ja:pt_BR:en")])), Lang::PtBr);
+        assert_eq!(lang_from_env(env(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "ja:pt_BR:en")])), Lang::Ja);
         assert_eq!(lang_from_env(env(&[("LANG", "C.UTF-8"), ("LANGUAGE", "pt_BR")])), Lang::En);
         assert_eq!(lang_from_env(env(&[("LANG", "fr_FR.UTF-8")])), Lang::Fr);
         assert_eq!(lang_from_env(env(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "fr:es:en")])), Lang::Fr);
@@ -784,7 +794,8 @@ mod tests {
         assert_eq!(lang_from_env(env(&[("LANG", "de_DE.UTF-8")])), Lang::De);
         assert_eq!(lang_from_env(env(&[("LANG", "es_AR.UTF-8")])), Lang::Es);
         assert_eq!(lang_from_env(env(&[("LANG", "tr_TR.UTF-8")])), Lang::Tr);
-        assert_eq!(lang_from_env(env(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "ja:es:en")])), Lang::Es);
+        assert_eq!(lang_from_env(env(&[("LANG", "ja_JP.UTF-8")])), Lang::Ja);
+        assert_eq!(lang_from_env(env(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "ja:es:en")])), Lang::Ja);
         assert_eq!(lang_from_env(env(&[("LANG", ""), ("LC_ALL", "")])), Lang::En);
     }
 
@@ -850,6 +861,11 @@ mod tests {
         assert_eq!(decimal(1.5, 1), "1,5");
         assert_eq!(grouped(12345), "12.345");
         assert!(Lang::Tr.clock_24h());
+        set(Lang::Ja);
+        assert_eq!(current(), Lang::Ja);
+        assert_eq!(decimal(1.5, 1), "1.5");
+        assert_eq!(grouped(12345), "12,345");
+        assert!(Lang::Ja.clock_24h());
         set(Lang::En);
     }
 

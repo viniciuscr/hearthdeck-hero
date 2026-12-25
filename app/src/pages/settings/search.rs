@@ -2,23 +2,21 @@ use heronite_data::fuzzy;
 use heronite_i18n::tr;
 use heronite_metadata::sources::builtin_descriptors;
 
-use super::Section;
-use crate::dialogs::settings_panel::logic::Section as Tab;
+use super::{Section, Topic};
+use crate::dialogs::settings_panel::logic::{default_sections, Section as Tab};
 use crate::overlay::labels;
 
 const SHOWN: usize = 3;
 
-const INDEX: &[(Section, &[&str])] = &[
+/// A setting belongs to one tab. Search and the tab strip use the same order.
+pub(super) const TOPICS: &[(Section, Topic, &[&str])] = &[
     (
         Section::General,
+        Topic::App,
         &[
             "Language and region",
             "Interface language",
             "Time format",
-            "Folders",
-            "Default install folder",
-            "Folder for new Wine prefixes",
-            "Steam folder",
             "Startup",
             "Start with the system",
             "Start minimized",
@@ -28,6 +26,13 @@ const INDEX: &[(Section, &[&str])] = &[
             "Hide the tray icon",
             "Window",
             "Open the window on",
+        ],
+    ),
+    (Section::General, Topic::Paths, &["Folders", "Default install folder", "Folder for new Wine prefixes", "Steam folder"]),
+    (
+        Section::General,
+        Topic::Games,
+        &[
             "When a game starts and ends",
             "Minimize when a game starts",
             "Stay hidden when a shortcut starts a game",
@@ -39,6 +44,12 @@ const INDEX: &[(Section, &[&str])] = &[
             "Add desktop shortcuts automatically",
             "Add games to start menu automatically",
             "Add games to Steam automatically",
+        ],
+    ),
+    (
+        Section::General,
+        Topic::Wine,
+        &[
             "Wine and Proton",
             "Offer Valve's Proton builds",
             "Download GE-Proton into Steam",
@@ -46,22 +57,37 @@ const INDEX: &[(Section, &[&str])] = &[
             "Other Wine and Proton builds",
         ],
     ),
+    (Section::Appearance, Topic::Theme, &["Profiles", "Colour", "Theme", "Panels", "Accent colour", "High contrast"]),
     (
         Section::Appearance,
+        Topic::Layout,
         &[
-            "Profiles",
-            "Colour",
-            "Theme",
-            "Panels",
-            "Accent colour",
-            "High contrast",
-            "Behind the Collection",
-            "Use the game artwork as page background",
-            "Picture",
-            "Animated backgrounds",
+            "Layout",
+            "Quick toolbar controls",
+            "Top bar tabs",
+            "Open the Collection in",
+            "Open with the last game selected",
+            "Switch with the window's width",
+            "Panel widths",
+            "Game sections",
+            "Store media",
+            "Autoplay trailers",
+            "Video cache",
+        ],
+    ),
+    (
+        Section::Appearance,
+        Topic::Art,
+        &["Behind the Collection", "Use the game artwork as page background", "Picture", "Animated backgrounds"],
+    ),
+    (
+        Section::Appearance,
+        Topic::Covers,
+        &[
             "Covers",
             "Cover aspect",
             "Cover fit",
+            "Animated covers",
             "Show uninstalled games in grey",
             "Corners",
             "Under the cover",
@@ -72,24 +98,71 @@ const INDEX: &[(Section, &[&str])] = &[
             "Under the pointer",
             "Categories on covers",
             "Show categories on covers",
-            "Text and motion",
-            "Zoom",
-            "Follow the system",
-            "Font",
-            "Density",
-            "Animations",
-            "Layout",
-            "Quick toolbar controls",
-            "Top bar tabs",
-            "Open the Collection in",
-            "Switch with the window's width",
-            "Panel widths",
-            "Game sections",
-            "Store media",
-            "Autoplay trailers",
-            "Video cache",
         ],
     ),
+    (Section::Appearance, Topic::Reading, &["Text and motion", "Zoom", "Follow the system", "Font", "Density", "Animations"]),
+    (
+        Section::Achievements,
+        Topic::Stores,
+        &[
+            "Turn on achievements",
+            "Steam",
+            "Read from this PC's Steam",
+            "Steam Web API key (optional)",
+            "Check Steam games while they run",
+            "GOG",
+            "Unlock GOG achievements while you play",
+            "Epic Games",
+            "Check Epic games while they run",
+        ],
+    ),
+    (
+        Section::Achievements,
+        Topic::Emulators,
+        &["RetroAchievements", "Sign the emulators in too", "Hardcore mode in the emulators", "Web API key"],
+    ),
+    (
+        Section::Achievements,
+        Topic::Files,
+        &["Game files", "Read achievements from game files", "Emulator trophies", "Read trophies from emulators"],
+    ),
+    (
+        Section::Achievements,
+        Topic::Alerts,
+        &[
+            "How they show",
+            "Show new achievements over the game",
+            "Show the description",
+            "Show how rare it is",
+            "Show points or XP",
+            "Show the achievement set",
+            "Show the RetroAchievements type",
+            "Show hardcore unlocks",
+            "Notify new achievements",
+            "Try the notification",
+            "Show achievements in the Timeline",
+            "Hide secret achievements",
+            "Update every game now",
+        ],
+    ),
+    (
+        Section::Library,
+        Topic::Options,
+        &[
+            "Recent games",
+            "Recent games to show",
+            "Clear recent games",
+            "Ratings",
+            "Your rating",
+            "Removed games",
+            "Games removed from the Collection",
+        ],
+    ),
+    (Section::Library, Topic::Favourites, &["Favourites", "Clear favourites"]),
+    (Section::Library, Topic::Hidden, &["Hidden games", "Show hidden games", "Ask for a PIN to show hidden games", "Unhide all"]),
+];
+
+const INDEX: &[(Section, &[&str])] = &[
     (
         Section::ConsoleMode,
         &[
@@ -107,7 +180,9 @@ const INDEX: &[(Section, &[&str])] = &[
     (
         Section::Downloads,
         &[
+            "Download settings",
             "Download workers",
+            "Store tools",
             "Legendary binary",
             "gogdl binary",
             "nile binary",
@@ -126,18 +201,6 @@ const INDEX: &[(Section, &[&str])] = &[
             "Games to stream",
             "Quitting in Moonlight closes the game",
             "Add Heronite console mode",
-        ],
-    ),
-    (
-        Section::Library,
-        &[
-            "Show hidden games",
-            "Ratings",
-            "Your rating",
-            "Recent games",
-            "Recent games to show",
-            "Clear recent games",
-            "Games removed from the Collection",
         ],
     ),
     (
@@ -169,37 +232,6 @@ const INDEX: &[(Section, &[&str])] = &[
             "Show age ratings",
             "Rating board shown first",
             "Order for one field (advanced)",
-        ],
-    ),
-    (
-        Section::Achievements,
-        &[
-            "Turn on achievements",
-            "RetroAchievements",
-            "Sign the emulators in too",
-            "Hardcore mode in the emulators",
-            "Web API key",
-            "Steam",
-            "Read from this PC's Steam",
-            "Steam Web API key (optional)",
-            "Check Steam games while they run",
-            "GOG",
-            "Unlock GOG achievements while you play",
-            "Epic Games",
-            "Check Epic games while they run",
-            "How they show",
-            "Show new achievements over the game",
-            "Show the description",
-            "Show how rare it is",
-            "Show points or XP",
-            "Show the achievement set",
-            "Show the RetroAchievements type",
-            "Show hardcore unlocks",
-            "Notify new achievements",
-            "Try the notification",
-            "Show achievements in the Timeline",
-            "Hide secret achievements",
-            "Update every game now",
         ],
     ),
     (
@@ -302,6 +334,7 @@ const INDEX: &[(Section, &[&str])] = &[
         &[
             "Install MangoHud",
             "Try it",
+            "Preview",
             "Presets",
             "What it shows",
             "Frames per second",
@@ -518,6 +551,19 @@ const DEFAULTS_INDEX: &[(Tab, &[&str])] = &[
             "Bigger shader cache",
         ],
     ),
+    (
+        Tab::Sandbox,
+        &[
+            "Sandbox",
+            "Run in a sandbox",
+            "Advanced sandbox settings",
+            "Use system home directory",
+            "Internet and local network",
+            "Write to the game's folder",
+            "Every device",
+            "Additional paths",
+        ],
+    ),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -554,10 +600,16 @@ impl Hit {
 /// Every indexed setting of `section`.
 fn settings_of(section: Section) -> Vec<Setting> {
     if section == Section::GameDefaults {
-        return DEFAULTS_INDEX.iter().flat_map(|(tab, labels)| labels.iter().map(|&label| Setting { label, tab: Some(*tab) })).collect();
+        return DEFAULTS_INDEX
+            .iter()
+            .filter(|(tab, _)| default_sections().contains(tab))
+            .flat_map(|(tab, labels)| labels.iter().map(|&label| Setting { label, tab: Some(*tab) }))
+            .collect();
     }
     let mut settings: Vec<Setting> = INDEX
         .iter()
+        .copied()
+        .chain(TOPICS.iter().filter(|(_, t, _)| t.available()).map(|&(s, _, labels)| (s, labels)))
         .filter(|(s, _)| *s == section)
         .flat_map(|(_, labels)| labels.iter().copied())
         .filter(|label| *label != labels::REPLAY && *label != "Save the replay" || Section::Replay.available())
@@ -579,10 +631,10 @@ fn settings_of(section: Section) -> Vec<Setting> {
 
 /// How well `section` itself matches.
 fn section_score(tokens: &[&str], s: Section) -> Option<i32> {
-    let group = Section::GROUPS.iter().find(|(_, list)| list.contains(&s)).map_or("", |(g, _)| tr(g));
+    let group = Section::GROUPS.iter().find(|(_, list)| list.contains(&s.home())).map_or("", |(g, _)| tr(g));
     let title = fuzzy::fold(s.label());
     let group = fuzzy::fold(group);
-    let keywords = fuzzy::fold(&format!("{} {}", s.keywords(), s.blurb()));
+    let keywords = fuzzy::fold(&format!("{} {} {}", s.full_name(), s.keywords(), s.blurb()));
     fuzzy::score_entry(tokens, &fuzzy::Haystack { title: &title, alt: &group, keywords: &keywords })
 }
 
@@ -678,6 +730,18 @@ mod tests {
     }
 
     #[test]
+    fn finds_sandbox_defaults_only_on_supported_hosts() {
+        use super::{search, Pick, Section, Setting, Tab};
+        if !heronite_launch::sandbox::supported() {
+            assert!(super::settings_of(Section::GameDefaults).iter().all(|s| s.tab != Some(Tab::Sandbox)));
+            return;
+        }
+        for (query, label) in [("sandbox", "Sandbox"), ("system home", "Use system home directory")] {
+            assert_eq!(search(query)[0].pick(), Pick::Setting(Section::GameDefaults, Setting { label, tab: Some(Tab::Sandbox) }));
+        }
+    }
+
+    #[test]
     fn every_indexed_label_is_still_drawn() {
         fn sources(dir: &std::path::Path, out: &mut String) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {
@@ -697,7 +761,11 @@ mod tests {
                 sources(&c.path().join("src"), &mut all);
             }
         }
-        let labels = INDEX.iter().flat_map(|(_, l)| l.iter()).chain(DEFAULTS_INDEX.iter().flat_map(|(_, l)| l.iter()));
+        let labels = INDEX
+            .iter()
+            .flat_map(|(_, l)| l.iter())
+            .chain(super::TOPICS.iter().flat_map(|(_, _, l)| l.iter()))
+            .chain(DEFAULTS_INDEX.iter().flat_map(|(_, l)| l.iter()));
         let missing: Vec<&str> = labels.filter(|l| !all.contains(&format!("{l:?}"))).copied().collect();
         assert!(missing.is_empty(), "labels no longer drawn: {missing:?}");
     }
