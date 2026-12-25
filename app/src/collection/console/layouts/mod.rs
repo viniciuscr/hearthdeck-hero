@@ -341,7 +341,7 @@ fn shelf_click(si: usize, cols: &[usize], i: usize, c: usize) -> Vec<Pad> {
 fn count_label(n: usize) -> String {
     // Fork-Seam: F-008 — Watch counts titles.
     if crate::console::themes::active_space() == Space::Watch {
-        trn!(n, "{n} title", "{n} titles")
+        crate::fork::watch::my_list::count(n)
     } else {
         trn!(n, "{n} game", "{n} games")
     }

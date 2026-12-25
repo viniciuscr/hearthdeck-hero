@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use heronite_data::CollectionGame;
-use heronite_i18n::tr;
+use heronite_i18n::{tr, trn};
 use heronite_watch::personal::{PersonalLibrary, ShelfTitle};
 
 use super::sources::{self, WatchState};
@@ -59,6 +59,11 @@ impl List {
             Self::Watched => tr!("Watched"),
         }
     }
+}
+
+/// How many titles a Watch row holds.
+pub fn count(n: usize) -> String {
+    trn!(n, "{n} title", "{n} titles")
 }
 
 /// Whether `source` is My list or one of its lists.

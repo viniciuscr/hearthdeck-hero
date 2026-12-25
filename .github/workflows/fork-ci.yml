@@ -59,7 +59,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
       # Providers are cargo features, so the default build alone never proves
       # the facade's wiring: check both ends of the matrix.
       - name: Watch provider features
