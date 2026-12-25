@@ -6,6 +6,7 @@ pub mod catalog_cache;
 pub mod collection;
 pub mod details;
 pub mod import;
+pub mod kept;
 pub mod personal;
 pub mod placeholders;
 pub mod sessions;

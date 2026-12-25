@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,7 @@ use heronite_data::json_store;
 use heronite_data::paths::AppPaths;
 use heronite_data::temps;
 
+use crate::kept::Kept;
 use heronite_watch_core::auth::AuthKey;
 use heronite_watch_core::provider::{Credentials, Secret};
 use heronite_watch_core::types::MovieProgress;
@@ -96,6 +98,14 @@ pub fn repair(movies: &mut MoviesFile) -> bool {
     changed
 }
 
+static MOVIES: Kept<MoviesFile> = Kept::new();
+
+/// [`read_movies`], shared and read again only when the file changed: what a page
+/// asks on every draw.
+pub fn kept_movies(app: &AppPaths) -> Arc<MoviesFile> {
+    MOVIES.get(&movies_path(app), || read_movies(app))
+}
+
 pub fn read_movies(app: &AppPaths) -> MoviesFile {
     let path = movies_path(app);
     let mut movies = json_store::read(&path).unwrap_or_else(|error| {
@@ -115,7 +125,9 @@ pub fn read_movies(app: &AppPaths) -> MoviesFile {
 
 pub fn write_movies(app: &AppPaths, movies: &MoviesFile) -> Result<()> {
     let path = movies_path(app);
-    json_store::write(&path, movies).with_context(|| format!("writing {}", path.display()))
+    let written = json_store::write(&path, movies).with_context(|| format!("writing {}", path.display()));
+    MOVIES.forget();
+    written
 }
 
 /// Applies `f` to `movies.json` under the one per-path lock every writer takes
@@ -125,11 +137,13 @@ pub fn write_movies(app: &AppPaths, movies: &MoviesFile) -> Result<()> {
 /// `f` must not reach for the same file again — the lock is not reentrant.
 pub fn update_movies<T>(app: &AppPaths, f: impl FnOnce(&mut MoviesFile) -> Result<T>) -> Result<T> {
     let path = movies_path(app);
-    json_store::update(&path, |movies| {
+    let updated = json_store::update(&path, |movies| {
         repair(movies);
         f(movies)
     })
-    .with_context(|| format!("updating {}", path.display()))
+    .with_context(|| format!("updating {}", path.display()));
+    MOVIES.forget();
+    updated
 }
 
 pub fn progress_for<'a>(movies: &'a MoviesFile, provider: &str, id: &str) -> Option<&'a MovieProgress> {

@@ -57,7 +57,7 @@ pub mod store {
 
 /// Settings → Watch: what the person chose beyond account, theme and rails.
 pub mod settings {
-    pub use heronite_watch_state::settings::{read, update, write, Settings};
+    pub use heronite_watch_state::settings::{kept, read, update, write, Settings};
 }
 
 /// The item types the screens show.

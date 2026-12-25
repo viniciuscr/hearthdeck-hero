@@ -1042,7 +1042,7 @@ impl CollectionView {
     /// Whether the next episode starts by itself (Settings → Watch, and the
     /// switch on a series' page).
     pub(super) fn watch_autoplay(&self) -> bool {
-        heronite_watch::settings::read(&self.app_paths).autoplay_next
+        heronite_watch::settings::kept(&self.app_paths).autoplay_next
     }
 
     pub(super) fn watch_set_autoplay(&mut self, on: bool, cx: &mut Context<Self>) {

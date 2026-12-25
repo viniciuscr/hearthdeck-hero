@@ -10,7 +10,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::Result;
 use chrono::Utc;
@@ -27,13 +27,7 @@ use crate::identity::{canon, Slot};
 /// The stored record of `provider`'s `id`, if there is one. A series keeps its
 /// episode in `video_id`.
 pub fn local(app: &AppPaths, provider: &str, id: &str) -> Option<MovieProgress> {
-    let movies = store::read_movies(app);
-    // Most titles go by one id: only an anime is worth looking up under others.
-    let set = crate::catalog::kept_anime_set(app).filter(|set| set.own_anilist(id).is_some() || !set.seats(id).is_empty());
-    match set {
-        Some(set) => LocalProgress::new(movies, Some(set)).for_title(provider, id).map(Cow::into_owned),
-        None => record_for(&movies, provider, id).cloned(),
-    }
+    LocalProgress::read(app).for_title(provider, id).map(Cow::into_owned)
 }
 
 /// The record for a title: the one its provider wrote, or the one another writer
@@ -48,6 +42,14 @@ fn record_for<'a>(movies: &'a store::MoviesFile, provider: &str, id: &str) -> Op
         .or_else(|| movies.progress.iter().find(|record| record.id == id || record.imdb.as_deref() == Some(id)))
 }
 
+fn same_set(a: &Option<Arc<AnimeSet>>, b: &Option<Arc<AnimeSet>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// The stored records, read once so a whole library can be folded into the
 /// projection without reading `movies.json` per title.
 ///
@@ -59,7 +61,7 @@ fn record_for<'a>(movies: &'a store::MoviesFile, provider: &str, id: &str) -> Op
 /// An anime is found under every id it goes by: what a tracker reported as
 /// `anilist:1535` is what a page of `tt0877057` asks about.
 pub struct LocalProgress {
-    movies: store::MoviesFile,
+    movies: Arc<store::MoviesFile>,
     set: Option<Arc<AnimeSet>>,
     /// Every anime's film and episodes, by its AniList id, whatever id the record
     /// they are in goes by.
@@ -67,11 +69,21 @@ pub struct LocalProgress {
 }
 
 impl LocalProgress {
-    pub fn read(app: &AppPaths) -> Self {
-        Self::new(store::read_movies(app), crate::catalog::kept_anime_set(app))
+    /// Shared: a page asks on every draw, and the index is made again only when the
+    /// records or the anime list changed.
+    pub fn read(app: &AppPaths) -> Arc<Self> {
+        static KEPT: Mutex<Option<Arc<LocalProgress>>> = Mutex::new(None);
+        let (movies, set) = (store::kept_movies(app), crate::catalog::kept_anime_set(app));
+        let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(kept) = kept.as_ref().filter(|kept| Arc::ptr_eq(&kept.movies, &movies) && same_set(&kept.set, &set)) {
+            return kept.clone();
+        }
+        let read = Arc::new(Self::new(movies, set));
+        *kept = Some(read.clone());
+        read
     }
 
-    fn new(movies: store::MoviesFile, set: Option<Arc<AnimeSet>>) -> Self {
+    fn new(movies: Arc<store::MoviesFile>, set: Option<Arc<AnimeSet>>) -> Self {
         let mut anime: HashMap<u64, Vec<(Option<u32>, EpisodeProgress)>> = HashMap::new();
         for record in &movies.progress {
             for (id, slot, fact) in facts(record) {

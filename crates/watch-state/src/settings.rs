@@ -5,6 +5,7 @@
 //! unknown fields are kept, so a newer build's settings survive a write here.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,8 @@ use serde_json::{Map, Value};
 
 use heronite_data::json_store;
 use heronite_data::paths::AppPaths;
+
+use crate::kept::Kept;
 
 pub const SETTINGS_FILE: &str = "watch-settings.json";
 
@@ -155,17 +158,29 @@ pub fn read(app: &AppPaths) -> Settings {
     })
 }
 
+static KEPT: Kept<Settings> = Kept::new();
+
+/// [`read`], shared and read again only when the file changed: for what is asked
+/// on every draw.
+pub fn kept(app: &AppPaths) -> Arc<Settings> {
+    KEPT.get(&path(app), || read(app))
+}
+
 /// Changes the settings under the file's lock: **every** change takes this path, so
 /// two at once keep both. A file that cannot be read is an error, never a start
 /// from the defaults: one switch would then turn every source and tracker off.
 pub fn update<R>(app: &AppPaths, edit: impl FnOnce(&mut Settings) -> R) -> Result<R> {
     let path = path(app);
-    json_store::update(&path, |settings: &mut Settings| Ok(edit(settings))).with_context(|| format!("changing {}", path.display()))
+    let changed = json_store::update(&path, |settings: &mut Settings| Ok(edit(settings)));
+    KEPT.forget();
+    changed.with_context(|| format!("changing {}", path.display()))
 }
 
 pub fn write(app: &AppPaths, settings: &Settings) -> Result<()> {
     let path = path(app);
-    json_store::write(&path, settings).with_context(|| format!("writing {}", path.display()))
+    let written = json_store::write(&path, settings).with_context(|| format!("writing {}", path.display()));
+    KEPT.forget();
+    written
 }
 
 #[cfg(test)]
