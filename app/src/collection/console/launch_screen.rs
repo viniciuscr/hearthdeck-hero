@@ -627,7 +627,9 @@ impl CollectionView {
             layer = layer.children(self.render_now_playing(&key, id, window));
         } else {
             layer = layer.child(div().absolute().inset_0().flex().items_center().justify_center().children(centre));
-            layer = layer.child(status_line(id, step, failed));
+            // Fork-Seam: F-033 — between two episodes, what was watched so far.
+            let recap = if failed.is_none() { self.console.session.recap(&key).map(crate::fork::watch::end_card::recap) } else { None };
+            layer = layer.child(status_line(id, step, failed)).children(recap);
         }
 
         // In, then on leaving to black and out (worked out here, so the

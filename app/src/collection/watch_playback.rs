@@ -1862,6 +1862,7 @@ impl CollectionView {
 
     /// mpv shows its first frame: the launch screen makes way for it.
     fn watch_showing(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.watch_end_card_done();
         self.watch_remember_source(key, cx);
         if self.watch_is_loading(key) {
             self.watch_loading_done();

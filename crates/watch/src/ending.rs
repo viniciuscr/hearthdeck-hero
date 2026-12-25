@@ -15,11 +15,17 @@ use heronite_watch_state::sessions::{self, WatchSession};
 
 use crate::playback::PlaybackRequest;
 
+/// A longer break than this between two playbacks starts another session.
+const BREAK: chrono::Duration = chrono::Duration::minutes(20);
+
 /// A playback that ended, and what it adds up to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ending {
-    /// Time the picture moved.
+    /// Time watched in one go: this playback, and those of the title before it with
+    /// no long break between.
     pub seconds: u64,
+    /// Different episodes played to their end in that time.
+    pub in_a_row: usize,
     /// Time on the title, this one included, wherever it was watched.
     pub total_seconds: u64,
     /// How far into the film or episode it stopped, 0 to 100; `None` when the
@@ -60,7 +66,6 @@ pub fn of(app: &AppPaths, request: &PlaybackRequest, outcome: &PlaybackOutcome) 
 
 /// [`of`], from the session log alone.
 fn told(log: &[WatchSession], request: &PlaybackRequest, outcome: &PlaybackOutcome, today: NaiveDate) -> Ending {
-    let seconds = outcome.played_ms / 1000;
     let own: Vec<&WatchSession> = log.iter().filter(|session| session.id == request.id && session.kind == request.kind).collect();
     let over = |session: &WatchSession| ended(session.position_to_ms, session.duration_ms);
     // Since the film was last seen through; an import is a whole watch of its own.
@@ -70,9 +75,20 @@ fn told(log: &[WatchSession], request: &PlaybackRequest, outcome: &PlaybackOutco
         .filter(|session| !session.imported() && over(session) && session.started_at.with_timezone(&Local).date_naive() == today)
         .filter_map(|session| session.video_id.as_deref())
         .collect();
+    // Back from this playback, for as long as one follows the other.
+    let mut row: Vec<&WatchSession> = Vec::new();
+    for session in own.iter().rev().filter(|session| !session.imported()) {
+        if row.last().is_some_and(|later| later.started_at - session.ended_at > BREAK) {
+            break;
+        }
+        row.push(session);
+    }
+    let seconds = (row.iter().map(|session| session.seconds()).sum::<f64>() as u64).max(outcome.played_ms / 1000);
+    let in_a_row: BTreeSet<&str> = row.iter().filter(|session| over(session)).filter_map(|session| session.video_id.as_deref()).collect();
     let known = outcome.duration_ms > 0;
     Ending {
         seconds,
+        in_a_row: in_a_row.len(),
         total_seconds: (own.iter().map(|session| session.seconds()).sum::<f64>() as u64).max(seconds),
         percent: known.then(|| (outcome.position_ms.saturating_mul(100) / outcome.duration_ms.max(1)).min(100) as u8),
         left_seconds: outcome.duration_ms.saturating_sub(outcome.position_ms) / 1000,
@@ -180,6 +196,19 @@ mod tests {
             session("series", Some("tt1:1:3"), 0, HOUR),
         ];
         assert_eq!(told(&log, &request("series"), &outcome(HOUR), today()).today, 2);
+    }
+
+    #[test]
+    fn episodes_watched_one_after_the_other_are_one_session() {
+        let at = |video, minutes_ago: i64, to_ms| {
+            let started_at = noon() - Duration::minutes(minutes_ago);
+            WatchSession { started_at, ended_at: started_at + Duration::minutes(30), ..session("series", Some(video), 0, to_ms) }
+        };
+        // This morning's, then two in a row, and the third left half-way.
+        let log = [at("tt1:1:1", 240, HOUR), at("tt1:1:2", 95, HOUR), at("tt1:1:3", 64, HOUR), at("tt1:1:4", 30, HOUR / 2)];
+        let ending = told(&log, &request("series"), &outcome(HOUR / 2), today());
+        assert_eq!((ending.seconds, ending.in_a_row), (3 * 1800, 2));
+        assert_eq!(ending.total_seconds, 4 * 1800);
     }
 
     #[test]

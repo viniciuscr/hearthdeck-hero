@@ -21,6 +21,8 @@ const HOLD: Duration = Duration::from_secs(8);
 const OUT: Duration = Duration::from_millis(400);
 const TICK: Duration = Duration::from_millis(250);
 const MIN_SECONDS: u64 = heronite_launch::record::MIN_SESSION_SECONDS as u64;
+/// How long after an episode the next one is still going on with it.
+const RECAP: Duration = Duration::from_secs(20 * 60);
 const CARD_W: f32 = 500.;
 const CARD_H: f32 = 100.;
 const CARD_R: f32 = 14.;
@@ -78,6 +80,17 @@ pub(super) struct SessionUi {
     debug_done: bool,
     /// `HERONITE_DEBUG_SESSION_CARD`: stays.
     frozen: bool,
+    /// The episode that ended last, for the screen the next one starts from
+    /// (Fork-Seam: F-033).
+    recap: Option<(Story, Instant)>,
+}
+
+impl SessionUi {
+    /// What was watched of `key` so far, when an episode of it ended just now.
+    pub(super) fn recap(&self, key: &str) -> Option<&Story> {
+        let (story, at) = self.recap.as_ref()?;
+        (story.key == key && at.elapsed() < RECAP).then_some(story)
+    }
 }
 
 /// A session that ended while no window was open, for the next one.
@@ -100,6 +113,7 @@ impl CollectionView {
             return false;
         }
         let ui = &mut self.console.session;
+        ui.recap = (story.ending.series && story.ending.ended).then(|| (story.clone(), Instant::now()));
         ui.pending = Some(Ended { app_name: app_name.to_owned(), seconds: story.ending.seconds, total: None, story: Some(story) });
         ui.front_since = None;
         ui.frozen = false;
@@ -117,6 +131,13 @@ impl CollectionView {
             ui.front_since = None;
             ui.frozen = false;
         }
+    }
+
+    /// Another title's picture is up: the card of the last one had its time.
+    pub(in crate::collection) fn watch_end_card_done(&mut self) {
+        let ui = &mut self.console.session;
+        ui.pending.take_if(|ended| ended.story.is_some());
+        ui.shown.take_if(|(card, _)| card.story.is_some());
     }
 
     /// The card's text for a session (`None` when the game is gone).

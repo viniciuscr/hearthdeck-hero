@@ -46,10 +46,14 @@ fn time(seconds: u64) -> String {
     }
 }
 
-/// The times: this playback, what is left of it, and the title's total when that
-/// is more than this playback.
+/// The times: this session with its episodes when it had several, what is left of
+/// what was stopped, and the title's total when that is more than this session.
 fn figures(ending: &Ending) -> Vec<(String, &'static str)> {
-    let mut figures = vec![(time(ending.seconds), tr!("this session"))];
+    let mut figures = Vec::new();
+    if ending.in_a_row > 1 {
+        figures.push((ending.in_a_row.to_string(), tr!("episodes")));
+    }
+    figures.push((time(ending.seconds), tr!("this session")));
     if !ending.ended && ending.left_seconds >= 60 {
         figures.push((time(ending.left_seconds), tr!("left")));
     }
@@ -67,7 +71,7 @@ fn insights(ending: &Ending) -> Vec<String> {
         Some((seen, all)) if ending.series && seen > 0 => lines.push(tr!("{seen} of {all} episodes watched", seen, all)),
         _ => {}
     }
-    if ending.series && ending.today > 1 {
+    if ending.series && ending.today > ending.in_a_row.max(1) {
         lines.push(trn!(ending.today, "{n} episode today", "{n} episodes today"));
     }
     if !ending.series && ending.ended && ending.sittings > 1 {
@@ -122,6 +126,23 @@ pub fn words(story: &Story) -> Div {
         .children(story.next.clone().map(|next| line(next, 13.).text_color(theme::text_primary())))
 }
 
+/// The same words between two episodes, on the screen the next one starts from:
+/// what was watched so far, until its picture is up. That screen has the title's
+/// art and says what is next.
+pub fn recap(story: &Story) -> Div {
+    div().absolute().top(u(68.)).right(u(28.)).w(u(500.)).max_w(relative(0.9)).child(
+        div()
+            .w_full()
+            .px(u(20.))
+            .py(u(16.))
+            .rounded(u(14.))
+            .bg(Rgba { a: 0.72, ..theme::console_sidebar() })
+            .border_1()
+            .border_color(kit::ink(0.12))
+            .child(words(&Story { next: None, ..story.clone() })),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     // By name: gpui has a `test` of its own.
@@ -145,6 +166,14 @@ mod tests {
         assert_eq!(headline(&ending), "Film finished");
         assert_eq!(figures(&ending), [("30m".to_owned(), "this session"), ("2h".to_owned(), "total")]);
         assert_eq!(insights(&ending), ["Seen in 3 sittings", "4 days in a row"]);
+    }
+
+    #[test]
+    fn episodes_in_a_row_are_said_once() {
+        let ending = Ending { ended: true, series: true, seconds: 8100, total_seconds: 8100, in_a_row: 3, today: 3, ..stopped() };
+        assert_eq!(figures(&ending), [("3".to_owned(), "episodes"), ("2h 15m".to_owned(), "this session")],);
+        assert!(insights(&ending).is_empty(), "today's three are those");
+        assert_eq!(insights(&Ending { today: 4, ..ending }), ["4 episodes today"]);
     }
 
     #[test]
