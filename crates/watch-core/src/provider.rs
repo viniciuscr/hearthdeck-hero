@@ -92,7 +92,9 @@ pub trait WatchProvider: Send + Sync {
     fn streams_by(&self, ctx: &Ctx<'_>, kind: &str, ids: &[String], early: &mut dyn FnMut(&[StreamChoice])) -> Result<Vec<StreamChoice>>;
 
     /// The URL the player opens for a picked stream, and where it points.
-    fn resolve(&self, ctx: &Ctx<'_>, stream: &StreamChoice) -> Result<ResolvedStream>;
+    /// `episode` is the season and number being played, for a stream that holds
+    /// several files and does not say which one it is.
+    fn resolve(&self, ctx: &Ctx<'_>, stream: &StreamChoice, episode: Option<(u32, u32)>) -> Result<ResolvedStream>;
 
     /// The provider's own record of where the title stopped. A provider
     /// without history returns `None`.

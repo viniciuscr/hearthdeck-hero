@@ -518,6 +518,7 @@ pub fn render_sources(d: &mut SettingsPage, _window: &mut Window, cx: &mut Conte
             )
             .on_click(cx.listener(|d, _, _, cx| toggle_service(d, cx))),
         );
+        card = card.child(quality_row(d, settings.stream_lines, cx));
         let autoplay = settings.autoplay_next;
         card = card.child(
             toggle_row("watch-autoplay", SharedString::from(tr!("Autoplay the next episode")), Some(autoplay_help()), autoplay)
@@ -647,6 +648,54 @@ fn metadata_place_row(
             set_metadata_place(d, &source, index.checked_sub(1), cx);
         },
     )
+}
+
+/// The pictures Play can be asked to look for, in lines (`0`: the best there is).
+const PICTURES: [u32; 4] = [0, 2160, 1080, 720];
+
+fn picture_label(lines: u32) -> SharedString {
+    match lines {
+        0 => tr!("The best there is").into(),
+        2160 => "4K".into(),
+        lines => format!("{lines}p").into(),
+    }
+}
+
+/// Where the setting stands among [`PICTURES`]; a hand-written value reads as
+/// the nearest one under it.
+fn picture_index(lines: u32) -> usize {
+    PICTURES.iter().position(|option| *option <= lines && (*option > 0 || lines == 0)).unwrap_or(PICTURES.len() - 1)
+}
+
+/// The picture Play looks for first.
+fn quality_row(d: &mut SettingsPage, lines: u32, cx: &mut Context<SettingsPage>) -> Div {
+    let key = SharedString::from("watch-quality");
+    let open = d.watch.metadata_open.as_ref() == Some(&key);
+    let at = picture_index(lines);
+    let options = PICTURES.iter().enumerate().map(|(index, lines)| (picture_label(*lines), index == at)).collect();
+    select_field(
+        "watch-quality",
+        Some(tr!("Preferred picture")),
+        picture_label(PICTURES[at]),
+        false,
+        open,
+        options,
+        cx,
+        move |d: &mut SettingsPage, _, cx| {
+            let open = d.watch.metadata_open.as_ref() == Some(&key);
+            d.watch.metadata_open = (!open).then(|| key.clone());
+            cx.notify();
+        },
+        |d: &mut SettingsPage, index, _, cx| {
+            d.watch.metadata_open = None;
+            set_picture(d, index, cx);
+        },
+    )
+}
+
+fn set_picture(d: &mut SettingsPage, index: usize, cx: &mut Context<SettingsPage>) {
+    change_settings(d, |settings| settings.stream_lines = PICTURES.get(index).copied().unwrap_or_default());
+    cx.notify();
 }
 
 /// The state line under a tracker: what is waiting or the last fault, and — in
@@ -2260,6 +2309,15 @@ pub(crate) fn source_rows(d: &SettingsPage) -> Vec<Row> {
             rows.push(Row::toggle(SharedString::from(format!("watch-stream:{}", provider.id())), SharedString::from(provider.name()), on));
         }
         rows.push(Row::toggle("watch-service-stop", tr!("Stop the service after watching"), settings.stop_service_when_done));
+        rows.push(
+            Row::choice(
+                "watch-quality",
+                tr!("Preferred picture"),
+                PICTURES.iter().map(|lines| picture_label(*lines)).collect(),
+                picture_index(settings.stream_lines),
+            )
+            .desc(tr!("Play starts the closest one a title has. A source that worked before comes first.")),
+        );
         rows.push(Row::toggle("watch-autoplay", tr!("Autoplay the next episode"), settings.autoplay_next).desc(autoplay_help()));
     }
 
@@ -2351,6 +2409,7 @@ pub(crate) fn source_apply(d: &mut SettingsPage, outcome: Outcome, _window: &mut
             let source = id.trim_start_matches("watch-metadata-place:").to_owned();
             set_metadata_place(d, &source, index.checked_sub(1), cx);
         }
+        Outcome::Changed(id, Value::Choice { index, .. }) if id.as_ref() == "watch-quality" => set_picture(d, index, cx),
         Outcome::Changed(id, Value::Toggle(on)) if id.starts_with("watch-stream:") => {
             let source = id.trim_start_matches("watch-stream:").to_owned();
             set_stream_source(d, &source, on, cx);

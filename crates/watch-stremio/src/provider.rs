@@ -335,7 +335,7 @@ impl WatchProvider for Stremio {
         Ok(choices)
     }
 
-    fn resolve(&self, ctx: &Ctx<'_>, stream: &StreamChoice) -> Result<ResolvedStream> {
+    fn resolve(&self, ctx: &Ctx<'_>, stream: &StreamChoice, episode: Option<(u32, u32)>) -> Result<ResolvedStream> {
         let endpoints = Endpoints::default();
         endpoints.validate()?;
         if let Some(url) = &stream.url {
@@ -349,8 +349,14 @@ impl WatchProvider for Stremio {
         let hash = stream.info_hash.as_deref().ok_or_else(|| anyhow!("This stream has nothing to play."))?;
         let server = StreamingServer::new(ctx.http, endpoints.streaming_server.clone())?;
         let base = server.base_url().context("The Stremio service is not running")?;
-        server.create(hash, &stream.sources).context("The Stremio service refused the torrent")?;
-        let url = StreamingServer::stream_url(&base, hash, stream.file_idx)?;
+        // A season's torrent whose addon names no file: the service, which has the
+        // list, finds the episode's (the largest video for a film).
+        let guess = stream.file_idx.is_none().then(|| match episode {
+            Some((season, episode)) => serde_json::json!({ "season": season, "episode": episode }),
+            None => serde_json::json!({}),
+        });
+        let guessed = server.create(hash, &stream.sources, guess).context("The Stremio service refused the torrent")?;
+        let url = StreamingServer::stream_url(&base, hash, stream.file_idx.or(guessed))?;
         Ok(ResolvedStream { url, origin: StreamOrigin::LocalService })
     }
 

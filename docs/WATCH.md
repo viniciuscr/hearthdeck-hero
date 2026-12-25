@@ -1182,6 +1182,10 @@ Envelope, source `stremio-core`:
 - `POST /{infoHash}/create` with
   `{"torrent":{"infoHash":"…"},"peerSearch":{"sources":["dht:…", …],"min":40,"max":200}}`.
 - Stream URL: `{baseUrl}/{infoHash}/{fileIdx}` (confirm the exact shape).
+- An addon may name no `fileIdx`. Then `create` also sends `guessFileIdx`
+  (`{season, episode}`, or `{}` for a film) and the answer's `guessedFileIdx` is the
+  episode's file, or the largest video. Read in the installed `server.js`,
+  2026-12-25; `-1` or no answer plays file 0 as before.
 - A direct `url` stream bypasses the service.
 - Health: probe `/settings` before playback. When the service is down the app
   starts it and waits (8 s per attempt) for it to answer, trying the headless
@@ -1340,8 +1344,14 @@ Envelope, source `stremio-core`:
 - One second after the first playable stream, the list shows without waiting for the
   addons still out (each has 8 s); what they give later goes under it, so no row
   moves and Play does not wait for an addon that never answers.
-- Order by seeders, then size; the first entry is what Play starts when the
-  person has not picked another.
+- Order (`heronite_watch_core::rank`): a torrent nobody shares goes last; the kind
+  of source that last showed a picture for this title goes first
+  (`chosen-sources.json`: addon, picture, direct or not); then copies filmed off a
+  screen under the others, direct links over torrents, and the picture closest to
+  Settings → Watch → Sources → Preferred picture (1080p from the start, smaller
+  before larger). Equal ones go by seeders, then size. The first entry is what
+  Play starts, and when it does not open Play tries the next, four in all. A row
+  the person picked is that one or an error.
 - An empty list is a valid answer. No stream addon at all is an error that
   says so, without naming or recommending an addon (rule 16).
 
@@ -1378,7 +1388,7 @@ series waits for its episode list first. The service has one state,
 
 ### 6. Progress
 
-- Position is milliseconds. A film or episode resumes until **95 %**
+- Position is milliseconds. A film or episode resumes until **90 %**
   (`RESUME_UNTIL_PERCENT`), even though it counts as watched from 70 %: stopped at
   80 %, it still has its ending to show. A rewatch keeps the watched mark and
   resumes from its own position. A title ticked by an import does not resume from

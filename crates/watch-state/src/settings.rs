@@ -58,6 +58,11 @@ pub struct Settings {
     /// them one time; after that, a row turned off stays off.
     #[serde(default)]
     pub home_offered: bool,
+    /// The picture Play looks for first, in lines (Settings → Watch → Sources →
+    /// Streams): the closest one a title has, smaller before larger. `0` is the
+    /// best there is.
+    #[serde(default = "stream_lines_by_default")]
+    pub stream_lines: u32,
     /// The **media providers** whose streams the Watch space may use
     /// (Settings → Watch → Sources → Streams). A provider left out keeps its
     /// account and its rails; only asking it for a stream is refused, so a
@@ -167,6 +172,11 @@ fn streams_by_default() -> Vec<String> {
     vec!["stremio".to_owned()]
 }
 
+/// Full HD: what a television shows and any connection and GPU here plays.
+fn stream_lines_by_default() -> u32 {
+    1080
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -181,6 +191,7 @@ impl Default for Settings {
             trackers: trackers_by_default(),
             import_providers: import_by_default(),
             stream_providers: streams_by_default(),
+            stream_lines: stream_lines_by_default(),
             extra: Map::new(),
         }
     }

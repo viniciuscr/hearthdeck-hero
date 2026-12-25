@@ -171,6 +171,10 @@ pub(super) struct WatchPlayback {
     state: StreamsState,
     /// The stream the main Play starts; the first when the list arrives.
     selected: usize,
+    /// Which source this play is on when Play chose it (the first is 1): one
+    /// that does not open makes way for the next. `None` when the person picked
+    /// the row: then it is that one or nothing.
+    source: Option<u32>,
     /// mpv is playing this title.
     running: Option<Running>,
     /// What the metadata sources say about the title (`console/watch_page.rs`).
@@ -237,6 +241,9 @@ struct UpNext {
     key: String,
     video: String,
 }
+
+/// How many sources one press on Play goes through before it says none opened.
+const SOURCES_PER_PLAY: u32 = 4;
 
 /// The countdown before the next episode, in seconds.
 const UP_NEXT_SECONDS: u32 = 8;
@@ -949,7 +956,7 @@ impl CollectionView {
             let search = cx.background_spawn(async move {
                 // The search itself is logged by the facade (info found, warn
                 // not found, warn refused); this records its answer.
-                let answer = heronite_watch::playback::streams(&app, &provider, &kind, &id, &mut |streams| {
+                let answer = heronite_watch::playback::streams(&app, &provider, &kind, &id, &title_id, &mut |streams| {
                     let _ = tx.unbounded_send(streams.to_vec());
                 });
                 // What the addons answered is the only proof a title can be
@@ -1003,7 +1010,7 @@ impl CollectionView {
         cx.notify();
         if play_now {
             match (has_streams, self.lib.as_ref().and_then(|lib| lib.get(key)).cloned()) {
-                (true, Some(game)) => self.watch_play_stream(&game, 0, cx),
+                (true, Some(game)) => self.watch_play_best(&game, cx),
                 (false, _) => self.watch_loading_failed(tr!("No streams found for this title."), cx),
                 (true, None) => {}
             }
@@ -1118,7 +1125,7 @@ impl CollectionView {
         let same = self.watch.playback.item.as_deref() == Some(game.key.as_str()) && self.watch.playback.video.as_deref() == video;
         match (same, &self.watch.playback.state) {
             (true, StreamsState::Ready(streams)) if !streams.is_empty() => {
-                self.watch_play_stream(game, 0, cx);
+                self.watch_play_best(game, cx);
                 return;
             }
             (true, StreamsState::Ready(_)) => {
@@ -1691,8 +1698,33 @@ impl CollectionView {
         }
     }
 
-    /// Starts `streams[index]` through the Stremio service and mpv.
+    /// A on a stream's row: that one, and no other.
     pub(super) fn watch_play_stream(&mut self, game: &CollectionGame, index: usize, cx: &mut Context<Self>) {
+        self.watch_play_source(game, index, None, cx);
+    }
+
+    /// Play: the first of the list, then the ones after it while they do not open.
+    fn watch_play_best(&mut self, game: &CollectionGame, cx: &mut Context<Self>) {
+        self.watch_play_source(game, 0, Some(1), cx);
+    }
+
+    /// The source Play chose did not open: starts the one after it. `false` when
+    /// the person picked it, called the play off, or there is no other to try.
+    fn watch_play_next_source(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let playback = &self.watch.playback;
+        let Some(tried) = playback.source.filter(|tried| *tried < SOURCES_PER_PLAY) else { return false };
+        let next = playback.selected + 1;
+        let listed = matches!(&playback.state, StreamsState::Ready(streams) if next < streams.len());
+        if !listed || playback.item.as_deref() != Some(key) || !self.watch_is_loading(key) {
+            return false;
+        }
+        let Some(game) = self.lib.as_ref().and_then(|lib| lib.get(key)).cloned() else { return false };
+        self.watch_play_source(&game, next, Some(tried + 1), cx);
+        true
+    }
+
+    /// Starts `streams[index]` through the Stremio service and mpv.
+    fn watch_play_source(&mut self, game: &CollectionGame, index: usize, source: Option<u32>, cx: &mut Context<Self>) {
         if self.watch.playback.item.as_deref() != Some(game.key.as_str()) {
             return;
         }
@@ -1706,6 +1738,7 @@ impl CollectionView {
         }
         // The latest press wins here too: a press on a stream row.
         self.watch_drop_held_plays();
+        self.watch.playback.source = source;
         // A torrent needs the local service: it is checked, and started when it
         // is down, before the play (`watch_service.rs`).
         if stream.info_hash.is_some() {
@@ -1746,7 +1779,11 @@ impl CollectionView {
         self.watch.playback.running = Some(Running { key: game.key.clone(), stop: stop.clone() });
         self.playing.insert(game.app_name.clone(), true);
         self.refresh_focus();
-        self.watch_loading_step(game, tr!("Starting..."), cx);
+        let step = match self.watch.playback.source {
+            Some(2..) => tr!("That source did not open. Trying the next one\u{2026}"),
+            _ => tr!("Starting..."),
+        };
+        self.watch_loading_step(game, step, cx);
 
         let app = self.app_paths.clone();
         // The episode of this stream, not the one the list moved to meanwhile.
@@ -1798,10 +1835,28 @@ impl CollectionView {
 
     /// mpv shows its first frame: the launch screen makes way for it.
     fn watch_showing(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.watch_remember_source(key, cx);
         if self.watch_is_loading(key) {
             self.watch_loading_done();
             cx.notify();
         }
+    }
+
+    /// Keeps what is playing as the title's source: its next play starts there.
+    fn watch_remember_source(&self, key: &str, cx: &mut Context<Self>) {
+        let playback = &self.watch.playback;
+        let StreamsState::Ready(streams) = &playback.state else { return };
+        let Some(stream) = streams.get(playback.selected).filter(|_| playback.item.as_deref() == Some(key)) else { return };
+        let Some(game) = self.lib.as_ref().and_then(|lib| lib.get(key)) else { return };
+        let source = heronite_watch::streams::Trait::of(stream);
+        let (app, provider) = (self.app_paths.clone(), game.runner.clone());
+        let (kind, id) = (crate::fork::watch::sources::kind(game).to_owned(), crate::fork::watch::sources::id(game).to_owned());
+        cx.background_spawn(async move {
+            if let Err(error) = heronite_watch::streams::note_chosen(&app, &provider, &kind, &id, source) {
+                log::warn!("remembering the source of {provider}:{id}: {error:#}");
+            }
+        })
+        .detach();
     }
 
     /// Asks the running mpv to quit; the session ends and clears `playing`.
@@ -1824,6 +1879,13 @@ impl CollectionView {
         let mut stopped = false;
         if let Some(running) = self.watch.playback.running.take_if(|running| running.key == key) {
             stopped = running.stop.load(Ordering::Relaxed);
+        }
+        // Before the service is stopped: the next source may need it too.
+        if let (Ok(Err(error)), false) = (&result, stopped) {
+            if self.watch_play_next_source(key, cx) {
+                log::info!("watch playback: {error:#}; trying the next source");
+                return;
+            }
         }
         // The service we started was for this session.
         self.watch_service_finished(cx);

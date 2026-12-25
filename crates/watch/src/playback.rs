@@ -15,6 +15,7 @@ use heronite_data::paths::AppPaths;
 use heronite_watch_core::http::{Transport, UreqTransport};
 use heronite_watch_core::progress::{finished, Spot};
 use heronite_watch_core::provider::{Ctx, ResolvedStream, WatchProvider};
+use heronite_watch_core::rank::{self, Taste};
 use heronite_watch_core::types::{MovieProgress, Origin, StreamChoice};
 use heronite_watch_player::player::PlaybackOutcome;
 #[cfg(unix)]
@@ -108,20 +109,53 @@ pub fn play_trailer(_url: &str, _title: Option<&str>, _stop: &AtomicBool, _showi
 ///
 /// `early` hears, at most once, the streams known while a slow addon is still
 /// being waited for; the answer starts with the same ones.
-pub fn streams(app: &AppPaths, provider: &str, kind: &str, id: &str, early: &mut dyn FnMut(&[StreamChoice])) -> Result<Vec<StreamChoice>> {
+///
+/// `title` is the title's own id where `id` may be an episode's: what last played
+/// it, and the person's settings, decide the order (`heronite_watch_core::rank`).
+pub fn streams(
+    app: &AppPaths,
+    provider: &str,
+    kind: &str,
+    id: &str,
+    title: &str,
+    early: &mut dyn FnMut(&[StreamChoice]),
+) -> Result<Vec<StreamChoice>> {
     if let Err(error) = enabled(app, provider) {
         log::warn!("watch streams: {provider} is off: {error:#}");
         return Err(error);
     }
     let http = UreqTransport::with_limits(ADDON_WAIT, 8 << 20);
     let ids = crate::stream_ids::of(&UreqTransport::with_limits(IDS_WAIT, 8 << 20), kind, id);
-    let answer = streams_by(&http, app, provider, kind, &ids, early);
+    let taste = Taste {
+        lines: heronite_watch_state::settings::read(app).stream_lines,
+        last: heronite_watch_state::chosen::last(app, provider, kind, title),
+    };
+    let answer = in_order(&taste, early, |early| streams_by(&http, app, provider, kind, &ids, early));
     match &answer {
         Ok(streams) if streams.is_empty() => log::warn!("watch streams: {provider}:{kind}:{id} — no stream"),
         Ok(streams) => log::info!("watch streams: {provider}:{kind}:{id} — {} stream(s)", streams.len()),
         Err(error) => log::warn!("watch streams: {provider}:{kind}:{id} could not be asked: {error:#}"),
     }
     answer
+}
+
+/// What `ask` answers, best first. The streams it gave `early` keep their rows;
+/// what came after them is ordered under them.
+fn in_order(
+    taste: &Taste,
+    early: &mut dyn FnMut(&[StreamChoice]),
+    ask: impl FnOnce(&mut dyn FnMut(&[StreamChoice])) -> Result<Vec<StreamChoice>>,
+) -> Result<Vec<StreamChoice>> {
+    let mut shown: Vec<StreamChoice> = Vec::new();
+    let mut found = ask(&mut |streams| {
+        shown = streams.to_vec();
+        rank::order(&mut shown, taste);
+        early(&shown);
+    })?;
+    let mut late = found.split_off(shown.len().min(found.len()));
+    rank::order(&mut late, taste);
+    shown.extend(late);
+    Ok(shown)
 }
 
 /// Whether Settings → Watch → Sources lets `provider` be asked for streams. Its
@@ -163,7 +197,7 @@ pub fn play(app: &AppPaths, request: &PlaybackRequest, stop: &AtomicBool, showin
     let provider = registry::find(&request.provider).ok_or_else(|| anyhow!("Unknown Watch provider: {}", request.provider))?;
     // Asked while the stream resolves: the account's own record is another request.
     let remote = remote_record(app, provider, &request.id);
-    let resolved = provider.resolve(&ctx, &request.stream)?;
+    let resolved = provider.resolve(&ctx, &request.stream, request.season.zip(request.number))?;
     // What the account said at the last refresh is the answer when it has none now.
     let remote = remote.recv_timeout(REMOTE_WAIT).ok().flatten().or_else(|| last_known(app, request));
     let local = store::progress_for(&store::read_movies(app), provider.id(), &request.id).cloned();
@@ -388,6 +422,25 @@ mod tests {
     }
 
     #[test]
+    fn a_late_answer_never_moves_the_rows_already_shown() {
+        let stream = |text: &str| StreamChoice { description: Some(text.into()), info_hash: Some(text.into()), ..Default::default() };
+        let names = |streams: &[StreamChoice]| streams.iter().filter_map(|stream| stream.description.clone()).collect::<Vec<_>>();
+        let taste = Taste { lines: 1080, last: None };
+        let mut seen = Vec::new();
+        let all = in_order(&taste, &mut |streams| seen = names(streams), |early| {
+            let first = [stream("480p"), stream("720p")];
+            early(&first);
+            Ok(first.into_iter().chain([stream("2160p"), stream("1080p")]).collect())
+        })
+        .unwrap();
+        assert_eq!(seen, ["720p", "480p"]);
+        assert_eq!(names(&all), ["720p", "480p", "1080p", "2160p"]);
+
+        let whole = in_order(&taste, &mut |_| {}, |_| Ok(vec![stream("480p"), stream("1080p")])).unwrap();
+        assert_eq!(names(&whole), ["1080p", "480p"], "nothing was shown before: all of it is ordered");
+    }
+
+    #[test]
     fn seventy_percent_counts_as_watched() {
         assert!(!finished(0, 0));
         assert!(!finished(419, 600));
@@ -404,7 +457,7 @@ mod tests {
         let ctx = Ctx { http: &http, credentials: &credentials };
         let stream = StreamChoice::default();
         assert!(!stream.is_playable());
-        let err = registry::find("stremio").unwrap().resolve(&ctx, &stream).unwrap_err().to_string();
+        let err = registry::find("stremio").unwrap().resolve(&ctx, &stream, None).unwrap_err().to_string();
         assert!(err.contains("nothing to play"), "{err}");
     }
 

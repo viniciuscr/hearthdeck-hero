@@ -136,7 +136,7 @@ fn the_streaming_server_creates_a_torrent_and_builds_the_stream_url() {
     let fake = Fake::new();
     let server = StreamingServer::new(&fake, Url::parse("http://127.0.0.1:11470").unwrap()).unwrap();
     assert_eq!(server.base_url().unwrap().as_str(), "http://127.0.0.1:11470/");
-    server.create(HASH, &[]).unwrap();
+    server.create(HASH, &[], None).unwrap();
     assert_eq!(fake.body("/create")["torrent"]["infoHash"], HASH);
     let url = StreamingServer::stream_url(&Url::parse("http://127.0.0.1:11470/").unwrap(), HASH, Some(1)).unwrap();
     assert_eq!(url.as_str(), format!("http://127.0.0.1:11470/{HASH}/1"));
@@ -250,12 +250,12 @@ fn stremio_resolves_a_direct_url_as_remote_and_a_torrent_through_the_service() {
     let ctx = Ctx { http: &fake, credentials: &credentials };
 
     let direct = StreamChoice { url: Some("https://debrid.example/film".into()), ..StreamChoice::default() };
-    let resolved = Stremio.resolve(&ctx, &direct).unwrap();
+    let resolved = Stremio.resolve(&ctx, &direct, None).unwrap();
     assert_eq!(resolved.origin, StreamOrigin::Remote);
     assert_eq!(resolved.url.as_str(), "https://debrid.example/film");
 
     let torrent = StreamChoice { info_hash: Some(HASH.into()), file_idx: Some(1), ..StreamChoice::default() };
-    let resolved = Stremio.resolve(&ctx, &torrent).unwrap();
+    let resolved = Stremio.resolve(&ctx, &torrent, None).unwrap();
     assert_eq!(resolved.origin, StreamOrigin::LocalService);
     assert!(resolved.origin.allows(&resolved.url), "{}", resolved.url);
 }

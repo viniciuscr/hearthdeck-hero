@@ -3,6 +3,7 @@
 
 pub mod addons;
 pub mod catalog_cache;
+pub mod chosen;
 pub mod collection;
 pub mod details;
 pub mod import;

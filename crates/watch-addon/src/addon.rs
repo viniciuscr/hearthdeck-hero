@@ -564,33 +564,29 @@ fn text(value: Option<Value>) -> Option<String> {
     }
 }
 
-/// `💾 1.2 GB` or `1.2 GB`; the description format is addon-owned.
+/// `💾 1.2 GB` or `1.2 GB`; the description format is addon-owned. A number
+/// without a unit (`1080p`, a year) is no size.
 fn parse_size(text: &str) -> Option<u64> {
-    let start = text.find('💾').map(|i| i + '💾'.len_utf8()).unwrap_or(0);
-    let tail = &text[start..];
-    let number_start = tail.find(|c: char| c.is_ascii_digit())?;
-    let tail = &tail[number_start..];
-    let number_len = tail.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(tail.len());
-    let number: f64 = tail[..number_len].parse().ok()?;
-    let unit = tail[number_len..].trim_start();
-    let multiplier = if unit.starts_with("TB") {
-        1_000_000_000_000.0
-    } else if unit.starts_with("GB") {
-        1_000_000_000.0
-    } else if unit.starts_with("MB") {
-        1_000_000.0
-    } else if unit.starts_with("KB") {
-        1_000.0
-    } else {
-        1.0
-    };
-    Some((number * multiplier) as u64)
+    const UNITS: [(&str, f64); 8] =
+        [("TB", 1e12), ("GB", 1e9), ("MB", 1e6), ("KB", 1e3), ("TiB", 1e12), ("GiB", 1e9), ("MiB", 1e6), ("KiB", 1e3)];
+    let mut rest = text.split_once('💾').map_or(text, |(_, after)| after);
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        let tail = &rest[start..];
+        let len = tail.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(tail.len());
+        let unit = tail[len..].trim_start();
+        let bytes = UNITS.iter().find(|(name, _)| unit.starts_with(name)).map(|(_, bytes)| *bytes);
+        if let (Ok(number), Some(bytes)) = (tail[..len].parse::<f64>(), bytes) {
+            return Some((number * bytes) as u64);
+        }
+        rest = &tail[len..];
+    }
+    None
 }
 
 /// `👤 123`: stream addons commonly put the peers after the person glyph.
+/// Without it nothing says which number they are.
 fn parse_seeders(text: &str) -> Option<u32> {
-    let start = text.find('👤').map(|i| i + '👤'.len_utf8()).unwrap_or(0);
-    let tail = &text[start..];
+    let (_, tail) = text.split_once('👤')?;
     let tail = tail.trim_start_matches(|c: char| !c.is_ascii_digit());
     let len = tail.find(|c: char| !c.is_ascii_digit()).unwrap_or(tail.len());
     tail[..len].parse().ok()
@@ -618,6 +614,9 @@ mod tests {
         assert_eq!(parse_size("Example Streams\n1080p\n👤 123 💾 1.5 GB"), Some(1_500_000_000));
         assert_eq!(parse_seeders("Example Streams\n1080p\n👤 123 💾 1.5 GB"), Some(123));
         assert_eq!(parse_size("no size"), None);
+        assert_eq!(parse_size("Film 2026 1080p 2.5 GB"), Some(2_500_000_000), "the picture and the year are not the size");
+        assert_eq!(parse_size("1080p"), None);
+        assert_eq!(parse_seeders("1080p 2.5 GB"), None, "nothing says how many share it");
     }
 
     #[test]

@@ -80,6 +80,8 @@ pub mod projection {
 /// What the stream addons answered when a title was last asked: the page's own
 /// probe, kept for a week so a card can say a title cannot be played.
 pub mod streams {
+    pub use heronite_watch_core::rank::Trait;
+    pub use heronite_watch_state::chosen::note as note_chosen;
     pub use heronite_watch_state::streams::{availability, note, read, Availability, Probe, FILE, TTL_DAYS};
 }
 

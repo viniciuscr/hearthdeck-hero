@@ -55,7 +55,10 @@ impl<'a> StreamingServer<'a> {
     /// Asks the service to fetch and seed a torrent. The service manages the
     /// cache and peers; we only read the resulting HTTP stream. `announce` is
     /// what the addon named (`tracker:…`, `dht:…`); anything else is left out.
-    pub fn create(&self, info_hash: &str, announce: &[String]) -> Result<()> {
+    ///
+    /// With `guess` (`{season, episode}`, or `{}` for a film) the service also
+    /// says which of the torrent's files that is, when it can tell.
+    pub fn create(&self, info_hash: &str, announce: &[String], guess: Option<Value>) -> Result<Option<u16>> {
         validate_hash(info_hash)?;
         let url = self.base.join(&format!("{info_hash}/create"))?;
         let mut body = json!({"torrent": {"infoHash": info_hash}});
@@ -68,8 +71,12 @@ impl<'a> StreamingServer<'a> {
         if sources.len() > 1 {
             body["peerSearch"] = json!({"sources": sources, "min": 40, "max": 200});
         }
-        let _: Value = serde_json::from_slice(&self.http.post_json(&url, &body)?).unwrap_or(Value::Null);
-        Ok(())
+        if let Some(guess) = guess {
+            body["guessFileIdx"] = guess;
+        }
+        let answer: Value = serde_json::from_slice(&self.http.post_json(&url, &body)?).unwrap_or(Value::Null);
+        // `-1` is "none of them".
+        Ok(answer.get("guessedFileIdx").and_then(Value::as_u64).and_then(|index| u16::try_from(index).ok()))
     }
 
     /// The URL a player opens for `info_hash`'s file at `file_idx`.
@@ -129,12 +136,35 @@ mod tests {
         let fake = Fake { settings: Vec::new(), body: Mutex::new(None) };
         let server = StreamingServer::new(&fake, Url::parse("http://127.0.0.1:11470").unwrap()).unwrap();
         let named = ["tracker:udp://tracker.invalid:80".to_owned(), format!("dht:{HASH}"), "file:///etc/passwd".to_owned()];
-        server.create(HASH, &named).unwrap();
+        assert_eq!(server.create(HASH, &named, None).unwrap(), None);
         let body = fake.body.lock().unwrap().clone().unwrap();
         assert_eq!(body["torrent"]["infoHash"], HASH);
+        assert!(body.get("guessFileIdx").is_none(), "nothing to guess");
         assert_eq!(body["peerSearch"]["sources"][0], format!("dht:{HASH}"));
         assert_eq!(body["peerSearch"]["sources"][1], "tracker:udp://tracker.invalid:80");
         assert_eq!(body["peerSearch"]["sources"].as_array().unwrap().len(), 2, "the hash once, and nothing that is no peer source");
+    }
+
+    #[test]
+    fn the_service_says_which_file_the_episode_is() {
+        struct Pack(&'static str);
+        impl Transport for Pack {
+            fn get(&self, _: &Url) -> Result<Vec<u8>> {
+                bail!("nothing is read")
+            }
+            fn post_json(&self, _: &Url, body: &Value) -> Result<Vec<u8>> {
+                assert_eq!(body["guessFileIdx"], json!({ "season": 2, "episode": 5 }));
+                Ok(self.0.as_bytes().to_vec())
+            }
+        }
+        let ask = |answer| {
+            let pack = Pack(answer);
+            let server = StreamingServer::new(&pack, Url::parse("http://127.0.0.1:11470").unwrap()).unwrap();
+            server.create(HASH, &[], Some(json!({ "season": 2, "episode": 5 }))).unwrap()
+        };
+        assert_eq!(ask(r#"{"guessedFileIdx":7}"#), Some(7));
+        assert_eq!(ask(r#"{"guessedFileIdx":-1}"#), None, "none of them");
+        assert_eq!(ask("{}"), None, "an older service");
     }
 
     #[test]
