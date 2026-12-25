@@ -208,8 +208,12 @@ impl CollectionView {
         self.organize().origin(g).to_owned().into()
     }
 
-    /// The game's status: its name and colour.
+    /// The game's status: its name and colour. A film has none: "Not Played" is the
+    /// games' word, and its own facts say how much of it was watched.
     pub(super) fn console_status(&self, g: &CollectionGame) -> Option<(String, Rgba)> {
+        if self.space == crate::collection::Space::Watch {
+            return None;
+        }
         let s = self.lib.as_ref()?.statuses.iter().find(|s| s.id == g.status_id)?;
         Some((heronite_data::status::status_label(&s.name).to_string(), theme::status_color(&s.slug)))
     }
