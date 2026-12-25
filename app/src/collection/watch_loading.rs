@@ -12,6 +12,7 @@ use std::sync::atomic::Ordering;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::CollectionGame;
+use heronite_i18n::tr;
 
 use super::CollectionView;
 
@@ -81,6 +82,15 @@ impl CollectionView {
         self.refresh_groups();
     }
 
+    /// The picture is up and another episode may follow it: nothing loads any more,
+    /// but the launch screen stays behind the player for the next one.
+    pub(super) fn watch_loading_parked(&mut self) {
+        let Some(app) = self.watch.loading.end() else { return };
+        self.preparing.remove(&app);
+        self.park_watch(&app, tr!("Saving where you stopped\u{2026}").into());
+        self.refresh_groups();
+    }
+
     /// The play could not start. The launch screen says why when it is up, as it
     /// does for a game; otherwise it is a notice.
     pub(super) fn watch_loading_failed(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -102,6 +112,7 @@ impl CollectionView {
         let playback = &self.watch.playback;
         if !playback.holds_a_play() && !self.watch_is_playing() && !self.watch.service.waited_for() {
             self.watch_loading_done();
+            self.unpark_watch();
         }
     }
 

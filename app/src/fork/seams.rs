@@ -91,7 +91,7 @@ const SEAMS: &[Seam] = &[
     Seam {
         file: "app/src/collection/console/launch_screen.rs",
         register: &["F-031", "F-033"],
-        sites: &["Fork-Seam: F-033", "Fork-Seam: F-031", "fn cover_watch", "self.watch_cancel_loading()"],
+        sites: &["Fork-Seam: F-033", "Fork-Seam: F-031", "fn cover_watch", "fn park_watch", "self.watch_cancel_loading()"],
         why: "a title on its way to its first frame has the launch screen a game has, and B calls it off",
     },
     Seam {

@@ -143,6 +143,11 @@ pub(super) struct Cover {
     app_name: String,
     title: SharedString,
     since: Instant,
+    /// What the ceiling is counted from: `since`, or the end of a parked wait.
+    waiting_since: Instant,
+    /// Behind a title that plays, for the episode after it, saying this until then
+    /// (Fork-Seam: F-031).
+    parked: Option<SharedString>,
     /// Animation ids: a new cover replays its entrance.
     id: u64,
     pid: Option<u32>,
@@ -196,6 +201,8 @@ impl LaunchUi {
             app_name: game.app_name.clone(),
             title: game.title.clone().into(),
             since: Instant::now(),
+            waiting_since: Instant::now(),
+            parked: None,
             id: self.seq,
             pid,
             running_at: Some(running_at),
@@ -292,6 +299,8 @@ impl CollectionView {
             app_name: game.app_name.clone(),
             title: game.title.clone().into(),
             since: Instant::now(),
+            waiting_since: Instant::now(),
+            parked: None,
             id: ui.seq,
             pid: None,
             running_at: None,
@@ -309,6 +318,14 @@ impl CollectionView {
 
     /// The screen for a title on its way to its first frame.
     pub(in crate::collection) fn cover_watch(&mut self, game: &CollectionGame, cx: &mut Context<Self>) {
+        // Up already, from the episode before: it goes on, without a new entrance.
+        // The window may not have the focus back from the player yet.
+        let up = self.console.launch.cover.as_mut().filter(|c| c.app_name == game.app_name && c.leaving.is_none());
+        if let Some(c) = up.filter(|c| c.parked.is_some()) {
+            c.parked = None;
+            c.waiting_since = Instant::now();
+            return;
+        }
         if covers(cx) {
             self.show_cover(game, false);
         }
@@ -322,6 +339,21 @@ impl CollectionView {
             c.leaving = Some(Instant::now());
         } else {
             launch.cover = None;
+        }
+    }
+
+    /// The title plays, and its screen waits behind it saying `label`.
+    pub(in crate::collection) fn park_watch(&mut self, app_name: &str, label: SharedString) {
+        if let Some(c) = self.console.launch.cover.as_mut().filter(|c| c.app_name == app_name && c.leaving.is_none()) {
+            c.parked = Some(label);
+        }
+    }
+
+    /// Nothing follows after all: a parked screen leaves.
+    pub(in crate::collection) fn unpark_watch(&mut self) {
+        let parked = self.console.launch.cover.as_ref().filter(|c| c.parked.is_some()).map(|c| c.app_name.clone());
+        if let Some(app_name) = parked {
+            self.uncover_watch(&app_name);
         }
     }
 
@@ -378,6 +410,10 @@ impl CollectionView {
             }
             return Next::Wait;
         }
+        // Nobody sees it, and nothing on it moves.
+        if c.parked.is_some() {
+            return Next::Wait;
+        }
         if let Some(np) = c.playing.as_mut() {
             // Back from the game: Now Playing again.
             if active && !np.was_active {
@@ -397,7 +433,7 @@ impl CollectionView {
             return Next::Wait;
         }
         let facts = Facts {
-            shown_for: c.since.elapsed(),
+            shown_for: c.waiting_since.elapsed(),
             running_for: c.running_at.map(|t| t.elapsed()),
             active,
             game_window: c.probe,
@@ -540,7 +576,8 @@ impl CollectionView {
         let (key, id, since, leaving) = (c.key.clone(), c.id, c.since, c.leaving);
         let title = c.title.clone();
         let failed = c.failed.as_ref().map(|(m, _)| m.clone());
-        let step = self.preparing.get(&c.app_name).map(|s| s.label()).unwrap_or_else(|| tr!("Starting...").into());
+        let parked = c.parked.clone();
+        let step = parked.or_else(|| self.preparing.get(&c.app_name).map(|s| s.label())).unwrap_or_else(|| tr!("Starting...").into());
         let art = (opts.screen == LaunchScreen::ArtLogo || playing).then(|| self.launch_art(&key, window)).flatten();
         let logo = self.console_logo(&key, LOGO_W, LOGO_H, true, window);
 

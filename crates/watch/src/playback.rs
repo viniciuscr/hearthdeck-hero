@@ -186,21 +186,32 @@ fn streams_by(
     registry::find(provider).ok_or_else(|| anyhow!("Unknown Watch provider: {provider}"))?.streams_by(&ctx, kind, ids, early)
 }
 
+/// What [`play`] tells its caller on the way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Moment {
+    /// The picture is up.
+    Showing,
+    /// The player closed and this machine's records are written. The account is
+    /// told next, which nothing on screen has to wait for.
+    Saved(PlaybackOutcome),
+}
+
 /// Plays `request` to the end (or until `stop`), then records the position.
-/// `showing` hears once, on this thread, that the picture is up.
-/// Blocking: the caller owns a thread.
-pub fn play(app: &AppPaths, request: &PlaybackRequest, stop: &AtomicBool, showing: &mut dyn FnMut()) -> Result<PlaybackOutcome> {
+/// `heard` is told, on this thread, how far it is. Blocking: the caller owns a
+/// thread.
+pub fn play(app: &AppPaths, request: &PlaybackRequest, stop: &AtomicBool, heard: &mut dyn FnMut(Moment)) -> Result<PlaybackOutcome> {
     enabled(app, &request.provider)?;
     let http = UreqTransport::with_limits(std::time::Duration::from_secs(20), crate::library::ANSWER_BYTES);
     let credentials = StoreCredentials::new(app);
     let ctx = Ctx { http: &http, credentials: &credentials };
     let provider = registry::find(&request.provider).ok_or_else(|| anyhow!("Unknown Watch provider: {}", request.provider))?;
+    let local = store::progress_for(&store::read_movies(app), provider.id(), &request.id).cloned();
     // Asked while the stream resolves: the account's own record is another request.
-    let remote = remote_record(app, provider, &request.id);
+    // Not between two episodes: what was just played here is the latest there is.
+    let remote = (!just_played(local.as_ref(), Utc::now())).then(|| remote_record(app, provider, &request.id));
     let resolved = provider.resolve(&ctx, &request.stream, request.season.zip(request.number))?;
     // What the account said at the last refresh is the answer when it has none now.
-    let remote = remote.recv_timeout(REMOTE_WAIT).ok().flatten().or_else(|| last_known(app, request));
-    let local = store::progress_for(&store::read_movies(app), provider.id(), &request.id).cloned();
+    let remote = remote.and_then(|remote| remote.recv_timeout(REMOTE_WAIT).ok().flatten()).or_else(|| last_known(app, request));
     let start_ms = start_at(local.as_ref(), remote.as_ref(), request);
     let previous = local.or(remote);
     let started_at = Utc::now();
@@ -210,7 +221,7 @@ pub fn play(app: &AppPaths, request: &PlaybackRequest, stop: &AtomicBool, showin
     let mut save = |outcome: &PlaybackOutcome| {
         // The first report only says the picture is up; there is nothing to keep yet.
         if !std::mem::replace(&mut shown, true) {
-            showing();
+            heard(Moment::Showing);
             return;
         }
         save_local(app, provider.id(), request, previous.as_ref(), outcome);
@@ -222,6 +233,7 @@ pub fn play(app: &AppPaths, request: &PlaybackRequest, stop: &AtomicBool, showin
     // And what a tracker is told, later and elsewhere: the local files above are
     // already the truth, so this only appends to their outbox.
     crate::trackers::record_playback(app, request, previous.as_ref(), &outcome);
+    heard(Moment::Saved(outcome.clone()));
     // The network comes last: an app that is quitting may not wait for it, and
     // everything above is already on the disk.
     if let Some(mut progress) = saved {
@@ -274,6 +286,14 @@ const IDS_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
 /// How long a play waits for the account's position once its stream is resolved.
 /// Offline, the position kept here is enough.
 const REMOTE_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// A title played here this recently is not asked about: nobody watched it
+/// elsewhere meanwhile.
+const JUST_PLAYED: chrono::Duration = chrono::Duration::minutes(20);
+
+fn just_played(local: Option<&MovieProgress>, now: chrono::DateTime<Utc>) -> bool {
+    local.is_some_and(|local| local.origin == Origin::Local && now - local.updated_at < JUST_PLAYED)
+}
 
 /// Asks the provider for its own record, on a thread of its own: a slow answer
 /// must not hold the play past [`REMOTE_WAIT`].
@@ -415,6 +435,18 @@ mod tests {
             episodes: Default::default(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_account_is_not_asked_between_two_episodes() {
+        let mut record = progress(1, 2, false);
+        record.origin = Origin::Local;
+        let now = record.updated_at;
+        assert!(just_played(Some(&record), now + chrono::Duration::minutes(1)));
+        assert!(!just_played(Some(&record), now + chrono::Duration::hours(2)), "the phone may have gone on");
+        record.origin = Origin::Imported;
+        assert!(!just_played(Some(&record), now), "an import is not a play here");
+        assert!(!just_played(None, now));
     }
 
     fn app(dir: &std::path::Path) -> AppPaths {

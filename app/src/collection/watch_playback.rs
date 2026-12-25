@@ -17,6 +17,7 @@ use heronite_data::CollectionGame;
 use heronite_i18n::{tr, trn};
 use heronite_watch::continuing::GoesOn;
 use heronite_watch::metadata::{Episode, SeasonEntry, TitleDetails, TitleRef};
+use heronite_watch::playback::Moment;
 use heronite_watch::types::StreamChoice;
 
 use super::watch_service::Wanted;
@@ -439,6 +440,12 @@ enum StreamsState {
     Error(String),
 }
 
+/// What a playback's thread tells the view.
+enum Heard {
+    Showing,
+    Ended(Result<Played, anyhow::Error>),
+}
+
 /// How a playback ended, and what there is to say about it.
 type Played = (heronite_watch::player::PlaybackOutcome, Option<heronite_watch::ending::Ending>);
 
@@ -531,6 +538,7 @@ impl CollectionView {
         self.watch.playback = WatchPlayback::default();
         self.watch.service.cancel();
         self.watch_loading_done();
+        self.unpark_watch();
     }
 
     /// Loads what is known about `game`, once per title: what this machine kept is
@@ -1069,6 +1077,14 @@ impl CollectionView {
         self.watch_start_picked(game, video, cx);
     }
 
+    /// Whether another episode of `key` may start by itself after this one.
+    fn watch_may_go_on(&self, key: &str) -> bool {
+        self.watch.playback.page.as_deref() == Some(key)
+            && self.watch.playback.unattended < UNATTENDED
+            && self.watch_autoplay()
+            && self.watch_details(key).is_some_and(|details| details.episodes.len() > 1)
+    }
+
     /// Whether the next episode starts by itself (Settings → Watch, and the
     /// switch on a series' page).
     pub(super) fn watch_autoplay(&self) -> bool {
@@ -1088,8 +1104,7 @@ impl CollectionView {
     /// press) calls this off too. `false` when the person has to press Play: the
     /// switch is off, the page was left, or enough started by themselves.
     pub(super) fn watch_count_down_to(&mut self, game: &CollectionGame, video: &str, label: &str, cx: &mut Context<Self>) -> bool {
-        let here = self.watch.playback.page.as_deref() == Some(game.key.as_str());
-        if !here || self.watch.playback.unattended >= UNATTENDED || !self.watch_autoplay() {
+        if !self.watch_may_go_on(&game.key) {
             return false;
         }
         let next = UpNext { key: game.key.clone(), video: video.to_owned() };
@@ -1318,7 +1333,7 @@ impl CollectionView {
         let key = game.key.clone();
         cx.spawn(async move |this, cx| {
             if shown_rx.await.is_ok() {
-                this.update(cx, |this, cx| this.watch_showing(&key, cx)).ok();
+                this.update(cx, |this, cx| this.watch_showing(&key, false, cx)).ok();
             }
             let result = rx.await;
             this.update(cx, |this, cx| this.watch_trailer_finished(&key, result, cx)).ok();
@@ -1834,38 +1849,61 @@ impl CollectionView {
             stream,
         };
         let (key, app_name, title) = (game.key.clone(), game.app_name.clone(), request.title.clone());
-        let (tx, rx) = futures::channel::oneshot::channel();
+        let (tx, mut rx) = unbounded();
         // Listed, so a quit stops mpv and waits for the position to be saved.
         let job = crate::fork::watch::quit::running(stop.clone());
-        let (shown_tx, shown_rx) = futures::channel::oneshot::channel();
         std::thread::Builder::new()
             .name("watch-playback".into())
             .spawn(move || {
                 let _job = job;
-                let played = heronite_watch::playback::play(&app, &request, &stop, &mut once(shown_tx)).map(|outcome| {
-                    let ending = heronite_watch::ending::of(&app, &request, &outcome);
-                    (outcome, ending)
+                let played = heronite_watch::playback::play(&app, &request, &stop, &mut |moment| {
+                    let heard = match moment {
+                        Moment::Showing => Heard::Showing,
+                        Moment::Saved(outcome) => {
+                            let ending = heronite_watch::ending::of(&app, &request, &outcome);
+                            Heard::Ended(Ok((outcome, ending)))
+                        }
+                    };
+                    let _ = tx.unbounded_send(heard);
                 });
-                let _ = tx.send(played);
+                if let Err(error) = played {
+                    let _ = tx.unbounded_send(Heard::Ended(Err(error)));
+                }
             })
             .ok();
 
         cx.spawn(async move |this, cx| {
-            if shown_rx.await.is_ok() {
-                this.update(cx, |this, cx| this.watch_showing(&key, cx)).ok();
+            // The thread goes on after the end, with the account's copy: the end is
+            // heard, not the thread's own.
+            let mut result = Err(futures::channel::oneshot::Canceled);
+            while let Some(heard) = rx.next().await {
+                match heard {
+                    Heard::Showing => {
+                        this.update(cx, |this, cx| this.watch_showing(&key, true, cx)).ok();
+                    }
+                    Heard::Ended(ended) => {
+                        result = Ok(ended);
+                        break;
+                    }
+                }
             }
-            let result = rx.await;
             this.update(cx, |this, cx| this.watch_finished(&key, &app_name, title, result, cx)).ok();
         })
         .detach();
     }
 
-    /// mpv shows its first frame: the launch screen makes way for it.
-    fn watch_showing(&mut self, key: &str, cx: &mut Context<Self>) {
+    /// mpv shows its first frame: the launch screen makes way for it. When another
+    /// episode may start by itself after this one it only waits behind the picture,
+    /// so the page is not seen between the two. (`title`: not a trailer.)
+    fn watch_showing(&mut self, key: &str, title: bool, cx: &mut Context<Self>) {
         self.watch_end_card_done();
         self.watch_remember_source(key, cx);
         if self.watch_is_loading(key) {
-            self.watch_loading_done();
+            if title && self.watch_may_go_on(key) {
+                self.watch_loading_parked();
+            } else {
+                self.watch_loading_done();
+            }
             cx.notify();
         }
     }
