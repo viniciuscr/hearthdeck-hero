@@ -1069,6 +1069,12 @@ impl CollectionView {
         rows
     }
 
+    /// Puts the pad on the list's Play.
+    pub(in crate::collection) fn watch_focus_play(&mut self) {
+        self.console.game.list.focus = 0;
+        self.console.game.list.reveal_focus();
+    }
+
     /// An episode of `key` played to its end: the page goes on to the next one,
     /// with the pad on Play, or to the row of the show's next season. With
     /// autoplay on the next episode counts down to its start, unless the play was
@@ -1096,8 +1102,7 @@ impl CollectionView {
         }
         let label = episode_label(episode);
         self.watch_go_on_to(key, &details, episode.id.clone());
-        self.console.game.list.focus = 0;
-        self.console.game.list.reveal_focus();
+        self.watch_focus_play();
         if may_start && self.watch_count_down_to(&game, &episode.id, &label, cx) {
             return;
         }

@@ -1603,7 +1603,7 @@ impl CollectionView {
     pub(super) fn watch_ensure_selection(&mut self, key: &str, details: &TitleDetails) -> Selection {
         let selection = match self.watch.playback.pick.item.as_deref() {
             Some(item) if item == key => self.watch.playback.pick.selection,
-            _ => default_selection(details, self.watch.playback.info.resume.as_deref()),
+            _ => default_selection(details, self.watch_resume()),
         };
         let selection = clamp_selection(details, selection);
         if self.watch.playback.pick.item.as_deref() != Some(key) || self.watch.playback.pick.selection != selection {
@@ -1687,8 +1687,7 @@ impl CollectionView {
         let selection = default_selection(&details, self.watch_resume());
         if self.watch_ensure_selection(key, &details) != selection {
             self.watch_pick_episode(key, selection);
-            self.console.game.list.focus = 0;
-            self.console.game.list.reveal_focus();
+            self.watch_focus_play();
         }
     }
 
