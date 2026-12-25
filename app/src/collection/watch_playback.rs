@@ -63,6 +63,9 @@ pub(super) struct Rails {
     /// The wait (or the failure) has been said once.
     spoken: bool,
     failed: bool,
+    /// Nothing more is coming for this page: what is still missing (hidden by
+    /// the person, or given up on) is left out instead of waited for.
+    settled: bool,
     /// The ids the projection held when the page was entered: a title the person
     /// **hid** is still kept, so it must not read as missing for ever.
     held: std::collections::HashSet<String>,
@@ -81,6 +84,7 @@ impl Rails {
         self.waiting = false;
         self.spoken = false;
         self.failed = false;
+        self.settled = false;
         self.held = held();
         true
     }
@@ -120,6 +124,7 @@ impl Rails {
         self.tries = self.tries.saturating_add(1);
         self.loading = true;
         self.failed = false;
+        self.settled = false;
         self.spoken = false;
     }
 
@@ -723,11 +728,13 @@ impl CollectionView {
                 }
             }
             RailStep::Done => {
+                self.watch.playback.rails.settled = true;
                 if self.watch.playback.rails.speak() {
                     log::info!(target: "heronite_app", "watch rails: {page} has all {rails} titles in the library");
                 }
             }
             RailStep::Failed { missing } => {
+                self.watch.playback.rails.settled = true;
                 if self.watch.playback.rails.speak() {
                     log::warn!(
                         target: "heronite_app",
@@ -767,6 +774,11 @@ impl CollectionView {
                 .detach();
             }
         }
+    }
+
+    /// Whether a card still missing is not coming any more.
+    pub(super) fn watch_rails_settled(&self) -> bool {
+        self.watch.playback.rails.settled
     }
 
     /// Whether that ask failed (the rail says so instead of waiting for ever).

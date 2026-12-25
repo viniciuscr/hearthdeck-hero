@@ -1221,17 +1221,18 @@ fn tick_imports(d: &mut SettingsPage, cx: &mut Context<SettingsPage>) {
     .detach();
 }
 
-/// Turning the pull on runs it once, right away; turning it off leaves what came
-/// in, because imported marks are ordinary history.
-/// A display choice: the library is written again on the way into Watch, without
-/// the placeholders the person would rather not see.
+/// A display choice: the tabs are drawn again without the titles nothing here
+/// plays.
 fn set_hide_placeholders(d: &mut SettingsPage, hide: bool, cx: &mut Context<SettingsPage>) {
     change_settings(d, |settings| {
         settings.hide_placeholders = hide;
     });
+    cx.emit(crate::pages::PageEvent::LibraryChanged);
     cx.notify();
 }
 
+/// Turning the pull on runs it once, right away; turning it off leaves what came
+/// in, because imported marks are ordinary history.
 fn set_import(d: &mut SettingsPage, provider: &str, on: bool, cx: &mut Context<SettingsPage>) {
     if let Err(error) = heronite_watch::import::set_enabled(&d.ctx.app, provider, on) {
         log::warn!("saving the Watch settings: {error:#}");
@@ -2271,7 +2272,7 @@ pub(crate) fn account_rows(d: &SettingsPage) -> Vec<Row> {
     let hide = heronite_watch::settings::read(&d.ctx.app).hide_placeholders;
     rows.push(
         Row::toggle(SharedString::from("watch-hide-placeholders"), tr!("Hide titles no source here has"), hide)
-            .desc(tr!("Greyed titles stay out of the lists until a source can play them.")),
+            .desc(tr!("Greyed titles stay out of the tabs until a source can play them. My list keeps them.")),
     );
     rows
 }

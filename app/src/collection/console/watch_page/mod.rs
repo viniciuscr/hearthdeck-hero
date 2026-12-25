@@ -729,12 +729,14 @@ impl CollectionView {
         }
         // A rail's cards are library tiles: until the reload brings their titles
         // in there is no tile to draw, and an empty box is not a card.
-        if self.watch_rails_failed() {
+        let missing = items.iter().filter(|related| self.rail_key(related).is_none()).count();
+        let settled = self.watch_rails_settled();
+        if self.watch_rails_failed() || (settled && missing == items.len()) {
             return kit::empty(Icon::Warning, tr!("The related lists could not be loaded."), tr!("The app's log says why."))
                 .into_any_element();
         }
-        let missing = items.iter().filter(|related| self.rail_key(related).is_none()).count();
-        if missing > 0 {
+        // Once nothing more is coming, the cards that are here are drawn.
+        if missing > 0 && !settled {
             // Said once per keep, not once per frame: the reload is fast, and a
             // debug log does not need forty copies of the same line.
             if !self.watch_rails_spoke() {

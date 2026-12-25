@@ -260,11 +260,16 @@ impl CollectionView {
             cache.view.get_or_insert_with(|| Arc::new(console_view(lib, self.ui.group_copies))).clone()
         };
         // Fork-Seam: F-008 — My list is the person's file against this library,
-        // in the file's order.
+        // in the file's order, whatever can play it. The other tabs leave out
+        // what nothing here plays when Settings says so.
         if self.space == crate::collection::Space::Watch && my_list::is_source(source) {
             return my_list::titles(source, &self.watch.personal, &view);
         }
-        view.iter().filter(|g| self.console_in_source(lib, g, source)).cloned().collect()
+        let hide = self.space == crate::collection::Space::Watch && heronite_watch::settings::kept(&self.app_paths).hide_placeholders;
+        view.iter()
+            .filter(|g| self.console_in_source(lib, g, source) && !(hide && crate::fork::watch::sources::dimmed(g)))
+            .cloned()
+            .collect()
     }
 
     pub(in crate::collection::console) fn console_last_played(&self, g: &CollectionGame) -> Option<String> {

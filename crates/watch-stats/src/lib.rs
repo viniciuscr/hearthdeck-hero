@@ -318,6 +318,8 @@ pub fn compute(sessions: &[WatchSession], period: Period) -> Recap {
     let mut series_seconds = 0.;
     let mut longest: Option<SessionRecord> = None;
     let mut watched: BTreeSet<NaiveDate> = BTreeSet::new();
+    // Every day of the log: a streak does not start over with the window.
+    let mut ever: BTreeSet<NaiveDate> = BTreeSet::new();
     // Chart columns, keyed by their first day. `All` gets its empty years after
     // the pass, when the first and last watched years are known.
     let mut buckets: BTreeMap<NaiveDate, BucketAcc> = bucket_skeleton(period);
@@ -325,11 +327,14 @@ pub fn compute(sessions: &[WatchSession], period: Period) -> Recap {
     let mut undated = 0;
     for session in sessions {
         let dated = marks.dated(session);
+        let local = session.started_at.with_timezone(&chrono::Local);
+        let date = local.date_naive();
+        if dated == Dated::Day {
+            ever.insert(date);
+        }
         if !(dated == Dated::Day && inside(session, period) || dated != Dated::Day && period.span == Span::All) {
             continue;
         }
-        let local = session.started_at.with_timezone(&chrono::Local);
-        let date = local.date_naive();
         let secs = session.seconds();
         let title = title_of(session);
         totals.sessions += 1;
@@ -415,7 +420,8 @@ pub fn compute(sessions: &[WatchSession], period: Period) -> Recap {
     totals.titles = by_title.len();
     totals.films = by_title.iter().filter(|row| row.kind != "series").count();
     totals.series = by_title.iter().filter(|row| row.kind == "series").count();
-    let (longest_streak, current_streak) = streaks(&watched, today);
+    let (longest_streak, _) = streaks(&watched, today);
+    let (_, current_streak) = streaks(&ever, today);
     let binge_days = days.values().filter(|day| day.sessions >= 3).count();
     let mut providers: Vec<ProviderShare> =
         providers.into_iter().map(|(provider, (seconds, sessions))| ProviderShare { provider, seconds, sessions }).collect();
@@ -797,6 +803,19 @@ mod tests {
         assert!((recap.titles[0].hours() - 2.).abs() < 1e-9);
         assert_eq!(recap.titles[0].sessions, 2);
         assert_eq!(recap.titles[1].kind, "series");
+    }
+
+    #[test]
+    fn the_streak_going_on_is_not_cut_by_the_window() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 2).unwrap();
+        let sessions = [
+            session("a", "movie", at(2026, 10, 31, 20), 600., true),
+            session("b", "movie", at(2026, 11, 1, 20), 600., true),
+            session("c", "movie", at(2026, 11, 2, 20), 600., true),
+        ];
+        let recap = compute(&sessions, period(Span::Month, today));
+        assert_eq!(recap.current_streak, 3, "it began last month");
+        assert_eq!(recap.longest_streak.0, 2, "the longest is this window's");
     }
 
     #[test]

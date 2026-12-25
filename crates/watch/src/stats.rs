@@ -4,6 +4,10 @@
 //! The computation lives in `heronite-watch-stats` (pure, no files); this is the
 //! one door the app opens: it reads `watch-sessions.json` and the clock.
 
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
+
 use chrono::NaiveDate;
 use heronite_data::paths::AppPaths;
 
@@ -13,8 +17,39 @@ pub use heronite_watch_stats::{
 
 /// The recap of `span` as the clock reads it now. A session log that is missing
 /// or broken is an empty recap, never an error.
-pub fn recap(app: &AppPaths, span: Span) -> Recap {
-    recap_on(app, span, today())
+///
+/// Kept until the log, the window or the day changes: a settings page asks on
+/// every draw.
+pub fn recap(app: &AppPaths, span: Span) -> Arc<Recap> {
+    static LAST: Mutex<Option<(Asked, Arc<Recap>)>> = Mutex::new(None);
+    let asked = Asked { log: heronite_watch_state::sessions::path(app), version: version(app), span, today: today() };
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, recap)) = last.as_ref().filter(|(known, _)| *known == asked) {
+        return recap.clone();
+    }
+    let recap = Arc::new(recap_on(app, span, asked.today));
+    *last = Some((asked, recap.clone()));
+    recap
+}
+
+/// What a kept recap answers.
+#[derive(PartialEq)]
+struct Asked {
+    log: PathBuf,
+    version: Version,
+    span: Span,
+    today: NaiveDate,
+}
+
+/// Which version of the session log is on the disk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Version(Option<(SystemTime, u64)>);
+
+/// The log's version now, by one `stat`: another one means something was watched,
+/// marked or brought in since.
+pub fn version(app: &AppPaths) -> Version {
+    let meta = std::fs::metadata(heronite_watch_state::sessions::path(app)).ok();
+    Version(meta.and_then(|meta| Some((meta.modified().ok()?, meta.len()))))
 }
 
 /// [`recap`] on a date the caller already read, for a page that computes off

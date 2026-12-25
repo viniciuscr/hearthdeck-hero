@@ -49,6 +49,8 @@ pub struct WatchStatsPage {
     loading: bool,
     /// Day the numbers were computed for: a new day computes again.
     computed_on: Option<NaiveDate>,
+    /// The session log they were computed from: another one computes again.
+    log: stats::Version,
     /// The last job started; older results are dropped.
     job: u64,
     /// Poster and backdrop per `(kind, id)`, read once from the projection.
@@ -69,6 +71,7 @@ impl WatchStatsPage {
             recap: None,
             loading: false,
             computed_on: None,
+            log: stats::Version::default(),
             job: 0,
             art: Arc::new(HashMap::new()),
             art_loaded: false,
@@ -79,10 +82,11 @@ impl WatchStatsPage {
     }
 
     /// Asks for the window's numbers the first time it is shown, again when the
-    /// window changes, and again on a new day.
+    /// window changes, on a new day, and when something was watched since. The old
+    /// numbers stay on screen until the new ones are in.
     fn ensure(&mut self, cx: &mut Context<Self>) {
         let today = stats::today();
-        if self.loading || (self.recap.is_some() && self.computed_on == Some(today)) {
+        if self.loading || (self.recap.is_some() && self.computed_on == Some(today) && self.log == stats::version(&self.app)) {
             return;
         }
         self.refresh(cx);
@@ -95,6 +99,7 @@ impl WatchStatsPage {
         self.job += 1;
         let id = self.job;
         self.loading = true;
+        self.log = stats::version(&self.app);
         cx.spawn(async move |this, cx| {
             let started = Instant::now();
             let recap = cx.background_spawn(async move { stats::recap_on(&app, span, today) }).await;
