@@ -4,6 +4,7 @@ pub mod actions;
 pub mod anticheat_data;
 pub mod antimicrox;
 mod args;
+mod bystanders;
 mod client_fixes;
 pub mod client_game;
 mod clients;
@@ -20,6 +21,7 @@ pub mod focus;
 pub mod fps_limit;
 pub mod frame_gen;
 pub mod galaxy;
+mod game_folder;
 pub mod gfxmods;
 pub mod gog;
 pub mod gpu;
@@ -64,6 +66,7 @@ pub mod steam_launcher;
 pub mod store_tools;
 pub mod system_packages;
 pub mod tools;
+mod trail;
 pub mod umu_ids;
 pub mod vdf;
 pub mod wake;
@@ -75,8 +78,9 @@ mod xbox;
 pub use args::{split_args, split_windows_args};
 pub use focus::{Active, FocusConfig, FocusProbe, KEY_FOCUS_ONLY};
 pub use plan::{build_plan, build_plan_with_settings, Command, LaunchOptions, LaunchPlan, PlanContext, ProcessPlan, StopSpec, WineRuntime};
+pub use playtime_watch::KEY_OUTSIDE_GAMES;
 pub use probe::{Probe, SystemProbe};
 pub use runtime::{
-    failed_launch, AppliedMods, ExitInfo, GameMods, HandoffConfig, LaunchError, LaunchEvent, LaunchRequest, Launcher, LauncherConfig,
-    ProcessHandle, Spawner, StopOptions, SystemSpawner,
+    failed_launch, AdoptedGame, AppliedMods, ExitInfo, GameMods, HandoffConfig, LaunchError, LaunchEvent, LaunchRequest, Launcher,
+    LauncherConfig, ProcessHandle, Spawner, StopOptions, SystemSpawner,
 };

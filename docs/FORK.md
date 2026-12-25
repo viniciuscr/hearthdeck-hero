@@ -556,6 +556,11 @@ date, upstream commit, files, and resolution.
     notification's title renamed by hand.
   - `crates/i18n/src/lib.rs`: Japanese is one more of upstream's files (F-020).
 
+- **2026-12-25, upstream `f1d555ad`** (10 commits: how each game is told to be running,
+  Steam games started outside the app, launchers that start a game again). One file
+  conflicted, `crates/launch/src/runtime/process.rs`: upstream's side; the fork's was
+  only the rename inside a `tr!`, which happens at runtime (F-005).
+
 ## Releases
 
 - Cut a release from `fork/main` with the **Fork Release** workflow
