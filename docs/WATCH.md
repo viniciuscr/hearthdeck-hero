@@ -1237,7 +1237,7 @@ Envelope, source `stremio-core`:
   `vote_count.gte=200` so one ten-vote title cannot win), a **length** bucket
   (`with_runtime.lte=89`, `gte/lte=90/120`, `gte=121` — a show's episode length,
   which is what TMDB measures), an **original language** (`with_original_language`,
-  offered in the language's own words), **adult content** and, for series only, a
+  offered in the language's own words, the machine's first), **adult content** and, for series only, a
   **production status** (`with_status`: returning 0, ended 3, canceled 4). Values
   are stable ids where the words are ours and TMDB's own names otherwise; the
   panel localizes the labels and the length/adult/status words

@@ -59,7 +59,7 @@ const RATINGS: [&str; 4] = ["9+", "8+", "7+", "6+"];
 const LENGTHS: [&str; 3] = ["short", "medium", "long"];
 /// The original languages the filter offers, in their own words (a language
 /// reads the same in every UI language) and TMDB's code.
-const LANGUAGES: [(&str, &str); 12] = [
+const LANGUAGES: [(&str, &str); 13] = [
     ("English", "en"),
     ("Español", "es"),
     ("Français", "fr"),
@@ -72,6 +72,7 @@ const LANGUAGES: [(&str, &str); 12] = [
     ("हिन्दी", "hi"),
     ("Русский", "ru"),
     ("Türkçe", "tr"),
+    ("Polski", "pl"),
 ];
 /// `include_adult` is a yes/no, so the row is too: **Hide** or **Show**, never an
 /// "All" that would be a second name for Hide. TMDB's own default is to leave
@@ -142,7 +143,7 @@ impl WatchCatalogSource for Tmdb {
                     CatalogFilter {
                         id: "language".into(),
                         label: "language".into(),
-                        values: LANGUAGES.iter().map(|(name, _)| (*name).to_owned()).collect(),
+                        values: languages(heronite_i18n::system_lang().code()),
                         required: false,
                     },
                     CatalogFilter {
@@ -396,6 +397,13 @@ fn sort_of(sort: CatalogSort, kind: &str) -> &'static str {
 /// The value chosen for a filter, when one is.
 fn chosen<'a>(filters: &'a [(String, String)], id: &str) -> Option<&'a str> {
     filters.iter().find(|(filter, _)| filter == id).map(|(_, value)| value.as_str()).filter(|value| !value.is_empty())
+}
+
+/// The languages by name, the machine's (`pt-BR`) first.
+fn languages(machine: &str) -> Vec<String> {
+    let machine = machine.split('-').next().unwrap_or_default();
+    let (first, rest): (Vec<_>, Vec<_>) = LANGUAGES.iter().partition(|(_, code)| *code == machine);
+    first.into_iter().chain(rest).map(|(name, _)| (*name).to_owned()).collect()
 }
 
 /// TMDB's language code for the language filter's value (`日本語` → `ja`).
@@ -781,6 +789,13 @@ mod tests {
         assert!(discover.contains("with_status=4"), "canceled is TMDB's 4: {discover}");
         assert!(discover.contains("include_adult=false"), "{discover}");
         assert!(discover.contains("with_runtime.gte=121"), "a long episode: {discover}");
+    }
+
+    #[test]
+    fn the_machines_language_is_offered_first() {
+        assert_eq!(languages("pt-BR")[..3], ["Português", "English", "Español"]);
+        assert_eq!(languages("en")[0], "English");
+        assert_eq!(languages("xx").len(), LANGUAGES.len(), "one TMDB's list does not have changes nothing");
     }
 
     #[test]

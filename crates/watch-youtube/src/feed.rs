@@ -123,7 +123,7 @@ fn ask<T: DeserializeOwned>(http: &dyn Transport, token: &str, list: &str, query
         200 => Ok(Some(serde_json::from_slice(&body).context("reading YouTube's answer")?)),
         404 => Ok(None),
         403 if String::from_utf8_lossy(&body).contains("quotaExceeded") => {
-            bail!("Google says the daily limit of your Google client is used up: it starts again at midnight, Pacific time")
+            bail!("Google says your Google client has no requests left today. If its console shows a limit of 0 Queries per day, it never had any: see BOOTSTRAP.md")
         }
         403 if String::from_utf8_lossy(&body).contains("accessNotConfigured") => {
             bail!("the YouTube Data API is not enabled for this machine's Google client")
@@ -356,7 +356,7 @@ mod tests {
     fn a_used_up_day_is_said_in_words() {
         let refused = json!({"error": {"errors": [{"reason": "quotaExceeded"}]}});
         let error = subscriptions(&YouTube(vec![("subscriptions", 403, refused)]), "token").unwrap_err();
-        assert!(error.to_string().contains("daily limit"), "{error:#}");
+        assert!(error.to_string().contains("no requests left"), "{error:#}");
     }
 
     #[test]

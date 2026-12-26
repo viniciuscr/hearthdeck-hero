@@ -26,12 +26,13 @@ use crate::ui::icon;
 const SHOW_LABELS: [&str; 3] = [n_!("All"), n_!("Installed"), n_!("Not installed")];
 
 /// The catalogue filters a Watch tab keeps, in this order: what a console person
-/// browses by. The rest a source declares (length, language, adult, a show's
+/// browses by. The original language is one of them: a year alone brings every
+/// country's titles. The rest a source declares (length, adult, a show's
 /// status, a network, a country) stay on its own screens; a console panel is a
 /// panel, not a form. The type (films or series) splits an anime list, and season
 /// and format are how anime is browsed (AniList declares them); a source without
 /// them shows none.
-const KEY_FILTERS: [&str; 6] = ["type", "genre", "year", "season", "format", "rating"];
+const KEY_FILTERS: [&str; 7] = ["type", "genre", "year", "language", "season", "format", "rating"];
 
 /// The indices of [`KEY_FILTERS`] in a catalogue's own filter list, in that
 /// order; a source that declares none of them shows none.
@@ -601,9 +602,8 @@ mod tests {
     fn a_catalogue_keeps_only_the_key_filters() {
         use heronite_watch::catalog::CatalogFilter;
         let filter = |id: &str| CatalogFilter { id: id.to_owned(), label: id.to_owned(), values: vec!["a".to_owned()], required: false };
-        // TMDB's order: length, genre, adult, rating, year, status.
-        let tmdb = ["length", "genre", "adult", "rating", "year", "status"].map(filter);
-        assert_eq!(key_filter_indices(&tmdb), [1, 4, 3], "genre, year, rating — the order the panel draws");
+        let tmdb = ["length", "genre", "adult", "rating", "language", "year", "status"].map(filter);
+        assert_eq!(key_filter_indices(&tmdb), [1, 5, 4, 3], "genre, year, language, rating — the order the panel draws");
         // Simkl's: network, country, genre, year.
         let simkl = ["network", "country", "genre", "year"].map(filter);
         assert_eq!(key_filter_indices(&simkl), [2, 3], "the ones it has, in the panel's order");

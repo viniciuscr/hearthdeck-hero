@@ -6,6 +6,7 @@ license.workspace = true
 description = "TMDB as a Watch catalog source: discover for films and series, keyed by IMDb id"
 
 [dependencies]
+heronite-i18n = { path = "../i18n" }
 heronite-watch-core = { path = "../watch-core" }
 anyhow.workspace = true
 log.workspace = true

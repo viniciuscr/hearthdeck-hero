@@ -514,6 +514,10 @@ their own** and no release carries one:
 - **Setting it later**: `scripts/bootstrap.sh --only youtube`. It is written for the
   app's account (`hearthdeck-hero`), or the one `--user` names: the app finds it only
   when it runs as that account. Settings → Watch → Accounts says where it looked.
+- **"No requests left today" on the first day**: open the YouTube Data API's **Quotas**
+  in Google's console. **Queries per day** should be 10,000; Google gives some new
+  projects 0, and then every request is refused. **Edit quota** there, or its audit
+  form, asks for it. The app can do nothing about it.
 - **How the person signs in**: with a code approved on a phone, as for Simkl. Google
   warns that the app is not verified: it is your own. It is allowed to read the
   account's lists and to change nothing, and the player never gets the sign-in.

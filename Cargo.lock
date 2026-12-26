@@ -4553,6 +4553,7 @@ version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "heronite-i18n",
  "heronite-watch-core",
  "log",
  "serde",
