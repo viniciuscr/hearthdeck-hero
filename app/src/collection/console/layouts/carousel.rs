@@ -473,23 +473,17 @@ impl CollectionView {
     /// left on, in their order, as its grid offers them.
     fn carousel_pills(&self, tab: usize, spec: &TabSpec) -> Vec<Pill> {
         if self.is_my_list(spec) {
-            let mut pills: Vec<Pill> = self.watch_lists().iter().enumerate().map(|(i, list)| (i, list.label().into())).collect();
-            // There is no filter bar here: the list says what narrows it.
-            let by = self.watch_narrowed(tab);
-            if let Some((_, label)) = pills.get_mut(self.carousel_filter(tab, spec)).filter(|_| !by.is_empty()) {
-                *label = format!("{label} \u{b7} {}", by.join(" \u{b7} ")).into();
-            }
-            return pills;
+            return self.watch_list_names(tab).0.into_iter().enumerate().collect();
         }
         order().iter().map(|&id| (id, pill_name(id).into())).collect()
     }
 
     /// The pill a tab is on; My list keeps its own with the rest of its filters.
     fn carousel_filter(&self, tab: usize, spec: &TabSpec) -> usize {
-        let nav = self.console.tab_navs.get(tab);
         if self.is_my_list(spec) {
-            return nav.map(|nav| nav.grid.filters.list).filter(|list| *list < self.watch_lists().len()).unwrap_or(0);
+            return self.watch_list_names(tab).1;
         }
+        let nav = self.console.tab_navs.get(tab);
         nav.map_or(CAROUSEL_INSTALLED, |nav| known(nav.carousel.filter))
     }
 

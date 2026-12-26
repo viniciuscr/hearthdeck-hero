@@ -50,12 +50,26 @@ impl CollectionView {
         by
     }
 
+    /// My list's lists by name and the one `tab` is on, for a layout with no filter
+    /// bar: its name also says what narrows it.
+    pub(super) fn watch_list_names(&self, tab: usize) -> (Vec<SharedString>, usize) {
+        let mut names: Vec<SharedString> = self.watch_lists().iter().map(|list| list.label().into()).collect();
+        let kept = self.console.tab_navs.get(tab).map_or(0, |nav| nav.grid.filters.list);
+        let at = if kept < names.len() { kept } else { 0 };
+        let by = self.watch_narrowed(tab);
+        if !by.is_empty() {
+            names[at] = format!("{} \u{b7} {}", names[at], by.join(" \u{b7} ")).into();
+        }
+        (names, at)
+    }
+
     /// Takes all of that off; the list and its order stay.
     pub(super) fn watch_widen(&mut self, tab: usize) {
         self.console.search.clear();
         let filters = &mut self.tab_nav(tab).grid.filters;
         (filters.kind, filters.genre, filters.provider) = (0, None, None);
         self.tab_nav(tab).carousel.restart_list();
+        self.tab_nav(tab).wheel.restart_list();
     }
 
     /// The lists My list offers, in the person's order.

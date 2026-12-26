@@ -161,6 +161,12 @@ const SEAMS: &[Seam] = &[
         why: "the page's facts say watched, not played, and the Watch home's main row says which one it is",
     },
     Seam {
+        file: "app/src/collection/console/layouts/wheel.rs",
+        register: &["F-008"],
+        sites: &["Fork-Seam: F-008", "self.watch_list_names(tab)"],
+        why: "left and right go through My list's lists there",
+    },
+    Seam {
         file: "app/src/collection/console/layouts/xbox.rs",
         register: &["F-008"],
         sites: &["Fork-Seam: F-008", "self.home_lead_title(&spec.source)"],

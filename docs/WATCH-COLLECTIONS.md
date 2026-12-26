@@ -75,7 +75,9 @@ sorts by `Popular | Rating | Newest | Title`, so the rail is called **Popular**.
 > Continue watching. The page keeps the lists chosen in Customize, and their
 > order, **in every layout**: Carousel has them as its pills, over the same
 > search, order and filters as the grid; a layout of rows has one row per list,
-> the first of them as its main row. The rules are in `app/src/fork/watch/my_list.rs`. A saved
+> the first of them as its main row; Wheel goes through them with left and right.
+> **Movies, Series and Anime** in a layout of rows have the home's rows, each with
+> that page's titles alone, and then all of them. The rules are in `app/src/fork/watch/my_list.rs`. A saved
 > theme takes the new names, layout and order once (`watchHomeTabs` in
 > `console-watch.json`), and only for tabs still carrying the space's own old
 > names. Where §2 and §6 say otherwise, this holds.

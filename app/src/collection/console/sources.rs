@@ -396,6 +396,15 @@ impl CollectionView {
         if source == "all" && self.space == crate::collection::Space::Watch {
             return self.watch_home_rails(&games);
         }
+        // Movies, Series and Anime as rows are the home's, with that page's titles
+        // alone, and then all of them.
+        if self.space == crate::collection::Space::Watch && source.starts_with("type:") {
+            let mut rows = self.watch_home_rails(&games);
+            let mut all = shelf(EVERY.to_owned(), tr!("All titles").to_owned(), games);
+            all.keys = self.drawn_shelf(source, EVERY, all.keys);
+            rows.extend((!all.keys.is_empty()).then_some(all));
+            return rows;
+        }
         shelves
     }
 
@@ -427,7 +436,7 @@ impl CollectionView {
                 continue;
             }
             if id == my_list::LIST_RAIL {
-                shelves.extend(self.list_row());
+                shelves.extend(self.list_row(all));
                 continue;
             }
             if let Some((_, descriptor)) = self.watch.collections.iter().find(|(_, rail)| rail.id == *id) {
@@ -491,11 +500,13 @@ impl CollectionView {
     /// "From your list": the watchlist's titles still to start, the last added
     /// first, cut to a short row whose last tile opens My list. A theme without
     /// that tab has nowhere to send the rest, so its row holds them all.
-    fn list_row(&self) -> Option<Shelf> {
+    /// Only what `all`, the page's titles, holds.
+    fn list_row(&self, all: &[&CollectionGame]) -> Option<Shelf> {
         let source = my_list::List::Watchlist.source();
         let games = self.console_games(source);
-        let mut keys: Vec<SharedString> =
-            games.iter().filter(|game| my_list::to_start(game)).map(|game| SharedString::from(game.key.clone())).collect();
+        let here: std::collections::HashSet<&str> = all.iter().map(|game| game.key.as_str()).collect();
+        let offered = games.iter().filter(|game| my_list::to_start(game) && here.contains(game.key.as_str()));
+        let mut keys: Vec<SharedString> = offered.map(|game| SharedString::from(game.key.clone())).collect();
         let total = keys.len();
         if crate::console::look::theme().tabs.iter().any(|tab| tab.source == my_list::SOURCE) {
             keys.truncate(my_list::ROW);
@@ -674,10 +685,14 @@ fn fxhash(s: &str) -> u64 {
 /// The kind of the Continue watching row.
 const CONTINUE: &str = "shelf:continue";
 
-/// Whether a tab is a Watch page of rows, whose first row leads: the home, and My
-/// list, where it is the first of the lists the person left on.
+/// The kind of the row with every title of a page.
+const EVERY: &str = "shelf:every";
+
+/// Whether a tab's first row leads in a layout of rows: every Watch page. The home
+/// and the pages of one type have the rows Settings lists, My list the lists the
+/// person left on.
 fn leads(space: crate::collection::Space, source: &str) -> bool {
-    space == crate::collection::Space::Watch && (source == "all" || source == my_list::SOURCE)
+    space == crate::collection::Space::Watch && (source == "all" || source == my_list::SOURCE || source.starts_with("type:"))
 }
 
 /// The Continue watching rail of `started` (each title with when), in its order;
@@ -774,10 +789,10 @@ mod tests {
     }
 
     #[test]
-    fn only_a_watch_page_of_rows_hands_its_first_row_to_the_layout() {
+    fn only_a_watch_page_hands_its_first_row_to_the_layout() {
         use crate::collection::Space;
         assert!(leads(Space::Watch, "all"));
-        assert!(!leads(Space::Watch, "type:movie"), "a catalogue keeps its own order");
+        assert!(leads(Space::Watch, "type:movie"), "its history is not what a page of films opens with");
         assert!(leads(Space::Watch, my_list::SOURCE), "every list at once would bring back the ones turned off");
         assert!(!leads(Space::Games, "all"), "games go on with the last played");
     }

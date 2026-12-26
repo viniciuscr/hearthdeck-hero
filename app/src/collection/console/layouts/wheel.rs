@@ -118,9 +118,32 @@ fn wheel_pick(games: &[Entry], want: usize) -> Data {
     Data { keys, filters, active }
 }
 
+/// ‹ the filter › and how many it holds.
+fn wheel_head(data: &Data) -> Div {
+    let (_, label, count) = &data.filters[data.active];
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(u(12.))
+        .h(u(HEAD))
+        .px(u(SIDE))
+        .child(div().child(crate::ui::icon(Icon::ChevronLeft, u(22.), theme::text_muted())).on_pads([Pad::Left]))
+        .child(kit::title(label.clone(), 22.))
+        .child(div().child(crate::ui::icon(Icon::ChevronRight, u(22.), theme::text_muted())).on_pads([Pad::Right]))
+        .child(div().text_size(u(15.)).text_color(theme::text_muted()).child(super::count_label(*count)))
+}
+
 impl CollectionView {
     fn wheel_data(&mut self, tab: usize, spec: &TabSpec, want: usize) -> Data {
         let keys = self.grid_keys(tab, spec);
+        // Fork-Seam: F-008 — ‹ › goes through My list's lists there.
+        if self.is_my_list(spec) {
+            let (names, active) = self.watch_list_names(tab);
+            // The count shows for the one it is on, as the filters leave it.
+            let filters = names.into_iter().map(|name| (Filter::All, name, keys.len())).collect();
+            return Data { filters, active, keys };
+        }
         let Some(lib) = self.lib.clone() else { return wheel_pick(&[], want) };
         let org = self.organize();
         let games: Vec<Entry> = keys
@@ -137,7 +160,12 @@ impl CollectionView {
         let want = self.tab_nav(tab).wheel.filter;
         let data = self.wheel_data(tab, spec, want);
         let n = data.keys.len();
+        let head = wheel_head(&data);
         if n == 0 {
+            if self.is_my_list(spec) {
+                let empty = div().flex_1().child(self.watch_grid_empty(tab, spec));
+                return div().flex().flex_col().size_full().child(head).child(empty).into_any_element();
+            }
             return super::no_games();
         }
         let nav = &mut self.tab_nav(tab).wheel;
@@ -156,18 +184,6 @@ impl CollectionView {
         let area = crate::ui::content_size(window);
         let (vw, vh) = (f32::from(area.width) / scale, f32::from(area.height) / scale);
         let list_w = (vw * 0.37).round().min(470.);
-        let (_, label, count) = &data.filters[data.active];
-        let head = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(u(12.))
-            .h(u(HEAD))
-            .px(u(SIDE))
-            .child(div().child(crate::ui::icon(Icon::ChevronLeft, u(22.), theme::text_muted())).on_pads([Pad::Left]))
-            .child(kit::title(label.clone(), 22.))
-            .child(div().child(crate::ui::icon(Icon::ChevronRight, u(22.), theme::text_muted())).on_pads([Pad::Right]))
-            .child(div().text_size(u(15.)).text_color(theme::text_muted()).child(super::count_label(*count)));
 
         let handle = glide.handle().clone();
         let row_px = f32::from(u(ROW));
@@ -413,7 +429,22 @@ impl CollectionView {
         let want = self.tab_nav(tab).wheel.filter;
         let data = self.wheel_data(tab, spec, want);
         let n = data.keys.len();
+        if self.is_my_list(spec) && matches!(pad, Pad::Left | Pad::Right) {
+            let next = super::step(data.active, data.filters.len(), pad.dir(), true);
+            self.tab_nav(tab).grid.filters.choose_list(next);
+            self.tab_nav(tab).wheel.restart_list();
+            return true;
+        }
+        if self.is_my_list(spec) && pad == Pad::B && !self.watch_narrowed(tab).is_empty() {
+            self.watch_widen(tab);
+            return true;
+        }
         if n == 0 {
+            // An empty list can still be searched or filtered differently.
+            if pad == Pad::Y && self.is_my_list(spec) {
+                self.open_console_filters(window, cx);
+                return true;
+            }
             return false;
         }
         let nav = &mut self.tab_nav(tab).wheel;
