@@ -87,6 +87,8 @@ pub enum Step {
     Pending,
     /// Wait [`SLOW_DOWN`] seconds more between polls.
     SlowDown,
+    /// Asking again will not help, and why.
+    Ended(String),
     Approved(Tokens),
 }
 
@@ -124,18 +126,31 @@ fn ask(http: &dyn Transport, url: &str, fields: &[(&str, &str)]) -> Result<Answe
     match answer.error.as_str() {
         "" if status == 200 => Ok(answer),
         "" => bail!("Google sign-in: HTTP {status}"),
-        "invalid_client" | "unauthorized_client" => {
-            bail!("Google does not know this machine's client: it must be of the type \"TVs and Limited Input devices\"")
-        }
         _ => Ok(answer),
+    }
+}
+
+/// Google's refusal, in words.
+fn refusal(error: &str) -> String {
+    match error {
+        "access_denied" => "the sign-in was refused on the phone".into(),
+        "expired_token" => "the code ran out before it was approved: start again".into(),
+        "invalid_grant" => "the YouTube sign-in has ended: sign in again".into(),
+        "invalid_client" | "unauthorized_client" => {
+            "Google refused this machine's client: check its ID and secret, and that its type is \"TVs and Limited Input devices\"".into()
+        }
+        other => format!("Google refused the sign-in ({other})"),
     }
 }
 
 /// Asks for a code to show.
 pub fn start(http: &dyn Transport, client: &Client) -> Result<DeviceCode> {
     let answer = ask(http, DEVICE, &[("client_id", &*client.id), ("scope", SCOPE)])?;
+    if !answer.error.is_empty() {
+        bail!(refusal(&answer.error));
+    }
     if answer.device_code.is_empty() || answer.user_code.is_empty() {
-        bail!("Google gave no sign-in code ({})", answer.error);
+        bail!("Google gave no sign-in code");
     }
     let or = |value: u64, default| if value > 0 { value } else { default };
     Ok(DeviceCode {
@@ -161,9 +176,7 @@ pub fn poll(http: &dyn Transport, client: &Client, code: &DeviceCode) -> Result<
         }
         "authorization_pending" => Ok(Step::Pending),
         "slow_down" => Ok(Step::SlowDown),
-        "access_denied" => bail!("the sign-in was refused on the phone"),
-        "expired_token" => bail!("the code ran out before it was approved: start again"),
-        other => bail!("Google refused the sign-in ({other})"),
+        other => Ok(Step::Ended(refusal(other))),
     }
 }
 
@@ -207,10 +220,8 @@ pub fn access(http: &dyn Transport, client: &Client, store: &dyn Credentials) ->
         ("grant_type", "refresh_token"),
     ];
     let answer = ask(http, TOKEN, &fields)?;
-    match answer.error.as_str() {
-        "" => {}
-        "invalid_grant" => bail!("the YouTube sign-in has ended: sign in again"),
-        other => bail!("Google refused to renew the sign-in ({other})"),
+    if !answer.error.is_empty() {
+        bail!(refusal(&answer.error));
     }
     let fresh = tokens(answer, &held.refresh_token)?;
     store.set(PROVIDER, &secret_of(&fresh)).context("keeping the YouTube sign-in")?;
@@ -333,8 +344,10 @@ mod tests {
         let poll = |status, body| poll(&Google::says(status, body), &client(), &code());
         assert_eq!(poll(428, r#"{"error":"authorization_pending"}"#).unwrap(), Step::Pending);
         assert_eq!(poll(403, r#"{"error":"slow_down"}"#).unwrap(), Step::SlowDown);
-        assert!(poll(403, r#"{"error":"access_denied"}"#).is_err());
-        assert!(poll(502, "<html>").is_err());
+        for refused in [r#"{"error":"access_denied"}"#, r#"{"error":"invalid_client"}"#] {
+            assert!(matches!(poll(403, refused).unwrap(), Step::Ended(_)), "{refused}");
+        }
+        assert!(poll(502, "<html>").is_err(), "worth asking again");
         let Step::Approved(tokens) = poll(200, r#"{"access_token":"a","refresh_token":"r","expires_in":3599}"#).unwrap() else {
             panic!("approved")
         };

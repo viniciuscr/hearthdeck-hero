@@ -20,6 +20,7 @@ use crate::ui::fields::{meta_text, select_field};
 
 pub mod qr;
 mod qr_overlay;
+mod youtube;
 
 pub mod registration;
 
@@ -59,6 +60,7 @@ pub struct State {
     /// An AniList sign-in the browser brought that waits for the person to say it
     /// is theirs (the name it belongs to).
     pub anilist_pending: Option<SharedString>,
+    youtube: youtube::Account,
     pub signing_in: Option<(AnimeAccount, u64)>,
     pub sign_in_attempts: u64,
     /// The person's own stream addon URLs. They can carry the person's keys, so
@@ -126,6 +128,7 @@ impl State {
             anilist_ready,
             anilist_name,
             anilist_pending: None,
+            youtube: youtube::Account::new(&ctx.app),
             mal_ready,
             mal_signed_in,
             signing_in: None,
@@ -393,6 +396,7 @@ fn providers() -> Vec<Provider> {
     for account in AnimeAccount::ALL {
         add(account.id(), account.name(), |entry| entry.account = true);
     }
+    add(youtube::ID, "YouTube", |entry| entry.account = true);
     // The streaming services first: they hold the person's account, and the
     // sources only fill in what those provide.
     out.sort_by_key(|provider| !provider.media);
@@ -712,6 +716,9 @@ fn provider_card(d: &mut SettingsPage, provider: &Provider, cx: &mut Context<Set
     }
     if provider.id == "simkl" {
         rows.push(simkl_card(d, cx));
+    }
+    if provider.id == youtube::ID {
+        rows.push(youtube::card(d, cx));
     }
     if let Some(account) = AnimeAccount::of(&provider.id) {
         rows.push(anime_card(d, account, cx));
@@ -2216,6 +2223,9 @@ pub(crate) fn account_rows(d: &SettingsPage) -> Vec<Row> {
                     rows.push(Row::action("watch-simkl-connect", tr!("Connect Simkl")).desc(hint));
                 }
             }
+            if provider.id == youtube::ID {
+                rows.extend(youtube::rows(d));
+            }
             if let Some(account) = AnimeAccount::of(&provider.id) {
                 rows.extend(anime_rows(d, account));
             }
@@ -2241,6 +2251,7 @@ pub(crate) fn account_apply(d: &mut SettingsPage, outcome: Outcome, _window: &mu
             "watch-tmdb-sign-out" => sign_out_tmdb(d, cx),
             "watch-simkl-connect" => connect_simkl(d, cx),
             "watch-simkl-sign-out" => sign_out_simkl(d, cx),
+            other if youtube::apply(d, other, cx) => {}
             other => {
                 if let Some((account, action)) = AnimeAccount::from_row(other) {
                     anime_action(d, account, action, cx);
@@ -2467,7 +2478,7 @@ mod tests {
         // account. Cinemeta has none, so it never shows a card there.
         let accounts: Vec<&str> = all.iter().filter(|provider| has_account(provider)).map(|provider| provider.id.as_str()).collect();
         assert_eq!(accounts[0], "stremio", "the media service leads");
-        for id in ["tmdb", "simkl", "anilist", "mal"] {
+        for id in ["tmdb", "simkl", "anilist", "mal", "youtube"] {
             assert!(accounts.contains(&id), "{id} has an account card: {accounts:?}");
         }
         assert!(!accounts.contains(&"cinemeta") && !accounts.contains(&"kitsu"), "a source without an account is absent");

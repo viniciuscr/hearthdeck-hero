@@ -190,9 +190,9 @@ mod tests {
             };
             let address = url.as_str();
             let answer = if address.contains("subscriptions") {
-                json!({"items": ["UCquiet", "UCloud"].map(|id| json!({"snippet": {"title": id, "resourceId": {"channelId": id}}}))})
+                json!({"items": (["UCquiet", "UCloud"].map(|id| json!({"snippet": {"title": id, "resourceId": {"channelId": id}}})))})
             } else if address.contains("videos?") {
-                json!({"items": ["new", "older", "ancient"].map(|id| json!({"id": id, "contentDetails": {"duration": "PT10M"}}))})
+                json!({"items": (["new", "older", "ancient"].map(|id| json!({"id": id, "contentDetails": {"duration": "PT10M"}})))})
             } else if address.contains("UULFquiet") {
                 if self.quiet {
                     return Ok((500, Vec::new()));

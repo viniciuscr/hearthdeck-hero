@@ -18,7 +18,7 @@ pub const SOURCES: Section = Section::WatchSources;
 pub const HOME: Section = Section::WatchHome;
 pub const GROUP: (&str, &[Section]) = (n_!("Watch"), &[Section::Watch, Section::WatchProviders, Section::WatchSources, Section::WatchHome]);
 pub const KEYWORDS: &str = "watch stremio movies series theme reset filmes series tema reiniciar";
-pub const PROVIDER_KEYWORDS: &str = "watch providers stremio tmdb simkl cinemeta account link qr api key client id pin sign in connect service torrent filmes series provedores conta chave entrar conectar servico";
+pub const PROVIDER_KEYWORDS: &str = "watch providers stremio tmdb simkl youtube google cinemeta account link qr api key client id pin sign in connect service torrent filmes series provedores conta chave entrar conectar servico";
 pub const SOURCE_KEYWORDS: &str =
     "watch sources streams catalogs catalogues metadata providers priority order torrent cinemeta tmdb simkl stremio filmes series fontes transmissao catalogos metadados provedores prioridade ordem";
 pub const HOME_KEYWORDS: &str = "watch home rails continue watching recommended top rated popular my list watchlist minha lista filmes series inicio prateleiras continuar assistindo recomendados destaques";
