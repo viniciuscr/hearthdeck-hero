@@ -57,7 +57,7 @@ pub enum Page {
 impl Page {
     pub fn title(self) -> &'static str {
         match self {
-            // Fork-Seam: F-034 — one space of two here, named by what is in it.
+            // F-034: one space of two here, named by what is in it.
             Page::Collection => tr!("Games"),
             Page::Downloads => tr!("Downloads"),
             Page::WineManager => tr!("Wine Manager"),
