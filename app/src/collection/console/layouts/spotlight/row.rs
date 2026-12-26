@@ -172,7 +172,8 @@ impl CollectionView {
                         .children({
                             let running = running.filter(|_| theme.tiles.badges != Badges::Off);
                             let left_copies = copies.filter(|_| corner_taken);
-                            (running.is_some() || left_copies.is_some()).then(|| {
+                            let watched = self.console_watched(key);
+                            (running.is_some() || watched || left_copies.is_some()).then(|| {
                                 div()
                                     .absolute()
                                     .top(u(6.))
@@ -182,6 +183,7 @@ impl CollectionView {
                                     .items_start()
                                     .gap(u(4.))
                                     .children(running.map(|b| kit::badge(b, theme::console_btn_a())))
+                                    .children(watched.then(|| super::super::super::tile::watched_mark(k)))
                                     .children(left_copies.map(super::super::super::tile::copies_badge))
                             })
                         })

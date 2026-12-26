@@ -497,6 +497,7 @@ impl CollectionView {
             )))
             .children(badges)
             .children(self.console_copies_corner(key).map(super::super::tile::copies_corner))
+            .children(self.console_watched(key).then(|| super::super::tile::watched_corner(self.console_copies_corner(key), kit::scale())))
             .children(self.console_seen_part(key).map(|part| super::super::tile::seen_bar(part, lift)))
             .children(game.map(|g| {
                 div()
@@ -546,6 +547,7 @@ impl CollectionView {
             )))
             // No category overlay here: the copies always take the top-right.
             .children(self.console_copies_corner(key).map(|(n, _)| super::super::tile::copies_corner((n, false))))
+            .children(self.console_watched(key).then(|| super::super::tile::watched_corner(None, kit::scale())))
             .children(self.console_seen_part(key).map(|part| super::super::tile::seen_bar(part, 0.)))
             .child(
                 div()

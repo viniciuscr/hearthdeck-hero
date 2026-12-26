@@ -87,7 +87,13 @@ impl CollectionView {
         if self.space != crate::collection::Space::Watch {
             return None;
         }
-        crate::fork::watch::sources::seen_part(self.lib.as_ref()?.get(key)?)
+        let game = self.lib.as_ref()?.get(key)?;
+        crate::fork::watch::sources::seen_part(game).filter(|_| !self.watch_finished_title(game))
+    }
+
+    /// Whether `key` wears [`watched_mark`]: as the bar, in every theme.
+    pub(super) fn console_watched(&self, key: &str) -> bool {
+        self.lib.as_ref().and_then(|lib| lib.get(key)).is_some_and(|game| self.watch_finished_title(game))
     }
 
     pub(super) fn console_categories(&self, key: &str) -> Option<(CategoryStyle, Vec<CategoryBadge>)> {
@@ -204,6 +210,7 @@ impl CollectionView {
             // What the game is, not a decoration: shown even with badges off.
             copies: self.console_copy_count(key),
             seen: self.console_seen_part(key),
+            watched: self.console_watched(key),
             title: title.clone(),
             top_r: !has_header,
             bottom_r: !has_bar,
@@ -294,6 +301,8 @@ struct TileArt {
     copies: usize,
     /// How much of a film or an episode left part way was seen.
     seen: Option<f32>,
+    /// Watched to its end.
+    watched: bool,
     title: String,
     /// Round the art's top / bottom corners (no strip / bar on that side).
     top_r: bool,
@@ -340,29 +349,31 @@ impl TileArt {
         // The copies take the top-right as on the desktop, else join the stack.
         let copies = (self.copies > 1).then_some(self.copies);
         let moved_copies = copies.filter(|_| corner_taken || self.new || self.favourite);
-        let stack = (self.badge.is_some() || moved_new || moved_heart || moved_copies.is_some() || !circles.is_empty()).then(|| {
-            div()
-                .absolute()
-                .top(u(8.))
-                .left(u(8.))
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(u(6.))
-                .children(self.badge.map(|b| kit::badge(b, theme::console_btn_a())))
-                .children(moved_copies.map(copies_badge))
-                .when(moved_new || moved_heart, |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(u(6.))
-                            .when(moved_new, |d| d.child(new_pill()))
-                            .when(moved_heart, |d| d.child(heart())),
-                    )
-                })
-                .when(!circles.is_empty(), |d| d.child(div().flex().gap(u(4.)).children(circles)))
-        });
+        let stack = (self.badge.is_some() || self.watched || moved_new || moved_heart || moved_copies.is_some() || !circles.is_empty())
+            .then(|| {
+                div()
+                    .absolute()
+                    .top(u(8.))
+                    .left(u(8.))
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(u(6.))
+                    .children(self.badge.map(|b| kit::badge(b, theme::console_btn_a())))
+                    .when(self.watched, |d| d.child(watched_mark(kit::scale())))
+                    .children(moved_copies.map(copies_badge))
+                    .when(moved_new || moved_heart, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(u(6.))
+                                .when(moved_new, |d| d.child(new_pill()))
+                                .when(moved_heart, |d| d.child(heart())),
+                        )
+                    })
+                    .when(!circles.is_empty(), |d| d.child(div().flex().gap(u(4.)).children(circles)))
+            });
         let picture: AnyElement = match self.src.clone() {
             Some(s) => {
                 round(img(s).size_full().object_fit(ObjectFit::Cover).grayscale(self.grey), top_r, bottom_r, inner).into_any_element()
@@ -449,6 +460,28 @@ pub(super) fn seen_bar(part: f32, lift: f32) -> Div {
         .rounded_full()
         .bg(theme::black_a(0.6))
         .child(div().h_full().w(relative(part.clamp(0.04, 1.))).rounded_full().bg(white()))
+}
+
+/// The check on a title watched to its end: white as [`seen_bar`], which it is the
+/// end of, and legible on any picture.
+pub(super) fn watched_mark(unit: f32) -> Div {
+    let v = |d: f32| px(d * unit);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(v(26.))
+        .rounded_full()
+        .bg(white())
+        .shadow(kit::shadow(0.5, 2., 8.))
+        .child(crate::ui::icon(Icon::Check, v(18.), rgb(0x111318)))
+}
+
+/// [`watched_mark`] in the top-left corner, under the copies when they are there.
+pub(super) fn watched_corner(copies: Option<(usize, bool)>, unit: f32) -> Div {
+    let top = if copies.is_some_and(|(_, left)| left) { 38. } else { 8. };
+    watched_mark(unit).absolute().top(px(top * unit)).left(px(8. * unit))
 }
 
 /// The colour an extension badge of `tone` is filled with.

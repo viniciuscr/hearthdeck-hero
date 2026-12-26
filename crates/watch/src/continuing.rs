@@ -12,6 +12,7 @@
 //! what the person took off the list ([`remove`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -59,6 +60,50 @@ pub fn continuing(app: &AppPaths, titles: &[Title]) -> HashMap<String, String> {
         });
     }
     listed
+}
+
+/// The series of `titles` with nothing left to watch, by id: every episode out was
+/// watched, or a tracker says so of a show whose episodes nobody has loaded. One
+/// leaves when a new episode airs.
+pub fn finished(app: &AppPaths, titles: &[Title]) -> HashSet<String> {
+    let local = LocalProgress::read(app);
+    let now = Utc::now();
+    let over = |title: &&Title| {
+        let provider = title.providers.iter().next().map(|provider| provider.as_str()).unwrap_or_default();
+        let details = || details_of(app, provider, title.key.id.as_str(), "series");
+        title.key.kind.as_str() == "series" && is_over(title, local.of(title).as_deref(), details, now)
+    };
+    titles.iter().filter(over).map(|title| title.key.id.as_str().to_owned()).collect()
+}
+
+fn is_over(title: &Title, record: Option<&MovieProgress>, details: impl FnOnce() -> Option<TitleDetails>, now: DateTime<Utc>) -> bool {
+    let account = title.watched.as_ref().filter(|seen| account_later(record, seen) && seen.position_ms > 0);
+    if account.is_some_and(|seen| !ended(seen.position_ms, seen.duration_ms)) {
+        return false;
+    }
+    let filed = record.is_some_and(|record| {
+        let since = record.standing().filter(|fact| fact.standing == Standing::Completed).map(|fact| fact.since);
+        since.is_some_and(|since| record.last_here().is_none_or(|here| since > here))
+    });
+    if !filed && account.is_none() && !record.is_some_and(has_finished) {
+        return false;
+    }
+    let Some(details) = details().filter(|details| !details.episodes.is_empty()) else { return filed };
+    if let Some(video) = account.and_then(|seen| seen.video.as_deref()).filter(|video| details.episode_with_id(video).is_some()) {
+        return episode_after(record, &details.episodes, video, now).is_none();
+    }
+    match record {
+        // Only the newest episode of a long show leaves nothing after it either.
+        Some(record) if has_finished(record) => {
+            let most = || tally(record, &details, now).is_some_and(|(watched, out)| watched * 2 >= out);
+            caught_up(record, &details) && (filed || most())
+        }
+        _ => filed,
+    }
+}
+
+fn has_finished(record: &MovieProgress) -> bool {
+    record.episodes.values().any(|episode| episode.finished)
 }
 
 /// Takes a title off Continue watching until it is watched again. What was watched
@@ -186,7 +231,7 @@ pub fn bring_next_seasons(app: &AppPaths) -> Result<bool> {
     let held: HashSet<&str> = titles.iter().map(|title| title.key.id.as_str()).collect();
     let started: Vec<Title> = titles.iter().filter(|title| title.watched.is_some()).cloned().collect();
     let mut asked = 0;
-    let mut added = false;
+    let mut added = learn_episodes(app, &started);
     for (_, card) in seasons_after(app, &started, &LocalProgress::read(app)) {
         let Some(reference) = reference_of(&card) else { continue };
         let details = match crate::metadata::kept(app, &reference) {
@@ -205,6 +250,39 @@ pub fn bring_next_seasons(app: &AppPaths) -> Result<bool> {
         }
     }
     Ok(added)
+}
+
+/// Whether an episode list came since the library was last read again.
+static LEARNED: AtomicBool = AtomicBool::new(false);
+
+/// Loads the episodes of the series watched here or elsewhere whose page nobody
+/// opened: without them nothing says whether one is over ([`finished`]). A few in a
+/// pass, and the next pass goes on at once. `true` when the last one is in.
+fn learn_episodes(app: &AppPaths, started: &[Title]) -> bool {
+    let local = LocalProgress::read(app);
+    let mut asked = 0;
+    for title in started.iter().filter(|title| title.key.kind.as_str() == "series") {
+        let id = title.key.id.as_str();
+        let Some(provider) = title.providers.first().filter(|_| local.of(title).as_deref().is_some_and(has_finished)) else { continue };
+        let reference = TitleRef::new(provider.as_str(), id, "series").named(&title.name, title.release.as_deref());
+        if crate::metadata::kept(app, &reference).is_some_and(|(_, fresh)| fresh) {
+            continue;
+        }
+        if asked == ASKED_AT_ONCE {
+            *LOOKED.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            return false;
+        }
+        if !ask_now(id) {
+            continue;
+        }
+        asked += 1;
+        match crate::metadata::details(app, &reference) {
+            Ok(Some(_)) => LEARNED.store(true, Ordering::Relaxed),
+            Ok(None) => {}
+            Err(error) => log::warn!("watch continuing: the episodes of {id} could not be asked for: {error:#}"),
+        }
+    }
+    LEARNED.swap(false, Ordering::Relaxed)
 }
 
 /// Whether a season may be asked about, and that it is.
@@ -572,6 +650,21 @@ mod tests {
         assert!(lists(&filed(history(&[1]), Standing::Watching, now()), None));
         assert!(!lists(&filed(history(&[1]), Standing::Completed, now()), None));
         assert!(lists(&show(&[1], 1), None), "watched here");
+    }
+
+    #[test]
+    fn a_series_is_over_when_nothing_out_is_left() {
+        let over = |record: &MovieProgress, details| is_over(&title("series", record.last_seen(), 0), Some(record), move || details, now());
+        let aired = ["2026-01-01", "2026-01-08"];
+        assert!(!over(&show(&[1], 1), episodes(&aired)), "one is left");
+        assert!(over(&show(&[1, 2], 2), episodes(&aired)));
+        assert!(over(&show(&[1, 2], 2), episodes(&["2026-01-01", "2026-01-08", "2099-01-01"])), "until the next one airs");
+        assert!(over(&history(&[1, 2]), episodes(&aired)), "wherever it was watched");
+        assert!(!over(&show(&[3], 3), episodes(&["2026-01-01", "2026-01-08", "2026-01-15"])), "the newest one alone is not the show");
+        assert!(!over(&show(&[1, 2], 2), None), "its episodes are not known");
+        assert!(over(&filed(history(&[1]), Standing::Completed, now()), None), "the tracker's word stands in for them");
+        assert!(!over(&filed(history(&[1]), Standing::Dropped, now()), None));
+        assert!(!over(&show(&[], 1), episodes(&aired)), "nothing was watched to its end");
     }
 
     #[test]

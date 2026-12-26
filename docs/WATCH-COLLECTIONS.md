@@ -92,6 +92,14 @@ sorts by `Popular | Rating | Newest | Title`, so the rail is called **Popular**.
 > theme, in the grid's panel too. **R3** on My list takes the title off the list shown
 > (watchlist or favourites), here and on the trackers that keep one.
 
+> **Revision 2026-12-26 — what was watched wears a check.** A white check in the
+> top-left corner of the cover, in every layout and theme (as the bar of a title left
+> part way): a film played to its end or marked, and a series with nothing left to
+> watch (`continuing::finished`: every episode out, or a tracker's "completed" when its
+> episodes are not known). It goes when a new episode airs. The episode lists of series
+> watched whose page nobody opened are loaded behind the screen, six at a time. My
+> list's Watched list follows the same rule, so it has series now.
+
 ## 2. What replaces the Favourites tab
 
 The Watch space gets a tab with source `"shelf"` (name **Shelf**). A

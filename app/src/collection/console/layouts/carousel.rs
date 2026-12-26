@@ -738,6 +738,7 @@ impl CollectionView {
             let title = g.title.clone();
             let categories = self.console_categories(&key);
             let copies = self.console_copies_corner(&key);
+            let watched = self.console_watched(&key);
             // A click: ↓ from the pills, ← → to the cover; A on the focused one.
             let mut pads = if pills_focus { vec![Pad::Down] } else { Vec::new() };
             pads.extend(pointer::along(index, i, Pad::Left, Pad::Right));
@@ -784,6 +785,7 @@ impl CollectionView {
                         crate::collection::category_badges::overlay(*style, list, tile::category_area(cw, k * p.scale, dpr), false)
                     }))
                     .children(copies.map(|c| tile::copies_corner_at(c, k * p.scale)))
+                    .children(watched.then(|| tile::watched_corner(copies, k * p.scale)))
                     .children(edge)
                     // A case darkens as a whole, below.
                     .when(p.shade > 0.005 && !case, |f| f.child(div().absolute().inset_0().rounded(px(radius)).bg(kit::dim(p.shade))));

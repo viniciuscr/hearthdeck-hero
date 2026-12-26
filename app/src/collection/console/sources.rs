@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::*;
@@ -122,6 +122,8 @@ pub(super) struct SourceCache {
     /// ([`DrawnOrder`]). (Fork-Seam: F-024)
     shelf_orders: HashMap<String, DrawnOrder>,
     values: HashMap<String, Arc<Vec<String>>>,
+    /// F-008: what was watched to its end in Watch, as `kind:id`.
+    finished: Option<Arc<HashSet<String>>>,
 }
 
 impl super::ConsoleUi {
@@ -137,6 +139,7 @@ impl SourceCache {
         self.games.clear();
         self.shelves.clear();
         self.values.clear();
+        self.finished = None;
     }
 
     fn check(&mut self, view: &CollectionView, lib: &Arc<Library>) {
@@ -264,7 +267,7 @@ impl CollectionView {
         // in the file's order, whatever can play it. The other tabs leave out
         // what nothing here plays when Settings says so.
         if self.space == crate::collection::Space::Watch && my_list::is_source(source) {
-            return my_list::titles(source, &self.watch.personal, &view);
+            return my_list::titles(source, &self.watch.personal, &view, |game| self.watch_finished_title(game));
         }
         let hide = self.space == crate::collection::Space::Watch && heronite_watch::settings::kept(&self.app_paths).hide_placeholders;
         view.iter()
@@ -562,6 +565,31 @@ impl CollectionView {
         started
     }
 
+    /// Whether a Watch title was watched to its end: a film, or every episode of a
+    /// series that is out.
+    pub(super) fn watch_finished_title(&self, game: &CollectionGame) -> bool {
+        use crate::fork::watch::sources::{id, is_series, kind, watch_state, WatchState};
+        let Some(lib) = self.lib.as_ref().filter(|_| self.space == crate::collection::Space::Watch) else { return false };
+        let name = |kind: &str, id: &str| format!("{kind}:{id}");
+        let known = {
+            let mut cache = self.console.sources.borrow_mut();
+            cache.check(self, lib);
+            cache.finished.clone()
+        };
+        let finished = known.unwrap_or_else(|| {
+            let (series, films): (Vec<_>, Vec<_>) = lib.games.iter().partition(|game| is_series(game));
+            let started = series.iter().filter(|game| game.last_played.is_some());
+            let titles: Vec<_> = started.map(|game| heronite_watch::library::title_of_game(game)).collect();
+            let over = heronite_watch::continuing::finished(&self.app_paths, &titles);
+            let films = films.iter().filter(|game| watch_state(game) == WatchState::Watched).map(|game| name(kind(game), id(game)));
+            let finished: HashSet<String> = over.iter().map(|id| name("series", id)).chain(films).collect();
+            let finished = Arc::new(finished);
+            self.console.sources.borrow_mut().finished = Some(finished.clone());
+            finished
+        });
+        finished.contains(&name(kind(game), id(game)))
+    }
+
     /// The extension shelves the Watch home draws: a theme's own, in its order,
     /// then the rest the extensions publish, each with the titles this library
     /// has and the surface its last tile opens. A shelf switched off in
@@ -624,6 +652,7 @@ impl CollectionView {
     pub(crate) fn forget_watch_shelves(&mut self) {
         let mut cache = self.console.sources.borrow_mut();
         cache.shelves.clear();
+        cache.finished = None;
         cache.games.retain(|source, _| !my_list::is_source(source));
     }
 

@@ -82,7 +82,13 @@ pub fn is_source(source: &str) -> bool {
 
 /// The titles of `source` (see [`is_source`]) this library holds, the last kept
 /// first; what was watched, the last watched first. One card per title.
-pub fn titles(source: &str, personal: &PersonalLibrary, all: &[Arc<CollectionGame>]) -> Vec<Arc<CollectionGame>> {
+/// `finished` says what was watched to its end.
+pub fn titles(
+    source: &str,
+    personal: &PersonalLibrary,
+    all: &[Arc<CollectionGame>],
+    finished: impl Fn(&CollectionGame) -> bool,
+) -> Vec<Arc<CollectionGame>> {
     let lists = match List::of_source(source) {
         Some(list) => vec![list],
         None => List::ALL.to_vec(),
@@ -102,15 +108,14 @@ pub fn titles(source: &str, personal: &PersonalLibrary, all: &[Arc<CollectionGam
         .flat_map(|list| match list {
             List::Watchlist => kept(&personal.watchlist),
             List::Favourites => kept(&personal.favourites),
-            List::Watched => watched(all),
+            List::Watched => watched(all, &finished),
         })
         .filter(|game| drawn.insert((sources::kind(game).to_owned(), sources::id(game).to_owned())))
         .collect()
 }
 
-fn watched(all: &[Arc<CollectionGame>]) -> Vec<Arc<CollectionGame>> {
-    let mut games: Vec<Arc<CollectionGame>> =
-        all.iter().filter(|game| sources::watch_state(game) == WatchState::Watched).cloned().collect();
+fn watched(all: &[Arc<CollectionGame>], finished: impl Fn(&CollectionGame) -> bool) -> Vec<Arc<CollectionGame>> {
+    let mut games: Vec<Arc<CollectionGame>> = all.iter().filter(|game| finished(game)).cloned().collect();
     games.sort_by(|a, b| b.last_played.cmp(&a.last_played).then_with(|| heronite_data::organize::title_order(a, b)));
     games
 }
@@ -145,6 +150,10 @@ mod tests {
         Library::load_with(&paths, true).unwrap()
     }
 
+    fn seen(game: &CollectionGame) -> bool {
+        sources::watch_state(game) == WatchState::Watched
+    }
+
     fn item(id: &str, kind: &str) -> ShelfTitle {
         ShelfTitle { id: id.into(), kind: kind.into(), ..Default::default() }
     }
@@ -163,7 +172,7 @@ mod tests {
             favourites: vec![item("tt2", "movie"), item("tt1", "movie")],
             ..Default::default()
         };
-        let of = |source: &str| titles(source, &personal, &lib.games);
+        let of = |source: &str| titles(source, &personal, &lib.games, seen);
         assert_eq!(ids(&of("shelf:watchlist")), ["tt3", "tt1"], "what this library does not hold is not drawn");
         assert_eq!(ids(&of("shelf:favourites")), ["tt1", "tt2"]);
         assert_eq!(ids(&of("shelf:watched")), ["tt2"]);
@@ -175,7 +184,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let lib = library(dir.path(), &[("tt1", "movie", false), ("tt1", "series", false)]);
         let personal = PersonalLibrary { watchlist: vec![item("tt1", "series")], ..Default::default() };
-        let listed = titles("shelf:watchlist", &personal, &lib.games);
+        let listed = titles("shelf:watchlist", &personal, &lib.games, seen);
         assert_eq!(listed.len(), 1);
         assert_eq!(sources::kind(&listed[0]), "series");
     }
