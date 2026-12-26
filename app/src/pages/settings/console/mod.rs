@@ -53,7 +53,16 @@ const GROUPS: [(&str, &[CSec]); 8] = [
             CSec::Rows(Section::WatchHome),
         ],
     ),
-    (n_!("While playing"), &[CSec::Rows(Section::Overlay), CSec::Rows(Section::Screenshots), CSec::Rows(Section::Replay)]),
+    (
+        n_!("While playing"),
+        &[
+            #[cfg(target_os = "linux")]
+            CSec::Rows(Section::Controls),
+            CSec::Rows(Section::Overlay),
+            CSec::Rows(Section::Screenshots),
+            CSec::Rows(Section::Replay),
+        ],
+    ),
     (n_!("Data"), &[CSec::Rows(Section::Storage), CSec::Rows(Section::Saves), CSec::Rows(Section::Backups)]),
     (
         n_!("System"),
@@ -217,6 +226,8 @@ impl SettingsPage {
             CSec::Rows(Section::Launchers) => launchers::console_rows(self, cx),
             CSec::Rows(Section::Storage) => storage::console_rows(self),
             CSec::Rows(Section::Mods) => mods::console_rows(self, cx),
+            #[cfg(target_os = "linux")]
+            CSec::Rows(Section::Controls) => super::controls::devices::rows(self),
             CSec::Rows(Section::Overlay) => overlay::console_rows(self, cx),
             CSec::Rows(Section::Replay) => replay::console_rows(self, cx),
             CSec::Rows(Section::About) => about::console_rows(self, cx),
@@ -245,7 +256,14 @@ impl SettingsPage {
             CSec::Rows(Section::Launchers) => launchers::console_apply(self, outcome, cx),
             CSec::Rows(Section::Storage) => storage::console_apply(self, outcome, cx),
             CSec::Rows(Section::Mods) => mods::console_apply(self, outcome, window, cx),
-            CSec::Rows(Section::Overlay) => overlay::console_apply(self, outcome, cx),
+            #[cfg(target_os = "linux")]
+            CSec::Rows(Section::Controls) => super::controls::devices::apply(self, outcome, cx),
+            CSec::Rows(Section::Overlay) => {
+                if let Some(id) = overlay::console_apply(self, outcome, cx) {
+                    let rows = overlay::console_rows(self, cx);
+                    self.console.list.focus_id(&rows, &id);
+                }
+            }
             CSec::Rows(Section::Replay) => replay::console_apply(self, outcome, cx),
             CSec::Rows(Section::About) => about::console_apply(self, outcome, cx),
             CSec::Rows(Section::Logs) => logs::console_apply(self, outcome, cx),

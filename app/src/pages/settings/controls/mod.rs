@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+pub(super) mod devices;
 mod pad;
 mod table;
 
@@ -21,6 +23,8 @@ use crate::ui::icon;
 use table::Edit;
 
 pub struct State {
+    #[cfg(target_os = "linux")]
+    devices: devices::State,
     show: Show,
     selected: Option<pad::Part>,
     edit: Option<table::Edit>,
@@ -36,6 +40,8 @@ impl State {
     pub fn new(cx: &mut Context<SettingsPage>) -> Self {
         let (show, edit) = debug_start();
         Self {
+            #[cfg(target_os = "linux")]
+            devices: devices::State::new(),
             show: show.unwrap_or(if supported(Feature::Overlay) { Show::InGame } else { Show::Outside }),
             selected: None,
             edit,
@@ -124,10 +130,14 @@ fn key_part(key: PadKey) -> pad::Part {
 /// for controllers (`shown` starts again when it comes back).
 pub(super) fn hidden(d: &mut SettingsPage) {
     d.controls.watch += 1;
+    #[cfg(target_os = "linux")]
+    d.controls.devices.stop();
 }
 
 pub(super) fn shown(d: &mut SettingsPage, cx: &mut Context<SettingsPage>) {
     overlay::shown(cx);
+    #[cfg(target_os = "linux")]
+    devices::refresh(d, cx, true);
     d.controls.watch += 1;
     let watch = d.controls.watch;
     cx.spawn(async move |this, cx| loop {
@@ -139,6 +149,8 @@ pub(super) fn shown(d: &mut SettingsPage, cx: &mut Context<SettingsPage>) {
         let list = cx.background_spawn(async { heronite_overlay::input::list_controllers() }).await;
         let alive = this
             .update(cx, |d, cx| {
+                #[cfg(target_os = "linux")]
+                devices::refresh(d, cx, false);
                 if overlay::controllers(d) != Some(list.as_slice()) {
                     look::controllers_found(&list);
                     overlay::set_controllers(d, list);
@@ -285,7 +297,10 @@ pub(super) fn face(style: Glyphs, f: Face, size: f32, lit: bool) -> Div {
 }
 
 pub(super) fn glyph(name: &str) -> Div {
-    let style = look::pad_glyphs();
+    styled_glyph(name, look::pad_glyphs())
+}
+
+fn styled_glyph(name: &str, style: Glyphs) -> Div {
     if let Some(f) = face_of(name) {
         return face(style, f, 22., true);
     }
@@ -300,7 +315,8 @@ pub(super) fn glyph(name: &str) -> Div {
         .px(px(7.))
         .rounded_full()
         .bg(theme::ink_a(0.12))
-        .text_size(px(11.))
+        // The font draws arrows small.
+        .text_size(px(if matches!(text.as_str(), "↑" | "↓" | "←" | "→") { 15. } else { 11. }))
         .font_weight(theme::W_BOLD)
         .text_color(theme::text_primary())
         .whitespace_nowrap()
@@ -309,8 +325,7 @@ pub(super) fn glyph(name: &str) -> Div {
 
 /// A button's name as the controller has it (a face button's letter or
 /// PlayStation symbol), for tooltips.
-fn shown_name(name: &str) -> String {
-    let style = look::pad_glyphs();
+fn styled_name(name: &str, style: Glyphs) -> String {
     if let Some(f) = face_of(name) {
         return match face_look(style, f) {
             (_, Some(l)) => l.to_string(),
@@ -365,11 +380,14 @@ fn change_controller(d: &mut SettingsPage, cx: &mut Context<SettingsPage>, chang
 /// The Controller page.
 pub(super) fn render(d: &mut SettingsPage, window: &mut Window, cx: &mut Context<SettingsPage>) -> AnyElement {
     follow_search(d);
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(12.))
-        .child(device_bar(d, cx))
+    #[cfg(target_os = "linux")]
+    if d.controls.devices.open {
+        return devices::editor(d, window, cx).into_any_element();
+    }
+    let root = div().flex().flex_col().gap(px(12.));
+    #[cfg(target_os = "linux")]
+    let root = root.child(devices::card(d, cx));
+    root.child(device_bar(d, cx))
         .child(tabs(d).render(cx))
         .child(show_hint(d, cx))
         // Narrower, the callouts get too short for their text: the table says it all.
@@ -385,6 +403,13 @@ fn follow_search(d: &mut SettingsPage) {
         return;
     }
     d.controls.found = generation;
+    #[cfg(target_os = "linux")]
+    {
+        let editor = &mut d.controls.devices;
+        editor.stop();
+        editor.open =
+            [tr!("Controller profiles"), tr!("Install InputPlumber"), tr!("Emulate as"), tr!("Test buttons")].contains(&text.as_ref());
+    }
     if let Some(show) = table::tab_of(&text) {
         d.controls.show = show;
         d.controls.edit = None;
@@ -623,7 +648,12 @@ fn show_hint(d: &SettingsPage, cx: &mut Context<SettingsPage>) -> Div {
 }
 
 /// Picks `part` on the drawing and in the table, or lets it go.
-fn toggle_selected(d: &mut SettingsPage, part: pad::Part, cx: &mut Context<SettingsPage>) {
+fn toggle_selected(d: &mut SettingsPage, part: pad::Part, _window: &mut Window, cx: &mut Context<SettingsPage>) {
+    #[cfg(target_os = "linux")]
+    if d.controls.devices.open {
+        devices::pick(d, part, _window, cx);
+        return;
+    }
     d.controls.selected = if d.controls.selected == Some(part) { None } else { Some(part) };
     cx.notify();
 }

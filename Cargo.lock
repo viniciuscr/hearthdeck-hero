@@ -2212,7 +2212,7 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "fork-brand"
-version = "2.4.0"
+version = "2.5.0"
 
 [[package]]
 name = "form_urlencoded"
@@ -3578,7 +3578,7 @@ checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
 name = "heronite"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -3606,6 +3606,7 @@ dependencies = [
  "heronite-i18n",
  "heronite-images",
  "heronite-import",
+ "heronite-input",
  "heronite-installer",
  "heronite-itch",
  "heronite-launch",
@@ -3616,6 +3617,7 @@ dependencies = [
  "heronite-overlay",
  "heronite-package",
  "heronite-platform",
+ "heronite-recomp",
  "heronite-shortcuts",
  "heronite-software",
  "heronite-steam",
@@ -3650,7 +3652,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-achievements"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -3676,7 +3678,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-amazon"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "heronite-data",
@@ -3693,7 +3695,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-backup"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3709,7 +3711,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-clients"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3730,7 +3732,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-data"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3756,7 +3758,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-display"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "heronite-platform",
  "serde",
@@ -3767,7 +3769,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-emulation"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3790,7 +3792,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-epic"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3809,7 +3811,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-epic-login"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "embed-resource",
  "gtk",
@@ -3823,7 +3825,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-ext"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3857,7 +3859,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-ext-host"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "heronite-ext",
  "heronite-ext-runtime",
@@ -3866,7 +3868,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-ext-runtime"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "dom_query",
  "log",
@@ -3879,7 +3881,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-gog"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3898,7 +3900,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-i18n"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "fork-brand",
  "serde_json",
@@ -3906,7 +3908,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-images"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "avif-parse",
  "fast_image_resize",
@@ -3925,7 +3927,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-import"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3944,8 +3946,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "heronite-input"
+version = "2.5.0"
+dependencies = [
+ "anyhow",
+ "evdev",
+ "heronite-data",
+ "heronite-i18n",
+ "log",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "zbus",
+]
+
+[[package]]
 name = "heronite-installer"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "heronite-data",
  "heronite-emulation",
@@ -3965,37 +3984,43 @@ dependencies = [
 
 [[package]]
 name = "heronite-itch"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
+ "getrandom 0.3.4",
  "heronite-data",
  "heronite-epic",
  "heronite-i18n",
  "heronite-launch",
+ "heronite-platform",
  "log",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "url",
  "zip",
 ]
 
 [[package]]
 name = "heronite-launch"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
  "fork-brand",
  "heronite-data",
  "heronite-i18n",
+ "heronite-input",
  "heronite-platform",
  "libc",
  "log",
  "regex",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "sha2 0.10.9",
  "shlex 1.3.0",
@@ -4007,7 +4032,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-media"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "ashpd",
  "async-io",
@@ -4038,7 +4063,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-metadata"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4064,7 +4089,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-metadata-ext"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "chrono",
  "heronite-data",
@@ -4089,7 +4114,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-mods"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "heronite-data",
  "heronite-i18n",
@@ -4106,7 +4131,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-overlay"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "base64 0.22.1",
  "evdev",
@@ -4123,7 +4148,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-package"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "heronite-data",
@@ -4140,7 +4165,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-platform"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "ashpd",
  "dirs 6.0.0",
@@ -4158,8 +4183,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "heronite-recomp"
+version = "2.5.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "heronite-data",
+ "heronite-emulation",
+ "heronite-i18n",
+ "heronite-import",
+ "heronite-launch",
+ "heronite-platform",
+ "log",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
 name = "heronite-shortcuts"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -4173,7 +4217,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-software"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "fork-brand",
@@ -4190,7 +4234,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-steam"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4211,7 +4255,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-storage"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -4228,7 +4272,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-sunshine"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4240,7 +4284,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-sync"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4260,7 +4304,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-themes"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "chrono",
  "heronite-data",
@@ -4282,7 +4326,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-update"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "fork-brand",
@@ -4302,7 +4346,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-watch"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4329,7 +4373,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-watch-addon"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "heronite-watch-core",
@@ -4341,7 +4385,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-watch-anilist"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4355,7 +4399,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-watch-animeids"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "heronite-watch-core",
@@ -4368,7 +4412,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-watch-catalogs"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "heronite-watch-addon",
@@ -4383,7 +4427,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-watch-core"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4395,7 +4439,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-watch-mal"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4410,7 +4454,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-watch-metadata"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "heronite-watch-addon",
@@ -4425,7 +4469,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-watch-player"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "heronite-data",
@@ -4437,7 +4481,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-watch-simkl"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4451,7 +4495,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-watch-state"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4466,7 +4510,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-watch-stats"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "chrono",
  "heronite-watch-state",
@@ -4475,7 +4519,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-watch-stremio"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4489,7 +4533,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-watch-tmdb"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4502,7 +4546,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-wine"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -4521,7 +4565,7 @@ dependencies = [
 
 [[package]]
 name = "heronite-xbox"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

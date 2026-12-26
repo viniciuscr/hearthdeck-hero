@@ -191,6 +191,9 @@ pub(super) fn run_process(shared: &Shared, log: &Arc<GameLog>, req: &LaunchReque
         return finish_aborted(shared, log, req);
     }
     steps.done("mods");
+    #[cfg(target_os = "linux")]
+    let _profile =
+        heronite_input::Game::start(heronite_data::AppPaths::for_data(&shared.paths), format!("{}_{}", req.runner, req.app_name));
     log.info(&steps.summary());
     // A store client starts the game: the session follows the game, not the command.
     if let Some((handoff, client)) = plan.handoff.as_ref().and_then(|h| Some((h, h.client.as_ref()?))) {
@@ -242,6 +245,7 @@ pub(super) fn run_process(shared: &Shared, log: &Arc<GameLog>, req: &LaunchReque
     }
     let live = crate::live_fps::prepare(&mut command, &req.app_name, plan.game_program.as_deref(), &*services.probe);
     *control.live_fps.lock().unwrap() = live;
+    crate::mako::live::prepare(&mut command, &shared.paths, &req.app_name);
     // For the program that really starts (legendary named it above; keep the
     // real game exe even when wrapped under `EpicGamesLauncher.exe`).
     let gpu_exe = plan
@@ -274,7 +278,7 @@ pub(super) fn run_process(shared: &Shared, log: &Arc<GameLog>, req: &LaunchReque
     let since = shared.procs.start_ticks(handle.pid()).unwrap_or(control.since_ticks);
     let rules = Rules::new(plan, mark, since);
     // The session clock starts here, not at the launch request.
-    let started_at = control.set_playing();
+    let started_at = control.set_playing(rules.chosen().is_some());
     let _ = record::mark_started(&shared.paths, &req.app_name, started_at);
     // Written down so the next run of the app can pick the game up if this
     // one quits or crashes first.

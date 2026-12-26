@@ -166,7 +166,7 @@ tabs = ["downloads", "stats"]
 | Key | What it does |
 | --- | --- |
 | `hide` | a list of parts to take away: the same list as an extension's [`[[contributes.hide]]`](extensions.md#hiding-parts-of-heronite) (`action.play`, `nav.downloads`, `game.overview`, `card.title`, ...) |
-| `tabs` | the pages of Heronite to put in the header as tabs, in order, by their [route names](extensions.md#route-names) (`downloads`, `stats`, `wine`, `emulators`, `software`, a store's page, `settings`) |
+| `tabs` | the pages of Heronite to put in the header as tabs, in order, by their [route names](extensions.md#route-names) (`downloads`, `stats`, `wine`, `emulators`, `recomps`, `software`, a store's page, `settings`) |
 
 - A part that is not in the list, or one that always stays (the ☰
   button, the search box, the window's controls, Settings, Extensions and
@@ -338,7 +338,7 @@ parentheses. In XML, write `&&` as `&amp;&amp;` and `<` as `&lt;`.
 
 | File | Widgets |
 | --- | --- |
-| `shell.xml` | `header.bar` (or its parts: `nav.menu_button`, `nav.tabs` (the [tabs](#tabs-in-the-header), nothing without any), `search.box`, `view.filter_button`, `view.quick_toolbar`, `view.filter_chips`, `view.mode_switch`, `status.pills`, `ext.header_actions` (the extensions' buttons and header widgets), `window.controls`), `library.panel`, `focus.panel` |
+| `shell.xml` | `header.bar` (or its parts: `nav.menu_button`, `nav.tabs` (the [tabs](#tabs-in-the-header), nothing without any), `search.box`, `view.filter_button`, `view.quick_toolbar`, `view.filter_chips`, `view.mode_switch`, `status.pills`, `ext.header_actions` (the extensions' buttons and header widgets), `window.controls` (nothing while the user has the window buttons off)), `library.panel`, `focus.panel` |
 | `focus.xml` | `game.title`, `game.logo`, `game.meta_line`, `game.cover`, `game.hero_banner`, `game.play_button`, `game.status_picker`, `game.action_buttons`, `game.rating`, `game.quick_facts`, `game.left_off`, `game.copies`, `game.overview`, `game.screenshots`, `game.media`, `game.details`, `game.dlc`, `game.hltb`, `game.achievements`, `game.timeline`, `game.related`, `game.links`; `game.left_column` is the app's whole left column; an extension's widget `ext:<extension id>.<widget id>`, and `ext.region.focus_panels` for the extensions' widgets you do not name |
 | `card.xml` | `card.cover`, `card.title`, `card.caption`, `card.play_overlay`, `card.store_badges`, `card.category_badges`, `card.favourite_star`, `card.status_dot`, `card.install_progress`, `card.copies_badge`, `card.ext_badges` (the extensions' badges) |
 | `drawer.xml` | `drawer.head` (the art, title and close button), `game.play_button`, `game.status_picker`, `game.action_buttons`, `game.rating`, `game.quick_facts`, `game.left_off`, `game.copies`, `game.overview`, `game.screenshots`, `game.details`, `game.dlc`, `game.hltb`, `game.achievements`, `game.timeline`, `game.related`, `game.open_page_button`; an extension's widget `ext:<extension id>.<widget id>`, and `ext.region.drawer_panels` for the extensions' widgets you do not name |

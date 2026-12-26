@@ -8,5 +8,5 @@ Icon=app.hearthdeck.Hero
 Terminal=false
 Categories=Game;
 Keywords=games;launcher;steam;epic;wine;proton;emulator;watch;movies;series;
-MimeType=x-scheme-handler/hearthdeck;
+MimeType=x-scheme-handler/hearthdeck;x-scheme-handler/heronite;
 StartupWMClass=app.hearthdeck.Hero

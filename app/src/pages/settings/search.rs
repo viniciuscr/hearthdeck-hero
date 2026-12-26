@@ -48,6 +48,38 @@ pub(super) const TOPICS: &[(Section, Topic, &[&str])] = &[
         ],
     ),
     (
+        Section::Overlay,
+        Topic::Panel,
+        &[
+            "Turn on the overlay",
+            "Tabs of the panel",
+            "Frame generation",
+            "Opening it",
+            "Side of the screen",
+            "Open it without a game too",
+            "Status",
+            "Desktop",
+            "Controllers",
+        ],
+    ),
+    (
+        Section::Overlay,
+        Topic::Shortcuts,
+        &[
+            "Controller button",
+            "Keyboard",
+            "Open it with a keyboard shortcut",
+            "Keyboard shortcut",
+            "Shortcuts without opening it",
+            labels::BUTTON_HELD,
+            labels::VOLUME,
+            "Volume step",
+            labels::MOMENT,
+            labels::REPLAY,
+            "Good to know",
+        ],
+    ),
+    (
         Section::General,
         Topic::Wine,
         &[
@@ -66,6 +98,7 @@ pub(super) const TOPICS: &[(Section, Topic, &[&str])] = &[
             "Layout",
             "Quick toolbar controls",
             "Top bar tabs",
+            "Window buttons",
             "Open the Collection in",
             "Open with the last game selected",
             "Switch with the window's width",
@@ -155,6 +188,8 @@ pub(super) const TOPICS: &[(Section, Topic, &[&str])] = &[
             "Clear recent games",
             "Ratings",
             "Your rating",
+            "Custom fields",
+            "Your own fields",
             "Removed games",
             "Games removed from the Collection",
         ],
@@ -238,6 +273,14 @@ const INDEX: &[(Section, &[&str])] = &[
     (
         Section::Controls,
         &[
+            #[cfg(target_os = "linux")]
+            "Controller profiles",
+            #[cfg(target_os = "linux")]
+            "Install InputPlumber",
+            #[cfg(target_os = "linux")]
+            "Emulate as",
+            #[cfg(target_os = "linux")]
+            "Test buttons",
             "Buttons drawn as",
             "Confirm button",
             "Use the controller on the desktop",
@@ -252,29 +295,6 @@ const INDEX: &[(Section, &[&str])] = &[
             "Open the game page",
             "Search and filters",
             "Jump by letter",
-        ],
-    ),
-    (
-        Section::Overlay,
-        &[
-            "Turn on the overlay",
-            "Open it without a game too",
-            "Controller button",
-            "Keyboard",
-            "Open it with a keyboard shortcut",
-            "Keyboard shortcut",
-            "Shortcuts without opening it",
-            labels::BUTTON_HELD,
-            labels::VOLUME,
-            "Volume step",
-            labels::MOMENT,
-            labels::REPLAY,
-            "Position",
-            "Side of the screen",
-            "Status",
-            "Desktop",
-            "Controllers",
-            "Good to know",
         ],
     ),
     (
@@ -713,6 +733,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn finds_the_settings_inside_a_section() {
+        assert_eq!(labels("inputplumber", Section::Controls), ["Install InputPlumber"]);
         let language = search("language");
         assert_eq!(language[0].section, Section::General);
         assert_eq!(

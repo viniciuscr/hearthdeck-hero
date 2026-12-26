@@ -44,7 +44,7 @@ Exec=$PREFIX/hearthdeck-hero %U
 Icon=$ICON_NAME
 Terminal=false
 Categories=Game;
-MimeType=x-scheme-handler/hearthdeck;
+MimeType=x-scheme-handler/hearthdeck;x-scheme-handler/heronite;
 StartupWMClass=$ICON_NAME
 X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
 DESKTOP

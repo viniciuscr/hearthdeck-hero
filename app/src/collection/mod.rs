@@ -30,6 +30,7 @@ mod extras;
 mod family_art;
 mod ffmpeg_pill;
 mod focus;
+pub use focus::description_preview;
 mod focus_left;
 mod folder_size;
 pub(crate) mod game_actions;
@@ -73,6 +74,7 @@ pub(crate) mod organize;
 pub(crate) mod palette;
 mod pumps;
 mod rating;
+mod recomps;
 mod render_focus;
 mod replays;
 mod reshade_menu;
@@ -164,6 +166,8 @@ enum ToastAction {
     UndoCopies(std::sync::Arc<heronite_data::copies::CopiesFile>),
     /// Opens the Extensions window (they are off for this run).
     OpenExtensions,
+    /// Opens the Recomps page, where the new versions are.
+    OpenRecomps,
     /// Runs a command of an extension (`ui.notify`'s `action`), as its palette entry does; `label` is the extension's.
     ExtCommand {
         ext_id: String,
@@ -351,8 +355,8 @@ pub struct CollectionView {
     /// The counts of the selection's Metadata menu (`metadata_menu.rs`).
     meta_menu: metadata_menu::MetaMenu,
     metadata_idle_opened: bool,
-    hovered: Option<SharedString>,
-    leaving: Option<SharedString>,
+    hovered: Option<list_view::CardSpot>,
+    leaving: Option<list_view::CardSpot>,
     focus: Option<FocusVm>,
     scrim: stage::Scrim,
     blur_px: f32,
@@ -714,6 +718,7 @@ impl CollectionView {
         this.start_idle_jobs(cx);
         this.watch_launcher_imports(cx);
         this.watch_clients(cx);
+        this.watch_recomps(cx);
         this.watch_library_sync(cx);
         this.init_metadata(window, cx);
         this.init_themes(window, cx);
@@ -794,6 +799,7 @@ impl CollectionView {
                                     }
                                     ToastAction::LaunchProblem(_) => heronite_i18n::tr!("Details"),
                                     ToastAction::OpenExtensions => heronite_i18n::tr!("Extensions"),
+                                    ToastAction::OpenRecomps => heronite_i18n::tr!("Open"),
                                     ToastAction::ExtCommand { label, .. } => label.as_str(),
                                 }
                                 .to_owned(),
@@ -850,6 +856,10 @@ impl CollectionView {
                                     ToastAction::ExtCommand { ext_id, command, args, .. } => {
                                         this.toast = None;
                                         this.invoke_ext_command(ext_id.clone(), command.clone(), args.clone(), cx);
+                                    }
+                                    ToastAction::OpenRecomps => {
+                                        this.toast = None;
+                                        this.navigate(crate::pages::Page::Recomps, window, cx);
                                     }
                                     ToastAction::OpenExtensions => {
                                         this.toast = None;

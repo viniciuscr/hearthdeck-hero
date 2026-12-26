@@ -165,6 +165,10 @@ impl DataPaths {
     pub fn emulators(&self) -> PathBuf {
         self.j("local_library/emulators.json")
     }
+    /// The recomps Heronite downloaded (`heronite_recomp::installed`).
+    pub fn recomps(&self) -> PathBuf {
+        self.j("local_library/recomps.json")
+    }
     pub fn rom_scanners(&self) -> PathBuf {
         self.j("local_library/rom-scanners.json")
     }
@@ -173,6 +177,10 @@ impl DataPaths {
     }
     pub fn ratings(&self) -> PathBuf {
         self.j("local_library/ratings.json")
+    }
+    /// The user's own fields and their values ([`crate::custom_fields`]).
+    pub fn custom_fields(&self) -> PathBuf {
+        self.j("local_library/custom-fields.json")
     }
     pub fn journal(&self) -> PathBuf {
         self.j("local_library/journal.json")
