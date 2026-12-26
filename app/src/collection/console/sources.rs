@@ -460,6 +460,15 @@ impl CollectionView {
         shelves.first().map(|shelf| (shelf.title.clone(), shelf.total))
     }
 
+    /// Whether the home's Continue watching row holds the title.
+    pub(super) fn in_continue_watching(&self, key: &str) -> bool {
+        leads(self.space, "all")
+            && self
+                .cached_shelves("all")
+                .iter()
+                .any(|shelf| shelf.kind.as_ref() == CONTINUE && shelf.keys.iter().any(|kept| kept.as_ref() == key))
+    }
+
     /// The carousel's pills in Watch: of `source`'s titles, what Continue watching
     /// lists (`started`, whether or not the home shows that row) or the favourites.
     pub(super) fn watch_carousel(&self, source: &str, started: bool) -> Vec<SharedString> {
@@ -662,6 +671,9 @@ fn fxhash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }
 
+/// The kind of the Continue watching row.
+const CONTINUE: &str = "shelf:continue";
+
 /// Whether a tab is the Watch home, whose first row leads.
 fn leads(space: crate::collection::Space, source: &str) -> bool {
     space == crate::collection::Space::Watch && source == "all"
@@ -675,7 +687,7 @@ fn continue_rail(started: Vec<(&str, &CollectionGame)>) -> Option<Shelf> {
     let mut drawn = std::collections::HashSet::new();
     let games: Vec<&CollectionGame> =
         started.into_iter().map(|(_, game)| game).filter(|game| drawn.insert((kind(game), id(game)))).collect();
-    (!games.is_empty()).then(|| shelf("shelf:continue".to_owned(), tr!("Continue watching").to_string(), games))
+    (!games.is_empty()).then(|| shelf(CONTINUE.to_owned(), tr!("Continue watching").to_string(), games))
 }
 
 /// The published keys `has` names, in the published order: what an extension

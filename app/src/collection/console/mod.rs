@@ -627,6 +627,10 @@ impl CollectionView {
             }
             return;
         }
+        // R3 takes the focused title off Continue watching, when it is there.
+        if pad == Pad::R3 && self.watch_remove_from_continue(cx) {
+            return;
+        }
         let (tab, spec) = self.console_shown_tab();
         if !self.layout_pad(tab, &spec, pad, window, cx) {
             match pad {
@@ -774,9 +778,15 @@ impl CollectionView {
     }
 
     /// L3 on a cover of the Watch space: the trailer plays from the list as it
-    /// does from the title's page, where Y keeps the search it has here.
-    pub(super) fn console_trailer_hint(&self) -> Option<Hint> {
-        (self.space == Space::Watch && self.selected.is_some()).then(|| hint(Btn::L3, tr!("Play trailer")))
+    /// does from the title's page, where Y keeps the search it has here. R3 takes
+    /// a title in Continue watching off it.
+    pub(super) fn console_trailer_hint(&self) -> Vec<Hint> {
+        let Some(key) = self.selected.as_ref().filter(|_| self.space == Space::Watch) else { return Vec::new() };
+        let mut hints = vec![hint(Btn::L3, tr!("Play trailer"))];
+        if self.in_continue_watching(key) {
+            hints.push(hint(Btn::R3, tr!("Remove from Continue watching")));
+        }
+        hints
     }
 
     /// Hints of whatever takes the presses now.

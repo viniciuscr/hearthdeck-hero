@@ -11,6 +11,7 @@ pub mod kept;
 pub mod personal;
 pub mod placeholders;
 pub mod sessions;
+pub mod set_aside;
 pub mod settings;
 pub mod store;
 pub mod streams;

@@ -129,6 +129,29 @@ impl CollectionView {
         true
     }
 
+    /// Takes the focused title off Continue watching. `false` when it is not there,
+    /// so the press is still anybody's.
+    pub(super) fn watch_remove_from_continue(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(game) = self.selected.as_ref().filter(|key| self.in_continue_watching(key)).and_then(|key| self.lib.as_ref()?.get(key))
+        else {
+            return false;
+        };
+        let title = game.title.clone();
+        let removed = heronite_watch::continuing::remove(&self.app_paths, crate::fork::watch::sources::id(game));
+        match removed {
+            Ok(()) => {
+                self.forget_watch_shelves();
+                self.watch_notify(tr!("{title} left Continue watching. Play it to bring it back.", title = title), false, cx);
+            }
+            Err(error) => {
+                log::warn!("taking a title off Continue watching: {error:#}");
+                self.watch_notify(tr!("Could not save that: {error}", error = format!("{error:#}")), true, cx);
+            }
+        }
+        cx.notify();
+        true
+    }
+
     /// Writes the home's rows and draws them: what is here at once, what a
     /// source has to answer when the library's refresh brings it.
     fn keep_home_rails(&mut self, cx: &mut Context<Self>) {

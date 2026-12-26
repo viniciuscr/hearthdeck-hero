@@ -8,7 +8,8 @@
 //! A series whose episodes nobody has loaded stays when it was watched here. One
 //! that only an import knows is a history until a tracker says it is being
 //! watched: a show finished years ago is not something to go on with. What a
-//! tracker has on hold or dropped is left out until it is watched again.
+//! tracker has on hold or dropped is left out until it is watched again, and so is
+//! what the person took off the list ([`remove`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
@@ -45,7 +46,28 @@ pub fn continuing(app: &AppPaths, titles: &[Title]) -> HashMap<String, String> {
             listed.insert(card.id, watched);
         }
     }
+    let removed = heronite_watch_state::set_aside::read(app);
+    if !removed.is_empty() {
+        let by_id: HashMap<&str, &Title> = titles.iter().map(|title| (title.key.id.as_str(), title)).collect();
+        listed.retain(|id, from| {
+            let Some(off) = removed.get(id) else { return true };
+            by_id.get(from.as_str()).and_then(|title| last_watched(title, local.of(title).as_deref())).is_some_and(|at| at > *off)
+        });
+    }
     listed
+}
+
+/// Takes a title off Continue watching until it is watched again. Its progress
+/// stays, and nothing is sent to an account or a tracker.
+pub fn remove(app: &AppPaths, id: &str) -> Result<()> {
+    heronite_watch_state::set_aside::remove(app, id, Utc::now())
+}
+
+/// When the title was last watched on this machine or on the account. What a
+/// tracker brings in is not watching: a history filled in later moves nothing.
+fn last_watched(title: &Title, record: Option<&MovieProgress>) -> Option<DateTime<Utc>> {
+    let account = title.watched.as_ref().filter(|seen| account_later(record, seen)).and_then(|seen| seen.at);
+    record.and_then(MovieProgress::last_here).max(account)
 }
 
 /// How many seasons one pass asks the sources about.
@@ -598,6 +620,31 @@ mod tests {
         let second = Title { watched: first.watched.clone(), ..crate::metadata::related_title(&entry(2).card) };
         let both = continuing(&app, &[first.clone(), second]);
         assert!(!both.values().any(|from| from == "anilist:1"), "once started it is there for itself: {both:?}");
+    }
+
+    #[test]
+    fn a_title_taken_off_stays_off_until_it_is_watched_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppPaths::for_data(&heronite_data::DataPaths::at(dir.path().to_path_buf()));
+        let keep = |record: MovieProgress| {
+            heronite_watch_state::store::update_movies(&app, |movies| {
+                heronite_watch_state::store::upsert_progress(movies, MovieProgress { provider: "stremio".into(), ..record });
+                Ok(())
+            })
+            .unwrap();
+        };
+        let half = title("movie", now(), HOUR / 2);
+        let listed = |title: &Title| continuing(&app, std::slice::from_ref(title)).contains_key("tt1");
+
+        keep(film(HOUR / 2, false));
+        assert!(listed(&half));
+        heronite_watch_state::set_aside::remove(&app, "tt1", now() + chrono::Duration::minutes(1)).unwrap();
+        assert!(!listed(&half), "taken off");
+        assert_eq!(LocalProgress::read(&app).of(&half).unwrap().position_ms, HOUR / 2, "where it was left is kept");
+
+        assert!(listed(&title("movie", now() + chrono::Duration::hours(1), HOUR / 2)), "played on the phone since");
+        keep(MovieProgress { updated_at: now() + chrono::Duration::hours(1), ..film(HOUR / 2, false) });
+        assert!(listed(&half), "played here since");
     }
 
     #[test]
