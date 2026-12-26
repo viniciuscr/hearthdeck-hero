@@ -4379,6 +4379,7 @@ dependencies = [
  "heronite-watch-stats",
  "heronite-watch-stremio",
  "heronite-watch-tmdb",
+ "heronite-watch-youtube",
  "log",
  "serde",
  "serde_json",
@@ -4554,6 +4555,18 @@ dependencies = [
  "chrono",
  "heronite-watch-core",
  "log",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
+name = "heronite-watch-youtube"
+version = "2.5.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "heronite-watch-core",
  "serde",
  "serde_json",
  "url",

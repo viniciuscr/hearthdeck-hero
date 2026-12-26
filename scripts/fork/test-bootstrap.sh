@@ -91,6 +91,25 @@ for pair in "anilist: 12345 :12345" "mal:0123456789abcdef0123456789abcdef:012345
   [[ ! -e $home.asked ]] || fail "$step: asked again with the id already set"
 done
 
+# The Google client: two answers in one file the app can parse, or nothing.
+google="$stubs"'
+  run_as() { shift; "$@"; }
+  prompt() { case $1 in *ID*) REPLY=$ID ;; *) REPLY=$KEY ;; esac; }
+  HD_APP_USER=$me; step_youtube
+'
+file="$ids/google-client.json"
+good=1-abc.apps.googleusercontent.com
+while read -r id key; do
+  ID=$id KEY=$key run "$google" >/dev/null 2>&1 || fail "step_youtube (status $?)"
+  [[ ! -e $file ]] || fail "a Google client that cannot work was saved: $id $key"
+done <<<"not-an-id GOCSPX-abc
+$good
+$good a\"b"
+ID=" $good " KEY=GOCSPX-a_b run "$google" >/dev/null 2>&1 || fail "step_youtube (status $?)"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d=={"client_id":sys.argv[2],"client_secret":"GOCSPX-a_b"}, d' "$file" "$good" ||
+  fail "the Google client was not kept"
+[[ $(stat -c %a "$file") == 600 ]] || fail "others can read the Google client"
+
 # Lockdown counts only administrators who can log in.
 lockdown='
   user_in_group() { return 0; }
@@ -111,4 +130,4 @@ if lock L /bin/bash ""; then fail "an administrator without a password was count
 if lock P /usr/bin/nologin ""; then fail "an administrator without a shell was counted"; fi
 if lock P /bin/bash 1; then fail "an expired administrator was counted"; fi
 
-echo "bootstrap: the sudo rule is cleaned up, links are not followed, the anime ids are kept, lockdown needs a working admin"
+echo "bootstrap: the sudo rule is cleaned up, links are not followed, the anime ids and the Google client are kept, lockdown needs a working admin"

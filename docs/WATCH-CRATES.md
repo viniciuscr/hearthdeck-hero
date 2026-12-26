@@ -41,6 +41,7 @@ app
     │   └── heronite-watch-core
     ├── heronite-watch-anilist  AniList: catalogue, metadata, tracker, sign-in
     ├── heronite-watch-mal      MyAnimeList: PKCE sign-in and the tracker
+    ├── heronite-watch-youtube  YouTube: device sign-in, subscriptions, newest videos
     │   └── heronite-watch-animeids  one anime's ids (ARM), the anime list
     │       └── heronite-watch-core
     ├── heronite-watch-state    local files + Collection projection
@@ -64,6 +65,7 @@ app
 | `heronite-watch-simkl` | the client id from the build or the credential store; the AUTH V2 device/PIN flow (device code → poll → tokens); the tokens' shape; the tracker (`/sync/history`, its removal, `/scrobble/stop`); the metadata source (`/redirect`, movie/tv/anime records, episodes); the catalog source (the free `data.simkl.in` airing calendar — no token, no quota) | `heronite-watch-core` | media providers, accounts of its own, playback, files, GPUI |
 | `heronite-watch-anilist` | AniList's GraphQL behind a 2 s throttle (30 requests a minute): the anime catalogue source (trending, popular, top rated, this season), the metadata source for anime ids (synopsis, studio, score, runtime, trailer, recommendations as Community and relations as Similar), the tracker (`SaveMediaListEntry`, never lowering progress), the implicit-grant helpers (`authorize_url`, `token_from`, `viewer`) | `heronite-watch-{core,animeids}` | media providers, stream sources, files, GPUI |
 | `heronite-watch-mal` | MyAnimeList v2: PKCE (`plain`) sign-in helpers with refresh, the client id from the build or a file, the tracker (`my_list_status`) | `heronite-watch-{core,animeids}` | catalogues, media providers, files, GPUI |
+| `heronite-watch-youtube` | Google's device sign-in with refresh (read-only scope, the machine's own client from `google-client.json`, never the build's), the account's subscriptions and each channel's newest videos without its Shorts | `heronite-watch-core` | catalogues, playback |
 | `heronite-watch-animeids` | one anime's ids across the databases through ARM (`resolve`), and the daily list of IMDb/TMDB ids that are anime, with each anime's AniList id by its other ids (`list`, from Fribb's anime-lists, fetched at runtime, never bundled) | `heronite-watch-core` | providers, accounts, GPUI |
 
 A provider crate takes everything it needs from `Ctx`; it never opens a file or

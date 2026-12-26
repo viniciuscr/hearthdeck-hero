@@ -9,6 +9,7 @@ description = "Watch: Stremio account, addon protocol, local streaming server an
 heronite-watch-anilist = { path = "../watch-anilist" }
 heronite-watch-animeids = { path = "../watch-animeids" }
 heronite-watch-mal = { path = "../watch-mal" }
+heronite-watch-youtube = { path = "../watch-youtube" }
 heronite-watch-catalogs = { path = "../watch-catalogs" }
 heronite-watch-core = { path = "../watch-core" }
 heronite-watch-metadata = { path = "../watch-metadata" }

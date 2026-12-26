@@ -56,6 +56,7 @@ names, comma separated (`--only app,retroarch`, `--skip audio,mounts`).
 | `simkl` | Asks for this app's Simkl client id (free from simkl.com → Apps → Developers; an AUTH V2 *TV, devices & command line* app) and stores it 0600; skipped when the file already has one | `~/.config/hearthdeck/simkl-client-id` |
 | `anilist` | Asks for this app's AniList client id (free from anilist.co → Settings → Developer; a number) and stores it 0600; skipped when the file already has one | `~/.config/hearthdeck/anilist-client-id` |
 | `mal` | Asks for this app's MyAnimeList client id (free from myanimelist.net/apiconfig; App Type *other*) and stores it 0600; skipped when the file already has one | `~/.config/hearthdeck/mal-client-id` |
+| `youtube` | Asks for your own Google client (free from console.cloud.google.com; type *TVs and Limited Input devices*), its ID and its secret, and stores both 0600; skipped when the file is there | `~/.config/hearthdeck/google-client.json` |
 | `session` | Disables display managers (asks first), turns `seatd` off, writes the sway kiosk session, makes the account's shell bash (the kiosk block is a bash profile), enables tty1 autologin and adds the kiosk block to the account's profile | `/etc/systemd/system/getty@tty1.service.d/autologin.conf`, `~/.config/hearthdeck-session/sway.conf`, `~/.config/hearthdeck-session/console.sh`, `~/.bash_profile`, `~/.hushlogin` |
 | `lockdown` | Takes the console account out of `wheel`, but only when another account can still administer the machine | `/etc/group` |
 
@@ -491,3 +492,25 @@ Settings → Watch → Accounts.
 
 The redirect address is the app's own listener, open only while someone signs
 in. Answer empty to skip either; everything else works.
+
+## Google client, for YouTube
+
+The new videos of the channels an account follows. Google ties the access to a
+client registered by a person, with a daily limit of its own, so **everyone makes
+their own** and no release carries one:
+
+1. <https://console.cloud.google.com>: create a project, any name.
+2. **APIs & Services → Library**: enable **YouTube Data API v3**.
+3. **Google Auth Platform**: a name, your email, audience **External**.
+4. **Audience → Publish app**, so that it says *In production*. Left in *Testing*,
+   Google ends the sign-in every seven days.
+5. **Clients → Create client**, type **TVs and Limited Input devices**.
+
+- **Where it goes**: `~/.config/hearthdeck/google-client.json`, mode 0600. The step
+  asks for the client ID and the client secret; the JSON file Google's console
+  downloads can be put there instead, as it is.
+- **Setting it later**: `scripts/bootstrap.sh --only youtube`.
+- **How the person signs in**: with a code approved on a phone, as for Simkl. Google
+  warns that the app is not verified: it is your own. It is allowed to read the
+  account's lists and to change nothing, and the player never gets the sign-in.
+- **Skipping it**: answer empty. YouTube stays off; everything else works.

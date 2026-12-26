@@ -2279,6 +2279,58 @@ step_mal() {
   fi
 }
 
+# The app reads the client from this file (`crates/watch/src/youtube.rs`); the one
+# Google's console downloads works there too. No release carries a client: the
+# daily limit, and any trouble with Google, stay with whoever made it.
+step_youtube() {
+  section "YouTube"
+  local user="$HD_APP_USER" home file client_id client_secret
+  home=$(home_or_default "$user")
+  file="$home/.config/$HD_DATA_DIR/google-client.json"
+  if [[ -s $file ]]; then
+    info "the Google client for YouTube is already set ($file)"
+    return 0
+  fi
+  say "  The new videos of the channels you follow on YouTube. Google asks for a"
+  say "  client of your own, free, made once at console.cloud.google.com:"
+  say "    1. Create a project, any name."
+  say "    2. APIs & Services → Library: enable \"YouTube Data API v3\"."
+  say "    3. Google Auth Platform: give a name and your email, audience External."
+  say "    4. Audience → Publish app. Left in Testing, it signs you out every 7 days."
+  say "    5. Clients → Create client, type \"TVs and Limited Input devices\"."
+  say "  Give the client ID and the client secret it shows. They are stored on this"
+  say "  machine only (0600). The person signs in later, in Settings → Watch →"
+  say "  Accounts, with a code on their phone; the app can read the account's lists"
+  say "  and change nothing."
+  if ! prompt "Google client ID (empty to skip)" ""; then
+    warn "no terminal to ask for the Google client: YouTube stays off"
+    return 0
+  fi
+  client_id=$(printf '%s' "$REPLY" | tr -d '[:space:]')
+  if [[ -z $client_id ]]; then
+    note "no Google client given: YouTube stays off; re-run with --only youtube to set it later"
+    return 0
+  fi
+  # Both go into a JSON file: nothing that would need escaping there is accepted.
+  if [[ ! $client_id =~ ^[0-9A-Za-z._-]+\.apps\.googleusercontent\.com$ ]]; then
+    warn "a Google client ID ends in .apps.googleusercontent.com: not saved; re-run with --only youtube"
+    return 0
+  fi
+  if ! prompt "Google client secret" ""; then
+    return 0
+  fi
+  client_secret=$(printf '%s' "$REPLY" | tr -d '[:space:]')
+  if [[ ! $client_secret =~ ^[0-9A-Za-z._-]+$ ]]; then
+    warn "that is not a Google client secret: nothing saved; re-run with --only youtube"
+    return 0
+  fi
+  if write_secret "$user" "$file" <<<"{\"client_id\":\"$client_id\",\"client_secret\":\"$client_secret\"}"; then
+    info "the Google client for YouTube is set for $user"
+  else
+    warn "could not write $file"
+  fi
+}
+
 step_lockdown() {
   section "Lockdown"
   local user="$HD_APP_USER"
@@ -2374,7 +2426,7 @@ preflight() {
 build_step_list() {
   local step candidate keep
   SELECTED=()
-  for step in user packages aur ludusavi app tmdb simkl anilist mal mpv retroarch audio mounts session lockdown; do
+  for step in user packages aur ludusavi app tmdb simkl anilist mal youtube mpv retroarch audio mounts session lockdown; do
     keep=1
     if [[ ${#ONLY[@]} -gt 0 ]]; then
       local matched=0
@@ -2411,6 +2463,7 @@ plan() {
   say "  simkl       this app's Simkl client id, asked once (free from simkl.com), kept 0600"
   say "  anilist     this app's AniList client id, asked once (free from anilist.co), kept 0600"
   say "  mal         this app's MyAnimeList client id, asked once (free from myanimelist.net), kept 0600"
+  say "  youtube     your own Google client, asked once (free from console.cloud.google.com), kept 0600"
   if [[ $LOCKDOWN -eq 1 ]]; then
     say "  lockdown    $HD_APP_USER loses sudo at the end, if another admin exists"
   else
@@ -2540,7 +2593,7 @@ Options:
   -V, --version             print the bootstrap version
 
 Steps, in order:
-  user packages aur ludusavi app tmdb simkl anilist mal mpv retroarch audio mounts session lockdown
+  user packages aur ludusavi app tmdb simkl anilist mal youtube mpv retroarch audio mounts session lockdown
 
 Examples:
   sudo bash bootstrap.sh --dry-run
