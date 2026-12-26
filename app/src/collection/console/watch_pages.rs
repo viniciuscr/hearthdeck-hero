@@ -43,7 +43,14 @@ impl CollectionView {
     /// An empty home shows no title's art: the last one would stay behind the
     /// words, and it can be a game's. The person's own picture stays.
     pub(super) fn watch_clear_empty_home(&mut self, cx: &mut Context<Self>) {
-        if self.watch_home_empty() && look::theme().background.source != BackgroundSource::Image {
+        if self.watch_home_empty() {
+            self.watch_clear_art(cx);
+        }
+    }
+
+    /// Nothing is in focus: takes the last title's art from behind the page.
+    pub(super) fn watch_clear_art(&mut self, cx: &mut Context<Self>) {
+        if look::theme().background.source != BackgroundSource::Image {
             self.console_focus_game(None, cx);
             self.console.art_key = None;
             self.console.art_cur = None;

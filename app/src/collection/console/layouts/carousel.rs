@@ -668,6 +668,9 @@ impl CollectionView {
         let pills = (!in_bar && (!arc || pills_focus)).then(|| filter_pills(tab, &self.carousel_pills(tab, spec), filter, pills_focus));
         let pills_h = if in_bar || arc { 0. } else { PILLS_H };
         let Some(focused) = focused else {
+            if self.is_my_list(spec) {
+                self.watch_clear_art(cx);
+            }
             let empty = if self.is_my_list(spec) { div().child(self.watch_grid_empty(tab, spec)) } else { self.carousel_empty(filter) };
             let empty = motion::fade_in(SharedString::from(format!("cr-empty-{tab}-{filter}")), empty, 260);
             return div()

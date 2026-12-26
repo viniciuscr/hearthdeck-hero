@@ -163,6 +163,7 @@ impl CollectionView {
         let head = wheel_head(&data);
         if n == 0 {
             if self.is_my_list(spec) {
+                self.watch_clear_art(cx);
                 let empty = div().flex_1().child(self.watch_grid_empty(tab, spec));
                 return div().flex().flex_col().size_full().child(head).child(empty).into_any_element();
             }
