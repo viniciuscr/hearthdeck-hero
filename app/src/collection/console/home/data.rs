@@ -71,7 +71,7 @@ pub(super) fn load(app: &AppPaths, lib: &Arc<Library>, games: &[Arc<CollectionGa
         }
         week.watched = hub::week(app, today);
     }
-    cards.sort_by(|a, b| b.when.cmp(&a.when));
+    cards.sort_by_key(|card| std::cmp::Reverse(card.when));
     Shown { cards, week }
 }
 
