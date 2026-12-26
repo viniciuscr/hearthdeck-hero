@@ -353,7 +353,7 @@ impl Render for YoutubeView {
         for (i, video, part) in drawn {
             let on = i == self.focus;
             let art = self.covers.get_art(&video.id, &picture(&video), w * kit::scale(), h * kit::scale(), window.scale_factor());
-            let time = video.seconds.map_or_else(|| tr!("Live").to_owned(), length);
+            let time = video.seconds.map(length).or_else(|| video.live.then(|| tr!("Live").to_owned()));
             let face = div()
                 .relative()
                 .size_full()
@@ -361,7 +361,7 @@ impl Render for YoutubeView {
                 .overflow_hidden()
                 .bg(kit::ink(0.08))
                 .children(art.map(|art| img(art).absolute().inset_0().size_full().object_fit(ObjectFit::Cover).rounded(round)))
-                .child(
+                .children(time.map(|time| {
                     div()
                         .absolute()
                         .right(u(8.))
@@ -372,8 +372,8 @@ impl Render for YoutubeView {
                         .bg(theme::black_a(0.78))
                         .text_size(u(12.))
                         .text_color(white())
-                        .child(time),
-                )
+                        .child(time)
+                }))
                 .children(part.map(|part| seen_bar(part, 0.)));
             let words = div()
                 .absolute()
@@ -452,6 +452,7 @@ mod tests {
             published: Utc::now(),
             picture: String::new(),
             seconds: Some(600),
+            live: false,
         }
     }
 

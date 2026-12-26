@@ -8,6 +8,8 @@ description = "YouTube for Watch: Google's device sign-in, the account's subscri
 [dependencies]
 heronite-watch-core = { path = "../watch-core" }
 anyhow.workspace = true
+log.workspace = true
+roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }

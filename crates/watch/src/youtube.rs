@@ -28,6 +28,9 @@ mod seen;
 
 /// How long a list stands before the account is asked again.
 const FRESH: Duration = Duration::minutes(60);
+/// How long the channels followed stand: they change seldom, and cost some of the
+/// client's daily limit.
+const FOLLOWED: Duration = Duration::days(1);
 /// How long a video stays in the list.
 const KEPT: Duration = Duration::days(60);
 /// How many channels are asked at the same time.
@@ -41,6 +44,8 @@ pub struct Feed {
     pub videos: Vec<Video>,
     /// When every channel was last asked.
     pub asked: Option<DateTime<Utc>>,
+    /// When the account was last asked which channels it follows.
+    pub followed: Option<DateTime<Utc>>,
 }
 
 impl Feed {
@@ -150,24 +155,57 @@ pub fn refresh(app: &AppPaths, now: bool) -> Result<Option<Feed>> {
         return Ok(None);
     }
     let http = UreqTransport::new();
-    let Some(token) = auth::access(&http, &client(app)?, &StoreCredentials::new(app))? else { return Ok(None) };
-    let feed = read(&http, &token, &old)?;
+    let access = client(app).and_then(|client| auth::access(&http, &client, &StoreCredentials::new(app)));
+    let (token, refused) = match access {
+        Ok(Some(token)) => (Some(token), None),
+        Ok(None) => return Ok(None),
+        Err(error) if old.channels.is_empty() => return Err(error),
+        // The channels' feeds are public: known channels need no sign-in, which
+        // Google ends every week for a client left in testing.
+        Err(error) => (None, Some(error)),
+    };
+    let feed = read(&http, token.as_deref(), &old, now)?;
     // Signed out while it was asked: the list goes with the account.
     if !signed_in(app) {
         return Ok(None);
     }
     json_store::write(&feed_path(app), &feed).context("keeping the YouTube list")?;
-    Ok(Some(feed))
+    match refused {
+        // Who asked is told; the list is as new as it can be.
+        Some(error) if now => Err(error),
+        Some(error) => {
+            log::warn!("youtube: read without the account: {error:#}");
+            Ok(Some(feed))
+        }
+        None => Ok(Some(feed)),
+    }
 }
 
-/// A channel that does not answer keeps the videos `old` has of it.
-fn read(http: &dyn Transport, token: &str, old: &Feed) -> Result<Feed> {
-    let channels = feed::subscriptions(http, token)?;
+/// Which channels the account follows, and when it said so: asked once a day, or
+/// `now`. What `old` has stands when the account cannot be asked.
+fn channels(http: &dyn Transport, token: Option<&str>, old: &Feed, now: bool) -> Result<(Vec<Channel>, Option<DateTime<Utc>>)> {
+    let kept = || (old.channels.clone(), old.followed);
+    let stands = old.followed.is_some_and(|at| (Duration::zero()..FOLLOWED).contains(&(Utc::now() - at)));
+    let Some(token) = token.filter(|_| now || !stands) else { return Ok(kept()) };
+    match feed::subscriptions(http, token) {
+        Ok(channels) => Ok((channels, Some(Utc::now()))),
+        Err(error) if !old.channels.is_empty() => {
+            log::warn!("youtube: the channels followed stay as they were: {error:#}");
+            Ok(kept())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// A channel that does not answer keeps the videos `old` has of it. Without a
+/// `token` the channels `old` has are read, and no lengths.
+fn read(http: &dyn Transport, token: Option<&str>, old: &Feed, now: bool) -> Result<Feed> {
+    let (channels, followed) = channels(http, token, old, now)?;
     let mut videos: Vec<Video> = Vec::new();
     let mut failed: Vec<(&str, anyhow::Error)> = Vec::new();
     for some in channels.chunks(AT_ONCE) {
         let answers: Vec<_> = std::thread::scope(|scope| {
-            let asked: Vec<_> = some.iter().map(|channel| scope.spawn(move || feed::newest(http, token, channel))).collect();
+            let asked: Vec<_> = some.iter().map(|channel| scope.spawn(move || feed::newest(http, channel))).collect();
             asked.into_iter().map(|answer| answer.join().unwrap_or_else(|_| Err(anyhow!("asking a channel panicked")))).collect()
         });
         for (channel, answer) in some.iter().zip(answers) {
@@ -190,13 +228,22 @@ fn read(http: &dyn Transport, token: &str, old: &Feed) -> Result<Feed> {
     videos.extend(old.videos.iter().filter(|video| silent.contains(video.channel.as_str())).cloned());
     let oldest = Utc::now() - KEPT;
     videos.retain(|video| video.published > oldest);
-    let lengths: HashMap<&str, Option<u64>> = old.videos.iter().map(|video| (video.id.as_str(), video.seconds)).collect();
+    let known: HashMap<&str, &Video> = old.videos.iter().map(|video| (video.id.as_str(), video)).collect();
     for video in &mut videos {
-        video.seconds = lengths.get(video.id.as_str()).copied().flatten();
+        if let Some(old) = known.get(video.id.as_str()) {
+            (video.seconds, video.live) = (old.seconds, old.live);
+            video.picture.clone_from(&old.picture);
+        }
     }
-    let mut videos = feed::with_lengths(http, token, videos)?;
+    if let Some(token) = token {
+        // Asked again the next time: a video is worth showing without its length.
+        match feed::with_lengths(http, token, videos.clone()) {
+            Ok(measured) => videos = measured,
+            Err(error) => log::warn!("youtube: the lengths are not known: {error:#}"),
+        }
+    }
     videos.sort_by_key(|video| std::cmp::Reverse(video.published));
-    Ok(Feed { channels, videos, asked: Some(Utc::now()) })
+    Ok(Feed { channels, videos, asked: Some(Utc::now()), followed })
 }
 
 #[cfg(test)]
@@ -204,39 +251,43 @@ mod tests {
     use super::*;
     use anyhow::bail;
     use heronite_data::paths::DataPaths;
+    use heronite_watch_core::http::HttpStatus;
     use serde_json::{json, Value};
     use url::Url;
 
     /// Two channels; `UCquiet` refuses when `quiet` is set, and `UCloud` always
-    /// has a video out an hour ago.
+    /// has a video out an hour ago. `spent` is a client whose day is used up.
+    #[derive(Default)]
     struct YouTube {
         quiet: bool,
+        spent: bool,
     }
 
     impl Transport for YouTube {
-        fn get(&self, _: &Url) -> Result<Vec<u8>> {
-            bail!("asked without the sign-in")
+        fn get(&self, url: &Url) -> Result<Vec<u8>> {
+            let upload = |id: &str, hours: i64| {
+                let published = (Utc::now() - Duration::hours(hours)).to_rfc3339();
+                format!(
+                    r#"<feed xmlns:yt="urn:yt"><entry><yt:videoId>{id}</yt:videoId><title>{id}</title><published>{published}</published></entry></feed>"#
+                )
+                .into_bytes()
+            };
+            match url.as_str().contains("UULFquiet") {
+                true if self.quiet => Err(HttpStatus::new(url, 500).into()),
+                true => Ok(upload("older", 48)),
+                false => Ok(upload("new", 1)),
+            }
         }
         fn post_json(&self, _: &Url, _: &Value) -> Result<Vec<u8>> {
             bail!("nothing is written")
         }
         fn get_bearer_answer(&self, url: &Url, _: &str) -> Result<(u16, Vec<u8>)> {
-            let upload = |id: &str, hours: i64| {
-                json!({"items": [{"snippet": {"title": id}, "contentDetails": {
-                    "videoId": id, "videoPublishedAt": (Utc::now() - Duration::hours(hours)).to_rfc3339()}}]})
-            };
-            let address = url.as_str();
-            let answer = if address.contains("subscriptions") {
+            let answer = if self.spent {
+                return Ok((403, br#"{"error":{"errors":[{"reason":"quotaExceeded"}]}}"#.to_vec()));
+            } else if url.as_str().contains("subscriptions") {
                 json!({"items": (["UCquiet", "UCloud"].map(|id| json!({"snippet": {"title": id, "resourceId": {"channelId": id}}})))})
-            } else if address.contains("videos?") {
-                json!({"items": (["new", "older", "ancient"].map(|id| json!({"id": id, "contentDetails": {"duration": "PT10M"}})))})
-            } else if address.contains("UULFquiet") {
-                if self.quiet {
-                    return Ok((500, Vec::new()));
-                }
-                upload("older", 48)
             } else {
-                upload("new", 1)
+                json!({"items": (["new", "older", "ancient"].map(|id| json!({"id": id, "contentDetails": {"duration": "PT10M"}})))})
             };
             Ok((200, answer.to_string().into_bytes()))
         }
@@ -248,19 +299,42 @@ mod tests {
 
     #[test]
     fn the_newest_is_first_and_a_silent_channel_keeps_its_videos() {
-        let all = read(&YouTube { quiet: false }, "token", &Feed::default()).unwrap();
+        let all = read(&YouTube::default(), Some("token"), &Feed::default(), false).unwrap();
         assert_eq!(ids(&all), ["new", "older"]);
         assert_eq!(all.videos[0].seconds, Some(600));
         assert!(all.is_fresh());
-        let again = read(&YouTube { quiet: true }, "token", &all).unwrap();
+        let again = read(&YouTube { quiet: true, ..YouTube::default() }, Some("token"), &all, false).unwrap();
         assert_eq!(ids(&again), ["new", "older"]);
     }
 
     #[test]
     fn an_old_video_leaves_the_list() {
-        let mut old = read(&YouTube { quiet: false }, "token", &Feed::default()).unwrap();
+        let mut old = read(&YouTube::default(), Some("token"), &Feed::default(), false).unwrap();
         old.videos[1].published = Utc::now() - KEPT - Duration::days(1);
-        assert_eq!(ids(&read(&YouTube { quiet: true }, "token", &old).unwrap()), ["new"]);
+        assert_eq!(ids(&read(&YouTube { quiet: true, ..YouTube::default() }, Some("token"), &old, false).unwrap()), ["new"]);
+    }
+
+    #[test]
+    fn a_used_up_day_or_an_ended_sign_in_still_brings_the_new_videos() {
+        let spent = YouTube { spent: true, ..YouTube::default() };
+        assert!(read(&spent, Some("token"), &Feed::default(), true).is_err(), "no channel is known yet");
+        let known = Feed { videos: Vec::new(), ..read(&YouTube::default(), Some("token"), &Feed::default(), false).unwrap() };
+        for token in [Some("token"), None] {
+            let feed = read(&spent, token, &known, true).unwrap();
+            assert_eq!(ids(&feed), ["new", "older"]);
+            assert_eq!((feed.videos[0].seconds, feed.videos[0].live), (None, false), "its length is not known");
+            assert_eq!(feed.followed, known.followed, "the channels are asked for again when they are due");
+        }
+    }
+
+    #[test]
+    fn the_channels_followed_are_asked_for_once_a_day() {
+        let mut old =
+            Feed { channels: vec![Channel { id: "UCloud".into(), ..Channel::default() }], followed: Some(Utc::now()), ..Feed::default() };
+        let count = |old: &Feed, now| read(&YouTube::default(), Some("token"), old, now).unwrap().channels.len();
+        assert_eq!((count(&old, false), count(&old, true)), (1, 2), "or when the person asks");
+        old.followed = Some(Utc::now() - FOLLOWED);
+        assert_eq!(count(&old, false), 2);
     }
 
     #[test]

@@ -502,8 +502,10 @@ their own** and no release carries one:
 1. <https://console.cloud.google.com>: create a project, any name.
 2. **APIs & Services → Library**: enable **YouTube Data API v3**.
 3. **Google Auth Platform**: a name, your email, audience **External**.
-4. **Audience → Publish app**, so that it says *In production*. Left in *Testing*,
-   Google ends the sign-in every seven days.
+4. **Audience**: add your own Google account under **Test users**. In *Testing*,
+   Google ends the sign-in every seven days: the channels already known still bring
+   their new videos, and signing in again brings the newly followed ones. **Publish
+   app** ends that, where Google lets you without more branding than you have.
 5. **Clients → Create client**, type **TVs and Limited Input devices**.
 
 - **Where it goes**: `~/.config/hearthdeck/google-client.json`, mode 0600. The step

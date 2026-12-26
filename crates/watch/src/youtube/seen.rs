@@ -152,6 +152,7 @@ mod tests {
             published: Utc::now(),
             picture: String::new(),
             seconds: Some(600),
+            live: false,
         }
     }
 

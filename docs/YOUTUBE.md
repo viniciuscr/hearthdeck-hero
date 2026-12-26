@@ -19,19 +19,23 @@ tracker hears of it. Its time counts in Statistics and in Home's week.
    elsewhere is new until it is marked (X on the page, R3 on Home). Playing videos
    unseen to fill the history in is not done: it is what false views look like.
 5. **Local first.** The page shows the last list at once. The account is asked again when
-   that is an hour old, or with Y. A channel that does not answer keeps its videos.
+   that is an hour old, or with Y. A channel that does not answer keeps its videos, and
+   when Google refuses the account, the channels already known are still read.
 6. **No Shorts**, nothing older than sixty days, ten videos of a channel at the most.
 
 ## Cost
 
-A client has 10,000 units a day. Asking costs about one unit for each channel, and a few
-more, so 200 channels asked every hour are about half of it.
+A client has 10,000 units a day. The newest videos come from each channel's public feed
+(`feeds/videos.xml`), which costs none and needs no sign-in. The account is asked which
+channels it follows once a day, or with Y (one unit for fifty), and for the lengths of
+new videos (one for fifty): a few dozen units a day. When Google refuses, the log has its
+words; the limit itself is in its console, under the YouTube Data API's **Quotas**.
 
 ## Where it is
 
 | | |
 |---|---|
-| `crates/watch-youtube` | the sign-in and the lists, over the Data API |
+| `crates/watch-youtube` | the sign-in and the lists, over the Data API and the public feeds |
 | `crates/watch/src/youtube.rs`, `youtube/seen.rs` | what is kept, what was watched, playing |
 | `app/src/collection/console/youtube/` | the page, and what plays a video |
 | `app/src/fork/watch/settings/youtube.rs` | the account's card |

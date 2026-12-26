@@ -652,6 +652,7 @@ mod tests {
             published: chrono::Utc::now(),
             picture: String::new(),
             seconds: None,
+            live: false,
         };
         Card { what: What::Video(Box::new(video)), ..card(name, new) }
     }
