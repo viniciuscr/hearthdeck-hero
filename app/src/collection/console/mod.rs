@@ -657,8 +657,9 @@ impl CollectionView {
             }
             return;
         }
-        // R3 takes the focused title off Continue watching, when it is there.
-        if pad == Pad::R3 && self.watch_remove_from_continue(cx) {
+        // R3 takes the focused title off the list of My list it is in, or off Continue
+        // watching, when it is there.
+        if pad == Pad::R3 && (self.watch_remove_from_list(cx) || self.watch_remove_from_continue(cx)) {
             return;
         }
         let (tab, spec) = self.console_shown_tab();
@@ -814,7 +815,9 @@ impl CollectionView {
     pub(super) fn console_trailer_hint(&self) -> Vec<Hint> {
         let Some(key) = self.selected.as_ref().filter(|_| self.space == Space::Watch) else { return Vec::new() };
         let mut hints = vec![hint(Btn::L3, tr!("Play trailer"))];
-        if self.in_continue_watching(key) {
+        if let Some(label) = self.watch_leave_label() {
+            hints.push(hint(Btn::R3, label));
+        } else if self.in_continue_watching(key) {
             hints.push(hint(Btn::R3, tr!("Remove from Continue watching")));
         }
         hints

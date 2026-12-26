@@ -20,8 +20,8 @@ const CONNECT: &str = "watch-youtube-connect";
 const SIGN_OUT: &str = "watch-youtube-sign-out";
 
 pub struct Account {
-    /// This machine has a Google client.
-    ready: bool,
+    /// Why this machine cannot sign in: no Google client, or one it cannot use.
+    problem: Option<String>,
     signed_in: bool,
     /// How many channels the account follows, once they were read.
     channels: Option<usize>,
@@ -32,7 +32,7 @@ impl Account {
     pub fn new(app: &heronite_data::paths::AppPaths) -> Self {
         let signed_in = youtube::signed_in(app);
         let channels = signed_in.then(|| youtube::kept(app)).filter(|feed| feed.asked.is_some()).map(|feed| feed.channels.len());
-        Self { ready: youtube::configured(app), signed_in, channels, pending: None }
+        Self { problem: youtube::problem(app), signed_in, channels, pending: None }
     }
 
     fn is_waiting_for(&self, code: &DeviceCode) -> bool {
@@ -44,13 +44,11 @@ impl Account {
         if self.pending.is_some() {
             return tr!("Waiting for the approval: the code is on screen.").into();
         }
-        match (self.signed_in, self.channels) {
-            (true, Some(count)) => trn!(count, "Follows {n} channel.", "Follows {n} channels."),
-            (true, None) => tr!("The channels were not read yet.").into(),
-            (false, _) if self.ready => {
-                tr!("The new videos of the channels you follow. The app can read your lists and change nothing.").into()
-            }
-            (false, _) => tr!("YouTube needs your own Google client: run the setup script with --only youtube.").into(),
+        match (self.signed_in, self.channels, &self.problem) {
+            (true, Some(count), _) => trn!(count, "Follows {n} channel.", "Follows {n} channels."),
+            (true, None, _) => tr!("The channels were not read yet.").into(),
+            (false, _, None) => tr!("The new videos of the channels you follow. The app can read your lists and change nothing.").into(),
+            (false, _, Some(problem)) => problem.clone(),
         }
     }
 }
@@ -61,7 +59,13 @@ pub(super) fn card(d: &SettingsPage, cx: &mut Context<SettingsPage>) -> AnyEleme
     let button = if account.signed_in {
         action_button(SIGN_OUT, ButtonKind::Ghost, tr!("Sign out"), true, cx.listener(|d, _, _, cx| sign_out(d, cx)))
     } else {
-        action_button(CONNECT, ButtonKind::Primary, tr!("Connect YouTube"), account.ready, cx.listener(|d, _, _, cx| connect(d, cx)))
+        action_button(
+            CONNECT,
+            ButtonKind::Primary,
+            tr!("Connect YouTube"),
+            account.problem.is_none(),
+            cx.listener(|d, _, _, cx| connect(d, cx)),
+        )
     };
     let code = account.pending.as_ref().map(|code| {
         div().flex().items_center().gap(px(16.)).children(qr::qr_code(&code.verification_url, 3.0)).child(
@@ -116,9 +120,9 @@ pub(super) fn apply(d: &mut SettingsPage, id: &str, cx: &mut Context<SettingsPag
 fn connect(d: &mut SettingsPage, cx: &mut Context<SettingsPage>) {
     d.watch.notice = None;
     // The file may have been put there since the page was opened.
-    d.watch.youtube.ready = youtube::configured(&d.ctx.app);
+    d.watch.youtube.problem = youtube::problem(&d.ctx.app);
     cx.notify();
-    if !d.watch.youtube.ready {
+    if d.watch.youtube.problem.is_some() {
         return;
     }
     let app = d.ctx.app.clone();

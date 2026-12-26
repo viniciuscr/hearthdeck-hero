@@ -110,6 +110,20 @@ python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d=={"client_
   fail "the Google client was not kept"
 [[ $(stat -c %a "$file") == 600 ]] || fail "others can read the Google client"
 
+# One given for the administrator's account is offered to the app's.
+mkdir -p "$home.admin/.config/hearthdeck"
+mv -- "$file" "$home.admin/.config/hearthdeck/google-client.json"
+SUDO_USER=operator run "$stubs"'
+  run_as() { shift; "$@"; }
+  home_or_default() { if [[ $1 == operator ]]; then echo "$TEST_HOME.admin"; else echo "$TEST_HOME"; fi; }
+  confirm() { return 0; }
+  prompt() { : >"$TEST_HOME.prompted"; REPLY=""; }
+  HD_APP_USER=$me; step_youtube
+' >/dev/null 2>&1 || fail "step_youtube for another account (status $?)"
+[[ ! -e $home.prompted ]] || fail "asked for a Google client the administrator already gave"
+cmp -s "$file" "$home.admin/.config/hearthdeck/google-client.json" || fail "the administrator's Google client was not taken"
+[[ $(stat -c %a "$file") == 600 ]] || fail "others can read the taken Google client"
+
 # Lockdown counts only administrators who can log in.
 lockdown='
   user_in_group() { return 0; }

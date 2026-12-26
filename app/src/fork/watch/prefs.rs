@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use heronite_data::console_theme::{presets, ConsolePrefs, ConsoleTheme, SORT_LAST_PLAYED};
+use heronite_data::console_theme::{presets, ConsolePrefs, ConsoleTheme, FactStyle, SORT_LAST_PLAYED};
 use heronite_data::json_store;
 use heronite_data::paths::AppPaths;
 use heronite_i18n::n_;
@@ -57,6 +57,7 @@ pub fn path(app: &AppPaths) -> PathBuf {
 pub fn own_theme() -> ConsoleTheme {
     let mut theme = presets::classic();
     name_as_own(&mut theme);
+    theme.hero.fact_style = FactStyle::Chips;
     theme
 }
 
@@ -270,6 +271,21 @@ mod tests {
 
     fn app_paths(dir: &Path) -> AppPaths {
         AppPaths::for_data(&DataPaths::at(dir.to_path_buf()))
+    }
+
+    #[test]
+    fn the_facts_become_chips_unless_the_person_changed_the_theme_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_paths(dir.path());
+        let mut old = defaults(&app);
+        old.theme.hero.fact_style = FactStyle::Line;
+        keep_theme_base(&mut old);
+        save(&app, &old).unwrap();
+        assert_eq!(load(&app).theme.hero.fact_style, FactStyle::Chips, "a file from when the line was the default");
+        let mut mine = load(&app);
+        mine.theme.hero.fact_style = FactStyle::Line;
+        save(&app, &mine).unwrap();
+        assert_eq!(load(&app).theme.hero.fact_style, FactStyle::Line);
     }
 
     #[test]

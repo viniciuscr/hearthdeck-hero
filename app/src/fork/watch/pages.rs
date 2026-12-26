@@ -102,13 +102,17 @@ fn keep_lists(prefs: &mut ConsolePrefs, lists: &[Listed]) {
 /// was made for.
 fn theme_layout(prefs: &ConsolePrefs, source: &str) -> Layout {
     let given = prefs.extra.get(THEME_LAYOUTS).and_then(|layouts| layouts.get(source)?.as_str().and_then(Layout::parse));
-    given.filter(|layout| !was_our_grid(source, *layout)).unwrap_or_else(|| made_for(source))
+    given.filter(|layout| !was_our_default(source, *layout)).unwrap_or_else(|| made_for(source))
 }
 
-/// Whether `layout` is the grid My list, Movies, Series and Anime all were by
-/// default once: a file that says so repeats us, not the theme or the person.
-fn was_our_grid(source: &str, layout: Layout) -> bool {
-    layout == Layout::Grid && source != HOME && STANDARD.contains(&source)
+/// Whether `layout` is what the page was by default once (My list a grid; the
+/// catalogues each their own way, in 2.12.0): a file that gives it as the theme's
+/// repeats us, not the theme.
+fn was_our_default(source: &str, layout: Layout) -> bool {
+    matches!(
+        (source, layout),
+        (MY_LIST, Layout::Grid) | ("type:movie", Layout::Spotlight) | ("type:series", Layout::Shelves) | ("type:anime", Layout::Cinema)
+    )
 }
 
 /// The pages, the home first and always on. A file from before they were kept
@@ -140,7 +144,9 @@ fn from_tabs(prefs: &ConsolePrefs) -> Vec<Page> {
             source: tab.source.clone(),
             on: true,
             name: if tab.name == label(&tab.source) { String::new() } else { tab.name.clone() },
-            layout: (tab.layout != theme_layout(prefs, &tab.source) && !was_our_grid(&tab.source, tab.layout)).then_some(tab.layout),
+            // My list was a grid by default then, so a grid is nobody's choice.
+            layout: (tab.layout != theme_layout(prefs, &tab.source) && !(tab.source == MY_LIST && tab.layout == Layout::Grid))
+                .then_some(tab.layout),
         })
         .collect()
 }
@@ -542,19 +548,22 @@ mod tests {
     }
 
     #[test]
-    fn each_page_looks_its_own_way_unless_the_person_wants_a_grid() {
+    fn the_catalogues_are_grids_unless_the_person_wants_another_look() {
         let layouts = |prefs: &ConsolePrefs| prefs.theme.tabs.iter().skip(2).map(|tab| tab.layout).collect::<Vec<_>>();
-        let own = [Layout::Spotlight, Layout::Shelves, Layout::Cinema];
+        let own = [Layout::Grid; 3];
         let mut prefs = fresh();
         assert_eq!(layouts(&prefs), own);
-        // A file from when all three were grids.
-        prefs.extra.insert(THEME_LAYOUTS.into(), json!({ "type:movie": "grid", "type:series": "grid", "type:anime": "grid" }));
+        // A file from when each had its own look.
+        let looks = [("type:movie", Layout::Spotlight), ("type:series", Layout::Shelves), ("type:anime", Layout::Cinema)];
+        let looks: serde_json::Map<String, Json> =
+            looks.map(|(source, layout)| (source.to_owned(), layout.as_str().into())).into_iter().collect();
+        prefs.extra.insert(THEME_LAYOUTS.into(), looks.into());
         compose(&mut prefs);
         assert_eq!(layouts(&prefs), own);
-        let grid = Layout::ALL.iter().position(|layout| *layout == Layout::Grid).unwrap() + 1;
-        apply(&mut prefs, &Command::changed(LAYOUT, Value::Choice { options: Vec::new(), index: grid }), &on("type:series"));
+        let shelves = Layout::ALL.iter().position(|layout| *layout == Layout::Shelves).unwrap() + 1;
+        apply(&mut prefs, &Command::changed(LAYOUT, Value::Choice { options: Vec::new(), index: shelves }), &on("type:series"));
         compose(&mut prefs);
-        assert_eq!(layouts(&prefs), [Layout::Spotlight, Layout::Grid, Layout::Cinema]);
+        assert_eq!(layouts(&prefs), [Layout::Grid, Layout::Shelves, Layout::Grid]);
     }
 
     #[test]
@@ -566,10 +575,9 @@ mod tests {
             TabSpec::new("Drama", Layout::Grid, "genre:Drama"),
             TabSpec::new("Movies", Layout::Grid, "type:movie"),
         ];
-        let mut before = prefs.theme.tabs.clone();
-        before[2].layout = Layout::Spotlight;
+        let before = prefs.theme.tabs.clone();
         compose(&mut prefs);
-        assert_eq!(prefs.theme.tabs, before, "only the grid that was our default moves on");
+        assert_eq!(prefs.theme.tabs, before);
         let off: Vec<String> = read(&prefs).into_iter().filter(|page| !page.on).map(|page| page.source).collect();
         assert_eq!(off, [MY_LIST, "type:series", "type:anime"]);
     }

@@ -907,6 +907,14 @@ impl CollectionView {
             .unwrap_or_else(|| game.genres().into_iter().map(str::to_owned).collect())
     }
 
+    /// The score a card shows for `game`, with whose it is (`IMDb 8.7`), once the
+    /// details arrived: no catalogue brings one.
+    pub(super) fn watch_card_rating(&self, game: &CollectionGame) -> Option<String> {
+        let details = self.watch_details(&game.key)?;
+        let rating = details.rating.as_deref().map(str::trim).filter(|rating| !rating.is_empty())?;
+        Some(details.rating_source.as_deref().map_or_else(|| rating.to_owned(), |source| format!("{source} {rating}")))
+    }
+
     /// The length a card shows for `game` (`2h 53m`): the merged details'
     /// runtime when it has arrived, else the catalogue's. `None` when neither
     /// says — a source that knew the film may name no runtime at all. For a

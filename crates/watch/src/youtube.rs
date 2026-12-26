@@ -55,10 +55,20 @@ pub fn configured(app: &AppPaths) -> bool {
 }
 
 fn client(app: &AppPaths) -> Result<Client> {
-    crate::tmdb_sign_in::config_file(app, CLIENT_FILE)
-        .as_deref()
-        .and_then(Client::from_file)
-        .ok_or_else(|| anyhow!("YouTube needs this machine's own Google client: run the setup script with --only youtube."))
+    let path = app.config.join(CLIENT_FILE);
+    let text = std::fs::read_to_string(&path).map_err(|error| match error.kind() {
+        // The path names the account: the setup may have been run for another one.
+        std::io::ErrorKind::NotFound => {
+            anyhow!("YouTube needs your own Google client: run the setup script with --only youtube. It is not in {}.", path.display())
+        }
+        _ => anyhow!("The Google client in {} cannot be read: {error}.", path.display()),
+    })?;
+    Client::from_file(&text).ok_or_else(|| anyhow!("{} holds no Google client: delete it and run the setup again.", path.display()))
+}
+
+/// Why this machine cannot sign in, when it cannot.
+pub fn problem(app: &AppPaths) -> Option<String> {
+    client(app).err().map(|error| error.to_string())
 }
 
 pub fn signed_in(app: &AppPaths) -> bool {
@@ -261,6 +271,8 @@ mod tests {
         assert!(start(&app).unwrap_err().to_string().contains("--only youtube"));
         assert_eq!(refresh(&app, true).unwrap(), None);
         std::fs::create_dir_all(&app.config).unwrap();
+        let file = app.config.join(CLIENT_FILE);
+        assert!(problem(&app).unwrap().contains(&file.display().to_string()), "it says where it looked");
         std::fs::write(app.config.join(CLIENT_FILE), r#"{"client_id":"a","client_secret":"b"}"#).unwrap();
         assert!(configured(&app));
     }

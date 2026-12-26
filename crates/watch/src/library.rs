@@ -119,7 +119,8 @@ impl Titles {
         Ok(titles)
     }
 
-    /// Fills each title's pictures from the metadata sources' cached answer.
+    /// Fills each title's pictures, and the facts it lacks (year, length, genres),
+    /// from the metadata sources' cached answer.
     ///
     /// A catalogue can list a title with no poster — TMDB has none yet for an
     /// unreleased show — and the writer then falls back to the addon host's
@@ -142,6 +143,7 @@ impl Titles {
             let Some(provider) = title.providers.first() else { continue };
             let reference = TitleRef::new(provider.as_str(), title.key.id.as_str(), title.key.kind.as_str());
             let Some(cached) = details_cache::read(&root, &reference, &sources) else { continue };
+            title.fill_facts(&cached.details);
             // The writer's id-derived poster is a guess, not a picture a source
             // gave: a cached answer replaces it. (A backdrop equal to it is the
             // same guess, read back through `art_background`'s fallback.)
@@ -1064,12 +1066,17 @@ mod tests {
         let poster = "https://wsrv.nl/?url=https://simkl.in/posters/19/1936_m.webp&q=90";
         for key in [&bare_key, &owned_key] {
             let reference = TitleRef::new("stremio", key.id.as_str(), key.kind.as_str());
-            let details = heronite_watch_core::metadata::TitleDetails { poster: Some(poster.into()), ..Default::default() };
+            let details = heronite_watch_core::metadata::TitleDetails {
+                poster: Some(poster.into()),
+                genres: vec!["Drama".into()],
+                ..Default::default()
+            };
             details_cache::write(&cache_root, &reference, &sources, &details, chrono::Utc::now()).unwrap();
         }
 
         titles.fold_cached_art(&app);
         assert_eq!(titles.get(&bare_key).and_then(|title| title.art.poster.as_deref()), Some(poster), "the empty card takes it");
+        assert_eq!(titles.get(&bare_key).unwrap().genres, ["Drama"], "and the genres its provider does not name");
         assert_eq!(
             titles.get(&owned_key).and_then(|title| title.art.poster.as_deref()),
             Some("https://img/own-poster.jpg"),

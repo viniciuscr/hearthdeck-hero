@@ -2288,8 +2288,21 @@ step_youtube() {
   home=$(home_or_default "$user")
   file="$home/.config/$HD_DATA_DIR/google-client.json"
   if [[ -s $file ]]; then
-    info "the Google client for YouTube is already set ($file)"
+    info "the Google client for YouTube is already set for $user ($file)"
     return 0
+  fi
+  # Given for the administrator's own account, where the app does not run.
+  local other="${SUDO_USER:-}" theirs
+  if [[ -n $other && $other != root && $other != "$user" ]]; then
+    theirs="$(home_or_default "$other")/.config/$HD_DATA_DIR/google-client.json"
+    if [[ -s $theirs ]] && confirm "Use the Google client $other already has for $user too?" y; then
+      if write_secret "$user" "$file" <"$theirs"; then
+        info "the Google client for YouTube is set for $user ($file)"
+      else
+        warn "could not write $file"
+      fi
+      return 0
+    fi
   fi
   say "  The new videos of the channels you follow on YouTube. Google asks for a"
   say "  client of your own, free, made once at console.cloud.google.com:"
@@ -2325,7 +2338,8 @@ step_youtube() {
     return 0
   fi
   if write_secret "$user" "$file" <<<"{\"client_id\":\"$client_id\",\"client_secret\":\"$client_secret\"}"; then
-    info "the Google client for YouTube is set for $user"
+    info "the Google client for YouTube is set for $user ($file)"
+    info "the app finds it only when it runs as $user"
   else
     warn "could not write $file"
   fi

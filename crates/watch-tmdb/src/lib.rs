@@ -253,10 +253,19 @@ impl Tmdb {
     /// misses are fetched a few at a time.
     fn page_of(&self, ctx: &CatalogCtx<'_>, key: &str, kind: &str, found: Discover, page: u32) -> Result<CatalogPage> {
         let ids = self.imdb_ids(ctx, key, kind, &found.results);
+        // A result names its genres by number. A list that cannot be had costs the
+        // names, not the page.
+        let named = found.results.iter().any(|result| !result.genre_ids.is_empty());
+        let genres =
+            named.then(|| self.genres(ctx, key)).and_then(|genres| genres.inspect_err(|error| log::warn!("TMDB genres: {error:#}")).ok());
         let mut items = Vec::new();
         for result in &found.results {
             if let Some(Some(imdb)) = ids.get(&result.id) {
-                items.push(item(result, imdb, watch_kind(kind)));
+                let mut title = item(result, imdb, watch_kind(kind));
+                if let Some(genres) = &genres {
+                    title.genres = genres.names(kind, &result.genre_ids);
+                }
+                items.push(title);
             }
         }
         // TMDB stops at page 500: beyond it the answer is an error, not an empty
@@ -538,6 +547,11 @@ impl Genres {
             &self.movie
         }
     }
+
+    /// The names of `ids`, in their order.
+    fn names(&self, kind: &str, ids: &[u32]) -> Vec<String> {
+        ids.iter().filter_map(|id| self.of(kind).iter().find(|(known, _)| known == id)).map(|(_, name)| name.clone()).collect()
+    }
 }
 
 #[derive(Deserialize)]
@@ -565,6 +579,8 @@ struct Found {
     backdrop_path: Option<String>,
     #[serde(default)]
     overview: Option<String>,
+    #[serde(default)]
+    genre_ids: Vec<u32>,
 }
 
 #[derive(Deserialize)]
@@ -614,7 +630,7 @@ mod tests {
             answers.insert(
                 "discover/movie",
                 r#"{"page":1,"total_pages":3,"results":[
-                    {"id":603,"title":"The Matrix","release_date":"1999-03-31","poster_path":"/matrix.jpg","backdrop_path":"/matrix-bg.jpg","overview":"A hacker learns the truth."},
+                    {"id":603,"title":"The Matrix","release_date":"1999-03-31","poster_path":"/matrix.jpg","backdrop_path":"/matrix-bg.jpg","overview":"A hacker learns the truth.","genre_ids":[878,28,1]},
                     {"id":604,"title":"No IMDb id","release_date":"2003-05-15"}
                 ]}"#,
             );
@@ -765,6 +781,14 @@ mod tests {
         assert!(discover.contains("with_status=4"), "canceled is TMDB's 4: {discover}");
         assert!(discover.contains("include_adult=false"), "{discover}");
         assert!(discover.contains("with_runtime.gte=121"), "a long episode: {discover}");
+    }
+
+    #[test]
+    fn a_card_names_its_genres() {
+        let http = Fake::new();
+        let credentials = Keyed(Some("test-key"));
+        let page = Tmdb::new().catalog(&ctx_with(&http, &credentials), &CatalogRequest::first("movie")).unwrap();
+        assert_eq!(page.items[0].genres, ["Science Fiction", "Action"], "in TMDB's order, without a number it does not name");
     }
 
     #[test]

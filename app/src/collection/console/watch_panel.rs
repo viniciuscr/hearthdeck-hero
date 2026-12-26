@@ -32,10 +32,12 @@ impl CollectionView {
 
     /// The list My list shows on `tab`; `None` for any other tab.
     pub(super) fn my_list_games(&self, tab: usize, spec: &TabSpec) -> Option<Vec<Arc<CollectionGame>>> {
-        self.is_my_list(spec).then(|| {
-            let list = self.console.tab_navs.get(tab).map_or(0, |nav| nav.grid.filters.list);
-            self.console_games(self.watch_list_at(list).source())
-        })
+        self.is_my_list(spec).then(|| self.console_games(self.watch_list_of(tab).source()))
+    }
+
+    /// The list `tab`'s filters are on.
+    pub(super) fn watch_list_of(&self, tab: usize) -> List {
+        self.watch_list_at(self.console.tab_navs.get(tab).map_or(0, |nav| nav.grid.filters.list))
     }
 
     /// What narrows the titles of `tab` beside its list: the search, the type, the

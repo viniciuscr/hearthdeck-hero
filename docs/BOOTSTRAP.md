@@ -509,7 +509,9 @@ their own** and no release carries one:
 - **Where it goes**: `~/.config/hearthdeck/google-client.json`, mode 0600. The step
   asks for the client ID and the client secret; the JSON file Google's console
   downloads can be put there instead, as it is.
-- **Setting it later**: `scripts/bootstrap.sh --only youtube`.
+- **Setting it later**: `scripts/bootstrap.sh --only youtube`. It is written for the
+  app's account (`hearthdeck-hero`), or the one `--user` names: the app finds it only
+  when it runs as that account. Settings → Watch → Accounts says where it looked.
 - **How the person signs in**: with a code approved on a phone, as for Simkl. Google
   warns that the app is not verified: it is your own. It is allowed to read the
   account's lists and to change nothing, and the player never gets the sign-in.

@@ -52,6 +52,13 @@ pub(super) fn played_line(space: Space, g: &CollectionGame, last: Option<&str>, 
     parts.join(" \u{b7} ")
 }
 
+/// The year, or the range a series prints ("2011–2019").
+pub(super) fn year_label(g: &CollectionGame) -> Option<String> {
+    release_year(g)
+        .map(|year| year.to_string())
+        .or_else(|| g.release_date().map(str::trim).filter(|date| !date.is_empty()).map(str::to_owned))
+}
+
 /// "Steam · Installed · 3h 54m played" for a game, whose `origin` is its system
 /// for a ROM and its store otherwise; "Cinemeta · 1999" (and
 /// "Stremio" once a stream is known) for a film or a series — where it was
@@ -70,11 +77,7 @@ pub(super) fn facts_line(space: Space, g: &CollectionGame, origin: &str) -> Stri
             facts.extend(watched_time(g).map(|time| time_label(Space::Games, &time)));
         }
         Space::Watch => {
-            // The year, or the range a series prints ("2011–2019").
-            let year = release_year(g)
-                .map(|year| year.to_string())
-                .or_else(|| g.release_date().map(str::trim).filter(|date| !date.is_empty()).map(str::to_owned));
-            facts.extend(year);
+            facts.extend(year_label(g));
         }
     }
     facts.retain(|fact| !fact.trim().is_empty());

@@ -438,6 +438,23 @@ impl Title {
         before != [self.art.poster.is_some(), self.art.background.is_some(), self.art.logo.is_some()]
     }
 
+    /// Fills the facts this title does not have from a metadata source's answer. A
+    /// provider's own library names a film and its picture, and little more.
+    pub fn fill_facts(&mut self, details: &crate::metadata::TitleDetails) {
+        let fill = |own: &mut Option<String>, known: &Option<String>| {
+            if own.as_deref().is_none_or(|own| own.trim().is_empty()) {
+                own.clone_from(known);
+            }
+        };
+        fill(&mut self.release, &details.year);
+        fill(&mut self.released, &details.released);
+        fill(&mut self.runtime, &details.runtime);
+        fill(&mut self.description, &details.description);
+        if self.genres.is_empty() {
+            self.genres.clone_from(&details.genres);
+        }
+    }
+
     /// Folds a second observation of **the same title** into this one.
     ///
     /// One field at a time, the first answer that says something wins (the

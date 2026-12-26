@@ -50,7 +50,7 @@ impl Flag {
     }
 
     /// Where this flag stands on the shelf.
-    fn is_on(self, shelf: &PersonalLibrary, item: &ShelfTitle) -> bool {
+    pub(crate) fn is_on(self, shelf: &PersonalLibrary, item: &ShelfTitle) -> bool {
         match self {
             Self::Watchlist => shelf.watchlisted(item),
             Self::Favourite => shelf.favourited(item),

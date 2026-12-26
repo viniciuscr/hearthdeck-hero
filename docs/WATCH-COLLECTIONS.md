@@ -82,14 +82,15 @@ sorts by `Popular | Rating | Newest | Title`, so the rail is called **Popular**.
 > `console-watch.json`), and only for tabs still carrying the space's own old
 > names. Where §2 and §6 say otherwise, this holds.
 
-> **Revision 2026-12-26 — each page its own look.** My list is a **Carousel**,
-> Movies a **Spotlight**, Series **Shelves** and Anime **Cinema**
-> (`space_theme::made_for`), while neither the theme nor the person picks another
-> layout. A grid a file has for one of these as *the theme's* layout was our old
-> default and moves on; a grid the person picked in Customize stays. The whole
-> catalogue, with its filters, is one press away in every one of them: the last
-> tile ("All titles", "View all") and Y open a grid of that page's catalogue.
-> Spotlight has one row, so there it holds all of the page's rows after each other.
+> **Revision 2026-12-26 — the catalogues are grids.** Movies, Series and Anime open
+> as a **Grid** (`space_theme::made_for`): they are where one searches and explores.
+> 2.12.0 gave each a look of its own (Spotlight, Shelves, Cinema), and all three read
+> as another home; a file that has those as *the theme's* layout goes back to the grid,
+> and a layout the person picked in Customize stays. In the other layouts the whole
+> catalogue is one press away: the last tile ("All titles", "View all") and Y open its
+> grid. My list stays a **Carousel**. The facts are **chips and genres** in our own
+> theme, in the grid's panel too. **R3** on My list takes the title off the list shown
+> (watchlist or favourites), here and on the trackers that keep one.
 
 ## 2. What replaces the Favourites tab
 

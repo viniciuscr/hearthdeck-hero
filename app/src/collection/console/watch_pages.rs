@@ -11,6 +11,7 @@ use super::super::CollectionView;
 use super::hero::played_time;
 use super::layouts::Filters;
 use crate::collection::data::played_ago;
+use crate::collection::watch_personal::Flag;
 use crate::collection::Space;
 use crate::console::list::Outcome;
 use crate::console::look;
@@ -164,6 +165,54 @@ impl CollectionView {
                 self.customize_change(&Command::changed(id, value.clone()), cx);
             }
             _ => return false,
+        }
+        true
+    }
+
+    /// The focused title of My list with the list it is shown in, when it is one a
+    /// title can be taken off: what was watched is no list of its own.
+    fn watch_list_to_leave(&self) -> Option<(std::sync::Arc<CollectionGame>, Flag)> {
+        let (tab, spec) = self.console_shown_tab();
+        if !self.is_my_list(&spec) {
+            return None;
+        }
+        let game = self.lib.as_ref()?.get(self.selected.as_ref()?).cloned()?;
+        let item = crate::fork::watch::sources::personal_item(&game);
+        let on = |flag: Flag| flag.is_on(&self.watch.personal, &item);
+        let flag = if matches!(spec.layout, Layout::Grid | Layout::Wheel | Layout::Carousel) {
+            match self.watch_list_of(tab) {
+                my_list::List::Watchlist => Some(Flag::Watchlist),
+                my_list::List::Favourites => Some(Flag::Favourite),
+                my_list::List::Watched => None,
+            }
+            .filter(|flag| on(*flag))
+        } else {
+            // Rows show every list at once.
+            Flag::ALL.into_iter().find(|flag| on(*flag))
+        };
+        Some((game, flag?))
+    }
+
+    /// What R3 does on My list, for its hint.
+    pub(super) fn watch_leave_label(&self) -> Option<&'static str> {
+        self.watch_list_to_leave().map(|(_, flag)| match flag {
+            Flag::Watchlist => tr!("Remove from watchlist"),
+            Flag::Favourite => tr!("Remove from favourites"),
+        })
+    }
+
+    /// Takes the focused title off the list My list shows it in. `false` elsewhere.
+    pub(super) fn watch_remove_from_list(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((game, flag)) = self.watch_list_to_leave() else { return false };
+        self.watch_toggle_personal(&game, flag, cx);
+        // A failure was said; the title is then still on the list.
+        if !flag.is_on(&self.watch.personal, &crate::fork::watch::sources::personal_item(&game)) {
+            let title = game.title.clone();
+            let said = match flag {
+                Flag::Watchlist => tr!("{title} left your watchlist.", title = title),
+                Flag::Favourite => tr!("{title} left your favourites.", title = title),
+            };
+            self.watch_notify(said, false, cx);
         }
         true
     }

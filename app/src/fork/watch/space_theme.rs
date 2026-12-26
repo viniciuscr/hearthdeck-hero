@@ -59,13 +59,11 @@ fn my_list_tab() -> TabSpec {
     TabSpec::new(tr!("My list"), made_for(SOURCE), SOURCE)
 }
 
-/// The layout a page of ours is made for, so each looks its own way while neither
-/// the theme nor the person says another.
+/// The layout a page of ours has while neither the theme nor the person says
+/// another. A catalogue is a grid: it is where one searches and explores.
 pub(super) fn made_for(source: &str) -> Layout {
     match source {
-        "all" | "type:series" => Layout::Shelves,
-        "type:movie" => Layout::Spotlight,
-        "type:anime" => Layout::Cinema,
+        "all" => Layout::Shelves,
         SOURCE => Layout::Carousel,
         _ => Layout::Grid,
     }
@@ -278,12 +276,12 @@ mod tests {
         assert_eq!(theme.tabs[0].layout, Layout::Xbox, "the Series X home is the theme's");
         let cinema = present(presets::cinema(), Space::Watch);
         assert_eq!(cinema.tabs[0].layout, Layout::Cinema);
-        // The catalogues the space adds each look their own way; the preset's Library
-        // grid — a second tab of everything — does not follow the theme there.
+        // The catalogues the space adds are grids; the preset's Library grid — a
+        // second tab of everything — does not follow the theme there.
         let layout = |source: &str| cinema.tabs.iter().find(|tab| tab.source == source).map(|tab| tab.layout);
-        assert_eq!(layout("type:movie"), Some(Layout::Spotlight));
-        assert_eq!(layout("type:series"), Some(Layout::Shelves));
-        assert_eq!(layout("type:anime"), Some(Layout::Cinema));
+        for source in ["type:movie", "type:series", "type:anime"] {
+            assert_eq!(layout(source), Some(Layout::Grid));
+        }
         assert!(!cinema.tabs.iter().any(|tab| tab.layout == Layout::Grid && tab.source == "all"));
     }
 

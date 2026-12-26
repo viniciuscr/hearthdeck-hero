@@ -236,6 +236,20 @@ impl CollectionView {
     }
 
     pub(super) fn console_chips(&self, g: &CollectionGame) -> Div {
+        // F-021: a film's chips say what its line does, and what its details know.
+        if self.space == crate::collection::Space::Watch {
+            let origin = crate::fork::watch::sources::origins(g).join(" \u{b7} ");
+            let known = [crate::collection::watch_facts::year_label(g), self.watch_card_runtime(g), self.watch_card_rating(g)];
+            return div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(u(10.))
+                .text_size(u(16.))
+                .child(div().font_weight(theme::W_BOLD).text_color(theme::text_primary()).child(origin))
+                .children(known.into_iter().flatten().map(|fact| outlined(fact, 14.)))
+                .children(played_time(g).map(|t| div().text_color(theme::text_muted()).child(watched_or_played(self.space, &t))));
+        }
         let score = g.critic_score().filter(|s| *s > 0.);
         div()
             .flex()
@@ -258,17 +272,22 @@ impl CollectionView {
                     .child(format!("{s:.0}"))
             }))
             .children(played_time(g).map(|t| div().text_color(theme::text_muted()).child(watched_or_played(self.space, &t))))
-            .children(match self.space {
-                crate::collection::Space::Games => self.console_status_badge(g),
-                crate::collection::Space::Watch => None,
-            })
+            .children(self.console_status_badge(g))
     }
 
     /// The first genres as outlined tags.
-    fn console_genre_tags(g: &CollectionGame) -> Option<Div> {
-        let genres = g.genres();
-        (!genres.is_empty())
-            .then(|| div().flex().flex_wrap().gap(u(8.)).children(genres.into_iter().take(4).map(|t| outlined(t.to_owned(), 13.))))
+    pub(super) fn console_genre_tags(&self, g: &CollectionGame) -> Option<Div> {
+        // F-021: a film's also from its details, which know more than its catalogue.
+        let genres = match self.space {
+            crate::collection::Space::Games => g.genres().into_iter().map(str::to_owned).collect(),
+            crate::collection::Space::Watch => self.watch_card_genres(g),
+        };
+        (!genres.is_empty()).then(|| div().flex().flex_wrap().gap(u(8.)).children(genres.into_iter().take(4).map(|t| outlined(t, 13.))))
+    }
+
+    /// F-021: whether a Watch grid, whose facts are upstream's one line, shows chips.
+    pub(super) fn watch_chip_facts(&self) -> bool {
+        self.space == crate::collection::Space::Watch && look::theme().hero.fact_style == FactStyle::Chips
     }
 
     pub(super) fn console_stats(&self, g: &CollectionGame, max: usize) -> AnyElement {
@@ -367,7 +386,7 @@ impl CollectionView {
         }
         let facts = theme.hero.facts.then(|| match theme.hero.fact_style {
             FactStyle::Line => self.console_fact_line(&g, line, 16.),
-            FactStyle::Chips => div().flex().flex_col().gap(u(10.)).child(self.console_chips(&g)).children(Self::console_genre_tags(&g)),
+            FactStyle::Chips => div().flex().flex_col().gap(u(10.)).child(self.console_chips(&g)).children(self.console_genre_tags(&g)),
         });
         let overview = (theme.hero.overview && size.overview > 0).then(|| self.console_overview(&g.key)).flatten();
         let hero =

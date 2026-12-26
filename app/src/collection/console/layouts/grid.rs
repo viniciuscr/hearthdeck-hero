@@ -487,7 +487,14 @@ impl CollectionView {
         // The focused game's name and facts over the grid, where it is in
         // the list at the right end.
         let title_line = game.as_ref().filter(|_| !panel).map(|g| {
-            let facts = look::theme().hero.facts.then(|| self.console_fact_line(g, self.console_facts(g), 15.).flex_none());
+            let facts = look::theme().hero.facts.then(|| {
+                // F-021: chips and genres, on the one line there is.
+                if self.watch_chip_facts() {
+                    let genres = self.console_genre_tags(g).map(|tags| tags.flex_nowrap());
+                    return div().flex().flex_none().items_center().gap(u(10.)).child(self.console_chips(g).flex_nowrap()).children(genres);
+                }
+                self.console_fact_line(g, self.console_facts(g), 15.).flex_none()
+            });
             let about = div()
                 .relative()
                 .flex()
@@ -646,6 +653,8 @@ impl CollectionView {
             }
         };
         let overview = theme.hero.overview.then(|| self.console_overview(&g.key)).flatten();
+        // F-021: the genres are among the chips.
+        let chips = self.watch_chip_facts();
         let panel = div()
             .relative()
             .w(u(w))
@@ -664,7 +673,8 @@ impl CollectionView {
                     .children(art.map(|s| img(s).size_full().rounded(u(14.)).object_fit(ObjectFit::Cover))),
             )
             .child(name)
-            .when(theme.hero.facts, |d| d.child(self.console_fact_line(g, self.console_facts(g), 14.).flex_wrap().gap(u(10.))))
+            .when(theme.hero.facts && !chips, |d| d.child(self.console_fact_line(g, self.console_facts(g), 14.).flex_wrap().gap(u(10.))))
+            .when(theme.hero.facts && chips, |d| d.child(self.console_chips(g).text_size(u(14.))).children(self.console_genre_tags(g)))
             .child(
                 div()
                     .flex()
@@ -674,7 +684,7 @@ impl CollectionView {
                     .child(fact(if watch { tr!("Last watched") } else { tr!("Last played") }, last))
                     .child(length)
                     .children(binge)
-                    .child(fact(tr!("Genre"), genres)),
+                    .when(!(theme.hero.facts && chips), |d| d.child(fact(tr!("Genre"), genres))),
             )
             .children(overview.map(|o| {
                 motion::fade_in(
