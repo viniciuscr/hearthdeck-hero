@@ -4,66 +4,41 @@
 //! The computation lives in `heronite-watch-stats` (pure, no files); this is the
 //! one door the app opens: it reads `watch-sessions.json` and the clock.
 
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use chrono::NaiveDate;
 use heronite_data::paths::AppPaths;
 
 pub use heronite_watch_stats::{
-    months, period, previous, Break, Bucket, Day, Period, ProviderShare, Recap, SessionRecord, Span, TitleRow, TitleShare, Totals,
-    TOP_TITLES,
+    period, previous, Break, Bucket, Day, Period, ProviderShare, Recap, SessionRecord, Span, TitleRow, TitleShare, Totals, TOP_TITLES,
 };
 
-/// The recap of `span` as the clock reads it now. A session log that is missing
-/// or broken is an empty recap, never an error.
-///
-/// Kept until the log, the window or the day changes: a settings page asks on
-/// every draw.
-pub fn recap(app: &AppPaths, span: Span) -> Arc<Recap> {
-    static LAST: Mutex<Option<(Asked, Arc<Recap>)>> = Mutex::new(None);
-    let asked = Asked { log: heronite_watch_state::sessions::path(app), version: version(app), span, today: today() };
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, recap)) = last.as_ref().filter(|(known, _)| *known == asked) {
-        return recap.clone();
-    }
-    let recap = Arc::new(recap_on(app, span, asked.today));
-    *last = Some((asked, recap.clone()));
-    recap
-}
-
-/// What a kept recap answers.
-#[derive(PartialEq)]
-struct Asked {
-    log: PathBuf,
-    version: Version,
-    span: Span,
-    today: NaiveDate,
-}
-
-/// Which version of the session log is on the disk.
+/// Which version of the session log, and of the marks over it, is on the disk.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Version(Option<(SystemTime, u64)>);
+pub struct Version([Option<(SystemTime, u64)>; 2]);
 
-/// The log's version now, by one `stat`: another one means something was watched,
-/// marked or brought in since.
+/// Their version now, by two `stat`s: another one means something was watched,
+/// marked, unmarked or brought in since.
 pub fn version(app: &AppPaths) -> Version {
-    let meta = std::fs::metadata(heronite_watch_state::sessions::path(app)).ok();
-    Version(meta.and_then(|meta| Some((meta.modified().ok()?, meta.len()))))
+    let of = |path: std::path::PathBuf| {
+        let meta = std::fs::metadata(path).ok()?;
+        Some((meta.modified().ok()?, meta.len()))
+    };
+    Version([of(heronite_watch_state::sessions::path(app)), of(heronite_watch_state::store::movies_path(app))])
 }
 
-/// [`recap`] on a date the caller already read, for a page that computes off
-/// the UI thread. The session log is still read here.
+/// The recap of `span` on a date the caller already read. A session log that is
+/// missing or broken is an empty recap, never an error. The log is read here: not
+/// for the UI thread.
 pub fn recap_on(app: &AppPaths, span: Span, today: NaiveDate) -> Recap {
-    let sessions = heronite_watch_state::sessions::read(app).sessions;
+    let sessions = crate::watched::measured(crate::watched::sessions(app));
     heronite_watch_stats::compute(&sessions, heronite_watch_stats::period(span, today))
 }
 
 /// The recap of the last `days` days, today included. The session log is read
 /// here: not for the UI thread.
 pub fn last_days(app: &AppPaths, today: NaiveDate, days: u32) -> Recap {
-    let sessions = heronite_watch_state::sessions::read(app).sessions;
+    let sessions = crate::watched::measured(crate::watched::sessions(app));
     let end = today + chrono::Duration::days(1);
     let start = end - chrono::Duration::days(i64::from(days));
     heronite_watch_stats::compute(&sessions, Period { span: Span::Week, start, end })
@@ -129,7 +104,7 @@ mod tests {
     #[test]
     fn no_log_is_an_empty_recap() {
         let dir = tempfile::tempdir().unwrap();
-        let recap = recap(&app(dir.path()), Span::Month);
+        let recap = recap_on(&app(dir.path()), Span::Month, today());
         assert_eq!(recap.totals.sessions, 0);
         assert!(recap.titles.is_empty());
         // A quiet helper for the tests that need a timestamp.

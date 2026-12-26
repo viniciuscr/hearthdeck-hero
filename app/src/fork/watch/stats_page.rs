@@ -27,12 +27,61 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::paths::AppPaths;
 use heronite_i18n::tr;
-use heronite_watch::stats::{self, Recap};
+use heronite_watch::stats::{self, Recap, Span};
 
 use crate::console::{hint, Btn, Hint, Pad, PadTarget};
-use crate::fork::watch::settings::recap::Recency;
 use crate::pages::{PageCtx, PageEvent};
 use crate::services::widgets::Covers;
+
+/// The window the page is showing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Recency {
+    Week,
+    Month,
+    #[default]
+    Year,
+    All,
+}
+
+impl Recency {
+    pub const ALL: [Recency; 4] = [Recency::Week, Recency::Month, Recency::Year, Recency::All];
+
+    pub fn span(self) -> Span {
+        match self {
+            Recency::Week => Span::Week,
+            Recency::Month => Span::Month,
+            Recency::Year => Span::Year,
+            Recency::All => Span::All,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Recency::Week => tr!("This week"),
+            Recency::Month => tr!("This month"),
+            Recency::Year => tr!("This year"),
+            Recency::All => tr!("Everything"),
+        }
+    }
+
+    /// The window before this one, for the hero's comparison line.
+    pub fn previous_name(self) -> &'static str {
+        match self {
+            Recency::Week => tr!("last week"),
+            Recency::Month => tr!("last month"),
+            Recency::Year => tr!("last year"),
+            Recency::All => tr!("All time"),
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Recency::ALL.iter().position(|recency| *recency == self).unwrap_or(2)
+    }
+
+    pub fn from_index(index: usize) -> Self {
+        Recency::ALL.get(index).copied().unwrap_or_default()
+    }
+}
 
 /// A title's pictures, from the Watch library's projection.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -31,6 +31,7 @@ mod stream_ids;
 pub mod tmdb_sign_in;
 pub mod trackers;
 mod turn;
+mod watched;
 
 pub use heronite_watch_core::auth::AuthKey;
 pub use heronite_watch_core::http::{Transport, UreqTransport};

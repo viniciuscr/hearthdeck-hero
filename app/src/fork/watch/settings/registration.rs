@@ -16,15 +16,11 @@ pub const PROVIDERS: Section = Section::WatchProviders;
 pub const SOURCES: Section = Section::WatchSources;
 /// Home: the rails the first page draws, each with the provider it comes from.
 pub const HOME: Section = Section::WatchHome;
-/// Recap: what was watched, over a week, a month, a year or everything.
-pub const RECAP: Section = Section::WatchRecap;
-pub const GROUP: (&str, &[Section]) =
-    (n_!("Watch"), &[Section::Watch, Section::WatchProviders, Section::WatchSources, Section::WatchHome, Section::WatchRecap]);
+pub const GROUP: (&str, &[Section]) = (n_!("Watch"), &[Section::Watch, Section::WatchProviders, Section::WatchSources, Section::WatchHome]);
 pub const KEYWORDS: &str = "watch stremio movies series theme reset filmes series tema reiniciar";
 pub const PROVIDER_KEYWORDS: &str = "watch providers stremio tmdb simkl cinemeta account link qr api key client id pin sign in connect service torrent filmes series provedores conta chave entrar conectar servico";
 pub const SOURCE_KEYWORDS: &str =
     "watch sources streams catalogs catalogues metadata providers priority order torrent cinemeta tmdb simkl stremio filmes series fontes transmissao catalogos metadados provedores prioridade ordem";
-pub const RECAP_KEYWORDS: &str = "watch recap stats statistics hours watched streak binge year month week filmes series resumo estatisticas horas assistido sequencia ano mes semana";
 pub const HOME_KEYWORDS: &str = "watch home rails continue watching recommended top rated popular my list watchlist minha lista filmes series inicio prateleiras continuar assistindo recomendados destaques";
 
 pub fn available() -> bool {
@@ -47,10 +43,6 @@ pub fn home_label() -> &'static str {
     tr!("Home")
 }
 
-pub fn recap_label() -> &'static str {
-    tr!("Recap")
-}
-
 pub fn icon() -> Icon {
     Icon::Videocam
 }
@@ -67,10 +59,6 @@ pub fn home_icon() -> Icon {
     Icon::Home
 }
 
-pub fn recap_icon() -> Icon {
-    Icon::BarChart
-}
-
 pub fn blurb() -> &'static str {
     tr!("The Watch space itself: its theme, and the rails that belong to nobody's provider.")
 }
@@ -81,10 +69,6 @@ pub fn providers_blurb() -> &'static str {
 
 pub fn sources_blurb() -> &'static str {
     tr!("What feeds Watch: the provider that may stream a title, the catalogues the Movies and Series tabs page, and the sources that describe a title — in the order they are asked.")
-}
-
-pub fn recap_blurb() -> &'static str {
-    tr!("What you watched over a week, a month, a year or everything: the hours, the titles, the streaks.")
 }
 
 pub fn home_blurb() -> &'static str {
@@ -98,7 +82,6 @@ pub fn parse(value: &str) -> Option<Section> {
         // Not "metadata": that is the games' own sources section.
         "sources" | "streams" | "catalogs" | "catalog" | "feeds" => Some(Section::WatchSources),
         "home" | "rails" | "shelves" => Some(Section::WatchHome),
-        "recap" | "stats" | "statistics" => Some(Section::WatchRecap),
         _ => None,
     }
 }
@@ -109,7 +92,7 @@ mod tests {
 
     #[test]
     fn watch_registers_its_three_sections_and_parses_each() {
-        for section in [Section::Watch, Section::WatchProviders, Section::WatchSources, Section::WatchHome, Section::WatchRecap] {
+        for section in [Section::Watch, Section::WatchProviders, Section::WatchSources, Section::WatchHome] {
             assert_eq!(Section::ALL.iter().filter(|candidate| **candidate == section).count(), 1);
             assert!(Section::GROUPS.iter().any(|(_, sections)| sections.contains(&section)), "{section:?} is in the Watch group");
         }

@@ -20,7 +20,7 @@ use heronite_watch_core::progress::{finished, WatchedState};
 use heronite_watch_core::tracker::{Delivery, ListChange, TrackEvent, TrackedTitle, TrackedView, TrackedWatch, WatchTracker};
 use heronite_watch_core::types::MovieProgress;
 use heronite_watch_player::player::PlaybackOutcome;
-use heronite_watch_state::sessions::{self, WatchSession};
+use heronite_watch_state::sessions::WatchSession;
 use heronite_watch_state::tracking;
 
 use crate::identity::{anime_only, as_anime, canon, slot, Slot};
@@ -179,7 +179,7 @@ fn drain_with(app: &AppPaths, pressed: bool) -> Result<Report> {
     let set = enabled.iter().any(|id| anime_only(id)).then(|| crate::catalog::anime_set(&http, app)).flatten();
     let waiting = tracking::read(app);
     if !waiting.backfills.is_empty() || (set.is_some() && !waiting.events.is_empty()) {
-        let history = history(&sessions::read(app).sessions, set.as_deref());
+        let history = history(&crate::watched::sessions(app), set.as_deref());
         tracking::update(app, |file| {
             feed(file, &history, &enabled, set.as_deref());
             if let Some(set) = &set {
@@ -403,7 +403,7 @@ pub fn backfill_for(app: &AppPaths, tracker: &str) -> Result<usize> {
         return Ok(0);
     }
     let set = anime_only(tracker).then(|| crate::catalog::anime_set(&UreqTransport::new(), app)).flatten();
-    let history = history(&sessions::read(app).sessions, set.as_deref());
+    let history = history(&crate::watched::sessions(app), set.as_deref());
     tracking::update(app, |file| {
         // One still on its way goes on from where it was.
         let after = file.backfills.get(tracker).and_then(|known| known.after.clone());

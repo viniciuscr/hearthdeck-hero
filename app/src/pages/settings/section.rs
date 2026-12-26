@@ -19,7 +19,6 @@ pub enum Section {
     /// What the Watch first page shows, rail by rail, with its provider.
     WatchHome,
     /// What was watched, over a week, a month, a year or everything.
-    WatchRecap,
     Hooks,
     Advanced,
     GameDefaults,
@@ -64,7 +63,7 @@ impl Section {
     ];
 
     /// Every section, in the list's order.
-    pub const ALL: [Section; 31] = [
+    pub const ALL: [Section; 30] = [
         Section::General,
         Section::Appearance,
         Section::QuickLauncher,
@@ -75,7 +74,6 @@ impl Section {
         crate::fork::watch::settings::watch_registration::PROVIDERS,
         crate::fork::watch::settings::watch_registration::SOURCES,
         crate::fork::watch::settings::watch_registration::HOME,
-        crate::fork::watch::settings::watch_registration::RECAP,
         Section::Library,
         Section::Metadata,
         Section::Achievements,
@@ -223,7 +221,6 @@ impl Section {
             Section::WatchProviders => crate::fork::watch::settings::watch_registration::providers_label(),
             Section::WatchSources => crate::fork::watch::settings::watch_registration::sources_label(),
             Section::WatchHome => crate::fork::watch::settings::watch_registration::home_label(),
-            Section::WatchRecap => crate::fork::watch::settings::watch_registration::recap_label(),
             Section::Hooks => tr!("Hooks"),
             Section::Advanced => tr!("Advanced"),
             Section::GameDefaults => tr!("Game defaults"),
@@ -259,7 +256,6 @@ impl Section {
             Section::WatchProviders => crate::fork::watch::settings::watch_registration::providers_icon(),
             Section::WatchSources => crate::fork::watch::settings::watch_registration::sources_icon(),
             Section::WatchHome => crate::fork::watch::settings::watch_registration::home_icon(),
-            Section::WatchRecap => crate::fork::watch::settings::watch_registration::recap_icon(),
             Section::Hooks => Icon::Terminal,
             Section::Advanced => Icon::Build,
             Section::GameDefaults => Icon::Tune,
@@ -297,7 +293,6 @@ impl Section {
             Section::WatchProviders => crate::fork::watch::settings::watch_registration::providers_blurb(),
             Section::WatchSources => crate::fork::watch::settings::watch_registration::sources_blurb(),
             Section::WatchHome => crate::fork::watch::settings::watch_registration::home_blurb(),
-            Section::WatchRecap => crate::fork::watch::settings::watch_registration::recap_blurb(),
             Section::Hooks => tr!("Your own programs or scripts, run when Heronite opens or closes, when it comes to the front or leaves it, and when any game starts or ends. Heronite starts them and does not wait for them."),
             Section::Advanced => tr!("Logs, folders and cache."),
             Section::GameDefaults => tr!(
@@ -343,7 +338,6 @@ impl Section {
             Section::WatchProviders => crate::fork::watch::settings::watch_registration::PROVIDER_KEYWORDS,
             Section::WatchSources => crate::fork::watch::settings::watch_registration::SOURCE_KEYWORDS,
             Section::WatchHome => crate::fork::watch::settings::watch_registration::HOME_KEYWORDS,
-            Section::WatchRecap => crate::fork::watch::settings::watch_registration::RECAP_KEYWORDS,
             Section::Hooks => "hooks scripts script powershell bash command commands programs run start stop launch exit close background foreground automation game ganchos comandos programas executar iniciar fechar segundo plano primeiro plano automacao jogo",
             Section::Advanced => "advanced cache folders copy settings avancado pastas copiar configuracoes",
             Section::GameDefaults => "game defaults wine proton version prefix dxvk nvapi esync fsync sync wayland wow64 gpu performance fps frame generation fg mako lossless scaling lsfg gamescope launch options new games geracao de quadros padroes dos jogos versao prefixo desempenho opcoes de inicializacao novos jogos",

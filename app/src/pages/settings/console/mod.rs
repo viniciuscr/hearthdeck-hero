@@ -51,7 +51,6 @@ const GROUPS: [(&str, &[CSec]); 8] = [
             CSec::Rows(Section::WatchProviders),
             CSec::Rows(Section::WatchSources),
             CSec::Rows(Section::WatchHome),
-            CSec::Rows(Section::WatchRecap),
         ],
     ),
     (n_!("While playing"), &[CSec::Rows(Section::Overlay), CSec::Rows(Section::Screenshots), CSec::Rows(Section::Replay)]),
@@ -231,7 +230,6 @@ impl SettingsPage {
             CSec::Rows(Section::WatchProviders) => watch::account_rows(self),
             CSec::Rows(Section::WatchSources) => watch::source_rows(self),
             CSec::Rows(Section::WatchHome) => watch::home_rows(self),
-            CSec::Rows(Section::WatchRecap) => watch::recap_rows(self),
             CSec::Rows(Section::Extensions) => extensions::console_rows(cx),
             CSec::Rows(Section::Hooks) => hooks::console_rows(cx),
             _ => Vec::new(),
@@ -263,7 +261,6 @@ impl SettingsPage {
             CSec::Rows(Section::WatchProviders) => watch::account_apply(self, outcome, window, cx),
             CSec::Rows(Section::WatchSources) => watch::source_apply(self, outcome, window, cx),
             CSec::Rows(Section::WatchHome) => watch::home_apply(self, outcome, window, cx),
-            CSec::Rows(Section::WatchRecap) => watch::recap_apply(self, outcome, window, cx),
             _ => {}
         }
     }

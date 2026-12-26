@@ -822,8 +822,7 @@ the rules that apply while building it.
 > title keeps its newest 2000; the file is never read to play anything, so it can
 > be deleted without losing a position. `heronite-watch-stats` turns the log into
 > a window — week, month, year, everything — of day buckets, titles, totals,
-> streaks, binge days and the early/evening split, and Settings → Watch → **Recap**
-> draws it in Settings, and `☰ → Statistics` (the sidebar's Statistics on the
+> streaks, binge days and the early/evening split, and `☰ → Statistics` (the sidebar's Statistics on the
 > desktop) is **space-aware**: in the Watch space it is the recap, drawn by
 > `app/src/fork/watch/stats_page.rs` with LB / RB switching the window, and the
 > games' page in the Games space. The Watch space's menu keeps the `statistics`
@@ -842,7 +841,7 @@ the rules that apply while building it.
 > (chart buckets, heat, records and the like-for-like previous window are
 > computed there), the page computes them off the UI thread, and LB / RB still
 > switch the window. Console mode keeps the same numbers as tiles, a chart and
-> rows. Settings → Watch → Recap keeps its smaller card, the same numbers.
+> rows. Settings → Watch → Recap, a list of the same numbers, was removed on 2026-12-26.
 >
 > **Settings are grouped by provider** (2026-11-16): **Watch** (the theme and its
 > reset) / **Providers** (a card per registered provider, streaming services

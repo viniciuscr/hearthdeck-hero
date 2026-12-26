@@ -56,7 +56,7 @@ pub fn of(app: &AppPaths, request: &PlaybackRequest, outcome: &PlaybackOutcome) 
     if (outcome.played_ms as f64) < sessions::MIN_SESSION_SECS * 1000. {
         return None;
     }
-    let log = sessions::read(app).sessions;
+    let log = crate::watched::sessions(app);
     let mut ending = told(&log, request, outcome, Local::now().date_naive());
     if ending.series {
         let title = TitleRef::new(&request.provider, &request.id, &request.kind);
@@ -131,7 +131,7 @@ pub struct LastTime {
 /// `video` is the episode about to play. It reads the whole session log: not for
 /// the UI's thread.
 pub fn last_time(app: &AppPaths, provider: &str, id: &str, video: Option<&str>) -> Option<LastTime> {
-    let mut last = left(&sessions::read(app).sessions, id, Local::now().date_naive())?;
+    let mut last = left(&crate::watched::sessions(app), id, Local::now().date_naive())?;
     let details = crate::metadata::kept(app, &TitleRef::new(provider, id, "series")).map(|(details, _)| details);
     let record = crate::progress::local(app, provider, id);
     last.starting = details.as_ref().zip(video).and_then(|(details, video)| {

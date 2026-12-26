@@ -178,6 +178,12 @@ of the day, early/evening, longest session). How far its date is believed:
   the year's bar of **All** and on no day, so in no streak, busiest day or shorter window;
 - anything else is on its day.
 
+- a watch the person **unmarked** counts nowhere and is sent to no other service: the
+  history keeps the line, the mark decides (`heronite_watch::watched`). What the
+  player played here still counts: that time did pass;
+- a series the player has measured counts its other episodes by that length: a
+  service's runtime is the broadcast slot, advertisements and all.
+
 ### From one service to the others
 
 ```rust

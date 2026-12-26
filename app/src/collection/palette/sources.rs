@@ -241,7 +241,6 @@ fn section_help(s: Section) -> &'static str {
         Section::Watch => tr!("The Stremio account and the service that plays torrents"),
         Section::WatchProviders => tr!("Who Watch is signed in to, and what that account does."),
         Section::WatchSources => tr!("What feeds Watch: streams, catalogs and metadata sources, in order."),
-        Section::WatchRecap => tr!("What you watched over a week, a month, a year or everything"),
         Section::WatchHome => tr!("What describes a film or a series on its page"),
         Section::Hooks => tr!("Your scripts when Heronite or a game opens or closes"),
         Section::Advanced => tr!("Folders, cache, copy settings"),

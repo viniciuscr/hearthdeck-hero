@@ -933,7 +933,6 @@ impl SettingsPage {
             Section::WatchProviders => watch::render_accounts(self, window, cx),
             Section::WatchSources => watch::render_sources(self, window, cx),
             Section::WatchHome => watch::render_home(self, window, cx),
-            Section::WatchRecap => watch::render_recap(self, window, cx),
             Section::Hooks => hooks::render(cx),
             Section::Logs => self.logs_section(cx),
             Section::About => self.about_section(cx).into_any_element(),
