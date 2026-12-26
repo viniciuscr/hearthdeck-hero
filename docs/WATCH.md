@@ -1668,9 +1668,12 @@ current crate map.
     film finished on the phone leaves Continue watching. The app reloads only when
     the files changed.
   - **Taken off by hand** (2026-12-26): R3 on a cover that is in Continue watching
-    takes it off, on this machine only (`watch-continue.json`, id and time). Its
-    progress stays, no account or tracker is told, and a play after that time, here
-    or on the account, brings it back; what a tracker imports does not.
+    takes it off here at once (`watch-continue.json`, id and time) and then on the
+    services: the Stremio record loses its position, which is what its list goes by;
+    AniList moves "watching" to paused, MyAnimeList and Simkl to on hold, and Simkl's
+    paused playback is deleted. A title they file elsewhere, or do not have, is left.
+    What was watched stays everywhere. A play after that time brings it back: here, on
+    the account, or in another app, when a tracker files it as "watching" again.
   - **The catalogue tabs** open on the lists the sources declared last time
     (`watch-catalog/declared.json`) and on the first catalogue's titles still in
     the projection, then replace them when the page lands. A page that cannot be

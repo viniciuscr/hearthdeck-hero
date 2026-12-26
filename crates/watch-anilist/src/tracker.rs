@@ -105,6 +105,15 @@ impl AnilistTracker<'_> {
         };
         let entry = found.entry.as_ref();
         let write = match (watch, view) {
+            // Off the "watching" list, the count kept. A rewatch given up is a
+            // finished show again.
+            (TrackedWatch::SetAside, _) => match entry {
+                Some(entry) if entry.status == "CURRENT" => Write::Save { status: "PAUSED", progress: entry.progress },
+                Some(entry) if entry.status == "REPEATING" => {
+                    Write::Save { status: "COMPLETED", progress: found.episodes.unwrap_or(entry.progress) }
+                }
+                _ => Write::Nothing,
+            },
             // Finished there already: its date is the person's.
             (TrackedWatch::Watched, TrackedView::Movie) if entry.is_some_and(|entry| entry.status == "COMPLETED") => Write::Nothing,
             (TrackedWatch::Watched, TrackedView::Movie) => Write::Save { status: "COMPLETED", progress: 1 },
@@ -328,6 +337,20 @@ mod tests {
         assert_eq!(fake.variables(1)["status"], "COMPLETED");
         deliver(&fake, &event(anilist(21), episode(1100), TrackedWatch::Watched));
         assert_eq!(fake.variables(3)["status"], "CURRENT");
+    }
+
+    #[test]
+    fn a_title_set_aside_is_paused_where_it_is() {
+        let set = |status: &str| {
+            let fake = Fake::new(vec![found(Some(24), Some((status, 5))), Reply::ok(SAVED)]);
+            assert_eq!(deliver(&fake, &event(anilist(21), episode(6), TrackedWatch::SetAside)), Delivery::Delivered);
+            (fake.requests() == 2).then(|| fake.variables(1))
+        };
+        assert_eq!(set("CURRENT"), Some(json!({"id": 21, "status": "PAUSED", "progress": 5})));
+        assert_eq!(set("REPEATING"), Some(json!({"id": 21, "status": "COMPLETED", "progress": 24})));
+        for left in ["COMPLETED", "PLANNING", "DROPPED", "PAUSED"] {
+            assert_eq!(set(left), None, "{left} is not being watched");
+        }
     }
 
     #[test]

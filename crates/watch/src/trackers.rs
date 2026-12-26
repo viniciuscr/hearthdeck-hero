@@ -127,6 +127,12 @@ pub fn record_manual(app: &AppPaths, title: TrackedTitle, view: TrackedView, wat
     queue(app, TrackEvent { seq: 0, at: Utc::now(), title, view, watch });
 }
 
+/// Queues that the person took a title off Continue watching; `view` is where it
+/// was left, by which an anime tracker tells the season.
+pub(crate) fn record_set_aside(app: &AppPaths, title: TrackedTitle, view: TrackedView, at: DateTime<Utc>) {
+    queue(app, TrackEvent { seq: 0, at, title, view, watch: TrackedWatch::SetAside });
+}
+
 /// What is waiting, for a screen to show.
 pub fn pending(app: &AppPaths) -> Pending {
     let enabled = enabled(app);
@@ -150,12 +156,14 @@ const REFUSED: chrono::Duration = chrono::Duration::minutes(30);
 /// Sends what is due because the person did something, and reports what is left.
 /// Blocking: call it off the UI thread.
 pub fn drain(app: &AppPaths) -> Result<Report> {
+    crate::continuing::tell_accounts(app);
     drain_with(app, true)
 }
 
 /// [`drain`] for a timer: costs a file read when nothing waits, and leaves alone a
 /// tracker that refused the sign-in a moment ago.
 pub fn drain_due(app: &AppPaths) -> Result<Report> {
+    crate::continuing::tell_accounts(app);
     let file = tracking::read(app);
     if file.events.is_empty() && file.backfills.is_empty() {
         return Ok(Report::default());
@@ -553,7 +561,9 @@ fn feed(file: &mut tracking::TrackingFile, history: &[Past], on: &[String], set:
             // Not when it is owed already, nor over something said since. One of the
             // same moment that this tracker does not owe is another's history.
             let newer = |queued: &tracking::QueuedEvent| queued.event.at > event.at || queued.event.watch != TrackedWatch::Watched;
-            let known = file.events.iter().any(|queued| queued.event.same_target(&event) && (owes(queued) || newer(queued)));
+            let known = file.events.iter().any(|queued| {
+                queued.event.watch != TrackedWatch::SetAside && queued.event.same_target(&event) && (owes(queued) || newer(queued))
+            });
             if !known {
                 let seq = tracking::queue(file, event).seq;
                 // The others were told when it happened, or have a history of their
@@ -678,6 +688,7 @@ fn describe(event: &TrackEvent) -> String {
     let what = match event.watch {
         TrackedWatch::Watched => "watched",
         TrackedWatch::Unwatched => "not watched",
+        TrackedWatch::SetAside => "off Continue watching",
         TrackedWatch::InProgress { .. } => "a position",
     };
     match event.view {
@@ -699,7 +710,7 @@ fn title_of(request: &PlaybackRequest) -> TrackedTitle {
 
 /// The anime databases' ids a title's own id names (`kitsu:12`), for the anime
 /// trackers; `None` for an IMDb or a provider's own id.
-fn anime_of(id: &str) -> Option<heronite_watch_core::tracker::AnimeIds> {
+pub(crate) fn anime_of(id: &str) -> Option<heronite_watch_core::tracker::AnimeIds> {
     heronite_watch_core::tracker::AnimeIds::of_id(id)
 }
 

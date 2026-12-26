@@ -235,6 +235,15 @@ fn name_record(item: &mut LibraryItem, title: &str) {
     }
 }
 
+/// Takes a title off Continue watching, as Stremio's own apps do: its list is what
+/// has a position ([`continue_watching`]). The rest of the record stays.
+pub fn clear_position(client: &DatastoreClient<'_>, id: &str) -> Result<()> {
+    let Some(mut item) = client.get_one(id)?.filter(|item| item.state.time_offset > 0) else { return Ok(()) };
+    item.state.time_offset = 0;
+    item.mtime = Some(Utc::now());
+    client.put(&[item])
+}
+
 /// Reads, merges and writes one record. On failure the caller keeps the local
 /// progress and retries later; nothing is deleted or partially updated.
 pub fn write_progress(client: &DatastoreClient<'_>, progress: &MovieProgress, title: &str, kind: &str) -> Result<LibraryItem> {

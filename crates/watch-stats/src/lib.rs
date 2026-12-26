@@ -325,8 +325,8 @@ pub fn compute(sessions: &[WatchSession], period: Period) -> Recap {
     let mut buckets: BTreeMap<NaiveDate, BucketAcc> = bucket_skeleton(period);
     let marks = Marks::of(sessions);
     let mut undated = 0;
-    for session in sessions {
-        let dated = marks.dated(session);
+    for (at, session) in sessions.iter().enumerate() {
+        let dated = marks.dated(at, session);
         let local = session.started_at.with_timezone(&chrono::Local);
         let date = local.date_naive();
         if dated == Dated::Day {
@@ -433,7 +433,12 @@ pub fn compute(sessions: &[WatchSession], period: Period) -> Recap {
         _ => (period.end - period.start).num_days().max(0) as usize,
     };
     let previous_seconds = previous_to_date(period, today).map(|window| {
-        sessions.iter().filter(|session| marks.dated(session) == Dated::Day && inside(session, window)).map(WatchSession::seconds).sum()
+        sessions
+            .iter()
+            .enumerate()
+            .filter(|(at, session)| marks.dated(*at, session) == Dated::Day && inside(session, window))
+            .map(|(_, session)| session.seconds())
+            .sum()
     });
     let longest_break = longest_break(&watched);
     let buckets = fold_buckets(buckets, period, today);
@@ -474,60 +479,92 @@ fn title_of(session: &WatchSession) -> String {
     }
 }
 
-/// More than this in one day was not watched that day: it was marked that day.
-const FITS_IN_A_DAY: f64 = 16. * 3600.;
-/// The same for one title: a whole season or show ticked in one go.
-const TITLE_FITS_IN_A_DAY: f64 = 8. * 3600.;
+/// This much entered on one day faster than it could be watched is a library being
+/// typed in: the day says nothing about anything on it.
+const TYPED_IN: f64 = 8. * 3600.;
+/// Episodes of one title marked together may be tonight's, marked at the end of it,
+/// up to this much; more were ticked in one go.
+const AN_EVENING: f64 = 3. * 3600.;
+/// What an episode counts for there when nobody said how long it is.
+const SOME_EPISODE: f64 = 20. * 60.;
+/// This many with one picked date are a season being filled in.
+const PICKED_TOGETHER: usize = 4;
 
 /// How far the date a session carries can be believed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dated {
     Day,
-    /// It was marked among more than a day can hold: that year is all it says.
+    /// That year is all it says: a day picked for a whole season, or one on which a
+    /// library was typed in.
     Year,
     Never,
 }
 
-/// What the imports of each day add up to, which tells watching from ticking.
-struct Marks<'a> {
-    /// The titles ticked whole on a day.
-    whole: BTreeSet<(NaiveDate, &'a str)>,
-    /// The days with too much on them even without those.
+/// What tells watching from ticking: the time between the imports. Episodes watched
+/// are at least about as far apart as they are long, however many a day holds, so a
+/// binge keeps its day; ticked ones share a moment.
+struct Marks {
+    /// The sessions ticked with others of their title, by their place in the log.
+    ticked: BTreeMap<usize, Dated>,
+    /// The days a library was typed in.
     crowded: BTreeSet<NaiveDate>,
 }
 
-impl<'a> Marks<'a> {
-    fn of(sessions: &'a [WatchSession]) -> Self {
-        let mut titles: BTreeMap<(NaiveDate, &str), f64> = BTreeMap::new();
-        for session in sessions.iter().filter(|session| session.imported() && !session.undated) {
-            *titles.entry((day_of(session), session.id.as_str())).or_default() += session.seconds();
+impl Marks {
+    fn of(sessions: &[WatchSession]) -> Self {
+        let mut order: Vec<usize> = (0..sessions.len()).filter(|at| sessions[*at].imported() && !sessions[*at].undated).collect();
+        order.sort_by_key(|at| sessions[*at].started_at);
+        let mut titles: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for at in &order {
+            titles.entry(sessions[*at].id.as_str()).or_default().push(*at);
         }
-        let mut days: BTreeMap<NaiveDate, f64> = BTreeMap::new();
-        let mut whole = BTreeSet::new();
-        for ((day, id), seconds) in titles {
-            if seconds > TITLE_FITS_IN_A_DAY {
-                whole.insert((day, id));
-            } else {
-                *days.entry(day).or_default() += seconds;
+        let mut ticked = BTreeMap::new();
+        for run in titles.values().flat_map(|title| title.chunk_by(|one, next| together(&sessions[*one], &sessions[*next]))) {
+            let first = sessions[run[0]].started_at;
+            // A service gives a date picked by hand to all of them alike and on the
+            // minute; a press is stamped as it happens.
+            let alike = first.second() == 0 && run.iter().all(|at| sessions[*at].started_at == first);
+            let long = || run.iter().map(|at| sessions[*at].seconds().max(SOME_EPISODE)).sum::<f64>() > AN_EVENING;
+            let dated = match alike && run.len() >= PICKED_TOGETHER {
+                true => Dated::Year,
+                false if run.len() > 1 && long() => Dated::Never,
+                false => continue,
+            };
+            ticked.extend(run.iter().map(|at| (*at, dated)));
+        }
+        let mut typed: BTreeMap<NaiveDate, f64> = BTreeMap::new();
+        let rest: Vec<usize> = order.into_iter().filter(|at| !ticked.contains_key(at)).collect();
+        for pair in rest.windows(2) {
+            let next = &sessions[pair[1]];
+            if together(&sessions[pair[0]], next) {
+                *typed.entry(day_of(next)).or_default() += next.seconds();
             }
         }
-        let crowded = days.into_iter().filter(|(_, seconds)| *seconds > FITS_IN_A_DAY).map(|(day, _)| day).collect();
-        Self { whole, crowded }
+        let crowded = typed.into_iter().filter(|(_, seconds)| *seconds > TYPED_IN).map(|(day, _)| day).collect();
+        Self { ticked, crowded }
     }
 
-    fn dated(&self, session: &WatchSession) -> Dated {
+    /// `at` is the session's place in the log.
+    fn dated(&self, at: usize, session: &WatchSession) -> Dated {
         if !session.imported() {
-            return Dated::Day;
-        }
-        let day = day_of(session);
-        if session.undated || self.whole.contains(&(day, session.id.as_str())) {
+            Dated::Day
+        } else if session.undated {
             Dated::Never
-        } else if self.crowded.contains(&day) {
+        } else if let Some(dated) = self.ticked.get(&at) {
+            *dated
+        } else if self.crowded.contains(&day_of(session)) {
             Dated::Year
         } else {
             Dated::Day
         }
     }
+}
+
+/// Whether `next` came sooner after `one` than watching it takes. Half its length is
+/// enough: credits are skipped, and a service rounds.
+fn together(one: &WatchSession, next: &WatchSession) -> bool {
+    let apart = (next.started_at - one.started_at).num_seconds() as f64;
+    apart < (next.seconds() / 2.).max(60.)
 }
 
 fn day_of(session: &WatchSession) -> NaiveDate {
@@ -720,7 +757,7 @@ mod tests {
 
     #[test]
     fn what_was_watched_elsewhere_counts_by_its_length_and_only_on_a_day_it_fits() {
-        let now = Utc.with_ymd_and_hms(2026, 12, 23, 12, 0, 0).unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 12, 23, 12, 0, 7).unwrap();
         let today = now.with_timezone(&chrono::Local).date_naive();
         let import = |id: &str, at: DateTime<Utc>, minutes: u64, undated: bool| WatchSession {
             duration_ms: minutes * 60_000,
@@ -745,6 +782,33 @@ mod tests {
         assert_eq!(life.days_played, 1, "the afternoon of typing is no day of watching");
         let bars: Vec<_> = life.buckets.iter().map(|bucket| (bucket.start.year(), bucket.sessions)).collect();
         assert_eq!(bars, [(2025, 200), (2026, 2)], "their year is still said");
+    }
+
+    #[test]
+    fn a_binge_keeps_its_day_and_a_ticked_season_does_not() {
+        let start = at(2026, 11, 10, 8);
+        let today = NaiveDate::from_ymd_opt(2026, 11, 16).unwrap();
+        // `count` episodes of 50 minutes, `apart` seconds from one to the next.
+        let season = |count: i64, apart: i64, start: DateTime<Utc>| -> Vec<WatchSession> {
+            let one = |n: i64| WatchSession {
+                duration_ms: 50 * 60_000,
+                imported_at: Some(start),
+                ..session("tt1", "series", start + Duration::seconds(n * apart), 0., true)
+            };
+            (0..count).map(one).collect()
+        };
+        let on_a_day = |log: &[WatchSession]| compute(log, period(Span::Month, today)).totals.sessions;
+        let whole = |log: &[WatchSession]| {
+            let life = compute(log, period(Span::All, today));
+            (life.totals.sessions, life.undated)
+        };
+        let binge = season(11, 48 * 60, start);
+        assert_eq!((on_a_day(&binge), whole(&binge)), (11, (11, 0)), "nine hours, one after the other");
+        let ticked = season(6, 1, start);
+        assert_eq!((on_a_day(&ticked), whole(&ticked)), (0, (6, 6)), "five hours in six seconds");
+        assert_eq!(on_a_day(&season(3, 1, start)), 3, "tonight's, marked together");
+        let picked = season(8, 0, start);
+        assert_eq!((on_a_day(&picked), whole(&picked)), (0, (8, 0)), "a date picked for the season: its year is known");
     }
 
     #[test]

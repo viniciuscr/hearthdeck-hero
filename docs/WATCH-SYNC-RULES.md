@@ -172,10 +172,15 @@ others are `undated`.
 An imported watch counts by its length. It is in no figure that needs a clock (hours
 of the day, early/evening, longest session). How far its date is believed:
 
-- **a title with more than 8 h on one day** was ticked whole: no date. It is only in
-  the total and titles of **All**, like an `undated` one; `Recap::undated` says how many;
-- **a day still over 16 h without those** was a library typed in: its watches are on
-  the year's bar of **All** and on no day, so in no streak, busiest day or shorter window;
+- **over 3 h of a title's episodes closer together than half their length** were
+  ticked in one go (less may be an evening marked at its end): no date. They are only in the total and titles of **All**, like an
+  `undated` one; `Recap::undated` says how many. When four or more have one same
+  time, on the minute, a date was picked for the season: their year's bar of **All** has them;
+- **a day with over 8 h entered that fast**, whatever the titles, was a library typed
+  in: its watches are on the year's bar of **All** and on no day, so in no streak,
+  busiest day or shorter window;
+- how much a day holds says nothing: a nine-hour binge has its episodes one after the
+  other, and keeps its day;
 - anything else is on its day.
 
 - a watch the person **unmarked** counts nowhere and is sent to no other service: the

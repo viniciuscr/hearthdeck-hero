@@ -217,6 +217,8 @@ fn items_url(client_id: &str, path: &str, since: Option<&str>) -> Result<Url> {
     let mut url = api_url(client_id, path)?;
     url.query_pairs_mut().append_pair("extended", "full");
     url.query_pairs_mut().append_pair("episode_watched_at", "yes");
+    // The show's own length is its broadcast slot; an episode has its real one.
+    url.query_pairs_mut().append_pair("episode_runtime", "yes");
     // Without it a completed or dropped show lists no episodes, so a season
     // finished elsewhere would be missed, on an update as on the first pull.
     url.query_pairs_mut().append_pair("include_all_episodes", "yes");
@@ -322,6 +324,9 @@ struct EpisodeRow {
     /// person watched.
     #[serde(default)]
     watched_at: Option<String>,
+    /// How long this episode is, in minutes; `null` when Simkl does not know.
+    #[serde(default)]
+    runtime: Option<u32>,
 }
 
 impl ShowRow {
@@ -384,7 +389,7 @@ impl ShowRow {
                         title: title.clone(),
                         view: TrackedView::Episode { season: season_number, number },
                         at: Some(stamp),
-                        minutes,
+                        minutes: episode.runtime.filter(|minutes| *minutes > 0).or(minutes),
                     }),
                     // A stamp without a number cannot be placed.
                     (None, Some(_)) => missing += 1,
@@ -483,6 +488,15 @@ impl Ids {
     fn anime(&self) -> AnimeIds {
         AnimeIds { kitsu: self.kitsu, anilist: self.anilist, mal: self.mal, anidb: self.anidb }
     }
+}
+
+/// Whether `media` (a `show`, `movie` or `anime` object of an answer) is `title`:
+/// by the IMDb id, or by an anime database both name.
+pub(crate) fn names(media: &Value, title: &TrackedTitle) -> bool {
+    let Ok(ids) = serde_json::from_value::<Ids>(media["ids"].clone()) else { return false };
+    let imdb = title.imdb.as_deref().map(str::trim).filter(|imdb| !imdb.is_empty());
+    imdb.is_some_and(|imdb| ids.imdb.as_deref().map(str::trim) == Some(imdb))
+        || title.anime.as_ref().is_some_and(|anime| ids.anime().shares(anime))
 }
 
 /// An id Simkl prints as a number or as a string of digits, depending on the

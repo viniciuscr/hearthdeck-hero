@@ -207,7 +207,18 @@ pub fn queue(file: &mut TrackingFile, mut event: TrackEvent) -> TrackEvent {
     // some tracker already has goes too: another tracker still owed it (waiting out
     // a failure) would get it *after* this one, and "watched" would win over "not
     // watched". Two watches are the exception — both happened, in either order.
+    //
+    // A title set aside is about the whole of it: a position still waiting goes
+    // with it, a watch does not, and watching it since takes it back.
     file.events.retain(|queued| {
+        let same = || same_title(&queued.event.title, &event.title);
+        let aside = queued.event.watch == TrackedWatch::SetAside;
+        if event.watch == TrackedWatch::SetAside {
+            return !(same() && (aside || matches!(queued.event.watch, TrackedWatch::InProgress { .. })));
+        }
+        if aside {
+            return !(event.watch != TrackedWatch::Unwatched && event.at >= queued.event.at && same());
+        }
         let had = queued.trackers.values().any(|state| state.done);
         let both_watched = queued.event.watch == TrackedWatch::Watched && event.watch == TrackedWatch::Watched;
         !queued.event.same_target(&event) || (had && both_watched)

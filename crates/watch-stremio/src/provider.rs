@@ -371,13 +371,16 @@ impl WatchProvider for Stremio {
         let Some(item) = client.get_one(id)? else {
             return Ok(None);
         };
+        let cleared = item.state.time_offset == 0 && item.state.flagged_watched == 0;
         Ok(Some(MovieProgress {
             provider: ID.into(),
             id: item.id.clone(),
             position_ms: item.state.time_offset,
             duration_ms: item.state.duration,
-            // Never "now": a record nobody watched must not beat the one kept here.
-            updated_at: item.state.last_watched.unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC),
+            // Never "now": a record nobody watched must not beat the one kept here,
+            // and neither must one whose position was only taken away (the title
+            // left Continue watching): it does not say where to start.
+            updated_at: item.state.last_watched.filter(|_| !cleared).unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC),
             finished: false,
             video_id: item.state.video_id.clone(),
             // Another device's record says where it stopped, not which episodes
@@ -395,6 +398,14 @@ impl WatchProvider for Stremio {
         let endpoints = Endpoints::default();
         let client = DatastoreClient::new(ctx.http, &endpoints, key);
         datastore::write_progress(&client, progress, title, kind).map(|_| ())
+    }
+
+    fn leave_continue(&self, ctx: &Ctx<'_>, id: &str) -> Result<()> {
+        let Some(key) = key(ctx)? else {
+            return Ok(());
+        };
+        let endpoints = Endpoints::default();
+        datastore::clear_position(&DatastoreClient::new(ctx.http, &endpoints, key), id)
     }
 }
 
@@ -688,6 +699,19 @@ mod tests {
         let put = store.put.lock().unwrap()[0].clone();
         assert_eq!((&put["futureTop"], &put["state"]["futureState"]), (&json!(true), &json!(7)));
         assert_eq!(put["state"]["timeOffset"], 100);
+    }
+
+    #[test]
+    fn leaving_continue_watching_only_takes_the_position_away() {
+        let store = OneRecord::default();
+        let credentials = linked(Memory::default());
+        let ctx = Ctx { http: &store, credentials: &credentials };
+        Stremio.leave_continue(&ctx, "tt1").unwrap();
+        Stremio.leave_continue(&ctx, "tt2").unwrap();
+        let puts = store.put.lock().unwrap();
+        assert_eq!(puts.len(), 1, "a title the account does not have is not created");
+        assert_eq!((&puts[0]["state"]["timeOffset"], &puts[0]["state"]["futureState"]), (&json!(0), &json!(7)));
+        assert_eq!((&puts[0]["name"], &puts[0]["futureTop"]), (&json!("A Film"), &json!(true)));
     }
 
     /// A server whose short read misses a record the library has.

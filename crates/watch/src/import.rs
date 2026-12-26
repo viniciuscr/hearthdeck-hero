@@ -59,7 +59,9 @@ const ECHO: chrono::Duration = chrono::Duration::minutes(5);
 ///
 /// 5: where each service files a series (watching, completed, on hold, dropped) is
 /// kept: an update names only what moved, so the rest is asked for once.
-pub const CURSOR_SCHEMA: u32 = 5;
+///
+/// 6: an episode's own length, where the show's broadcast slot was kept.
+pub const CURSOR_SCHEMA: u32 = 6;
 
 /// Beside the lists in a cursor's `list_ids`: every id of the titles the provider
 /// holds as watching, watched, on hold or dropped. "Plan to watch" sent for one
@@ -1251,7 +1253,8 @@ impl<'a> Notes<'a> {
                     changed = true;
                 }
                 changed |= session.imported() && !played.undated && date_from(session, played.started_at);
-                if session.imported() && session.duration_ms == 0 && played.duration_ms > 0 {
+                // The shorter one: a broadcast slot counts the advertisements.
+                if session.imported() && played.duration_ms > 0 && (session.duration_ms == 0 || played.duration_ms < session.duration_ms) {
                     session.duration_ms = played.duration_ms;
                     changed = true;
                 }

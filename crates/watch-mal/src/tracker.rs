@@ -112,6 +112,7 @@ impl<'a> MalTracker<'a> {
     fn event(&self, event: &TrackEvent) -> std::result::Result<Delivery, Stop> {
         let anime = self.anime_id(&event.title)?;
         match (&event.watch, &event.view) {
+            (TrackedWatch::SetAside, _) => self.set_aside(anime),
             (TrackedWatch::InProgress { .. }, _) => Err(Delivery::Unmatched("MyAnimeList keeps no positions".into()).into()),
             (TrackedWatch::Watched, TrackedView::Movie) => {
                 // Finished there already: its date is the person's.
@@ -192,6 +193,21 @@ impl<'a> MalTracker<'a> {
             _ => "watching",
         };
         self.write(anime, &[("status", status), ("num_watched_episodes", &count.to_string())])?;
+        Ok(Delivery::Delivered)
+    }
+
+    /// Off the "watching" list, the count kept. A rewatch given up is a finished
+    /// show again.
+    fn set_aside(&self, anime: u64) -> std::result::Result<Delivery, Stop> {
+        let found = self.read(anime)?;
+        match &found.my_list_status {
+            Some(entry) if entry.is_rewatching => {
+                let count = found.num_episodes.max(entry.num_episodes_watched).to_string();
+                self.write(anime, &[("status", "completed"), ("is_rewatching", "false"), ("num_watched_episodes", &count)])?;
+            }
+            Some(entry) if entry.status == "watching" => self.write(anime, &[("status", "on_hold")])?,
+            _ => {}
+        }
         Ok(Delivery::Delivered)
     }
 
@@ -390,6 +406,24 @@ mod tests {
 
     fn tracker(fake: &Fake) -> MalTracker<'_> {
         MalTracker::new(fake, "tok").with_gap(Duration::ZERO)
+    }
+
+    #[test]
+    fn a_title_set_aside_goes_on_hold_where_it_is() {
+        let puts = |entry: &'static str| {
+            let fake = Fake::with(entry);
+            assert_eq!(tracker(&fake).deliver(&event(episode(3), TrackedWatch::SetAside)).unwrap(), Delivery::Delivered);
+            fake.seen()
+                .into_iter()
+                .filter_map(|line| line.strip_prefix("PUT ")?.split_once(' ').map(|(_, form)| form.to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let watching = r#"{"num_episodes":12,"my_list_status":{"status":"watching","num_episodes_watched":2,"is_rewatching":false}}"#;
+        let again = r#"{"num_episodes":12,"my_list_status":{"status":"completed","num_episodes_watched":2,"is_rewatching":true}}"#;
+        let done = r#"{"num_episodes":12,"my_list_status":{"status":"completed","num_episodes_watched":12,"is_rewatching":false}}"#;
+        assert_eq!(puts(watching), ["status=on_hold"]);
+        assert_eq!(puts(again), ["status=completed&is_rewatching=false&num_watched_episodes=12"]);
+        assert!(puts(done).is_empty() && puts(r#"{"num_episodes":12}"#).is_empty());
     }
 
     #[test]

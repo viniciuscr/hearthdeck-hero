@@ -19,10 +19,14 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use heronite_data::paths::AppPaths;
 use heronite_data::DataPaths;
+use heronite_watch_core::http::UreqTransport;
 use heronite_watch_core::metadata::{Episode, Related, SeasonEntry, TitleDetails, TitleRef};
 pub use heronite_watch_core::progress::ended;
+use heronite_watch_core::provider::Ctx;
 use heronite_watch_core::title::{Title, Watched};
+use heronite_watch_core::tracker::{TrackedTitle, TrackedView};
 use heronite_watch_core::types::{MovieProgress, Standing};
+use heronite_watch_state::store::StoreCredentials;
 
 use crate::progress::LocalProgress;
 
@@ -57,17 +61,85 @@ pub fn continuing(app: &AppPaths, titles: &[Title]) -> HashMap<String, String> {
     listed
 }
 
-/// Takes a title off Continue watching until it is watched again. Its progress
-/// stays, and nothing is sent to an account or a tracker.
-pub fn remove(app: &AppPaths, id: &str) -> Result<()> {
-    heronite_watch_state::set_aside::remove(app, id, Utc::now())
+/// Takes a title off Continue watching until it is watched again. What was watched
+/// stays. Local: the account it plays from and the trackers are told by the next
+/// [`crate::trackers::drain`].
+pub fn remove(app: &AppPaths, title: &Title) -> Result<()> {
+    let (id, at) = (title.key.id.as_str(), Utc::now());
+    let kind = title.key.kind.as_str();
+    heronite_watch_state::set_aside::remove(app, id, title.providers.iter().next().map(|provider| provider.as_str()), at)?;
+    let local = LocalProgress::read(app);
+    let record = local.of(title);
+    let imdb = Some(id).filter(|id| id.starts_with("tt")).map(str::to_owned);
+    let tracked = TrackedTitle {
+        imdb: imdb.or_else(|| record.as_ref()?.imdb.clone()),
+        kind: kind.to_owned(),
+        title: title.name.clone(),
+        year: title.release.clone(),
+        anime: crate::trackers::anime_of(id),
+    };
+    let view = if kind == "series" { left_at(title, record.as_deref()) } else { TrackedView::Movie };
+    crate::trackers::record_set_aside(app, tracked, view, at);
+    Ok(())
 }
 
-/// When the title was last watched on this machine or on the account. What a
-/// tracker brings in is not watching: a history filled in later moves nothing.
+/// The episode a series was left at: which season of an anime is meant.
+fn left_at(title: &Title, record: Option<&MovieProgress>) -> TrackedView {
+    let pointed = record.and_then(|record| {
+        let episode = record.episodes.get(record.video_id.as_deref()?)?;
+        episode.season.zip(episode.number)
+    });
+    let furthest = || {
+        let finished = record?.episodes.values().filter(|episode| episode.finished);
+        finished.filter_map(|episode| episode.season.zip(episode.number)).max()
+    };
+    // `tt1:2:5`, or `kitsu:1:5` for an anime, which has no seasons.
+    let account = || {
+        let rest = title.watched.as_ref()?.video.as_deref()?.strip_prefix(title.key.id.as_str())?.strip_prefix(':')?;
+        let numbers: Vec<u32> = rest.split(':').map(str::parse).collect::<Result<_, _>>().ok()?;
+        match numbers[..] {
+            [season, number] => Some((season, number)),
+            [number] => Some((1, number)),
+            _ => None,
+        }
+    };
+    let (season, number) = pointed.or_else(furthest).or_else(account).unwrap_or((1, 1));
+    TrackedView::Episode { season, number }
+}
+
+/// Takes off each account's own Continue watching what was taken off here. One
+/// that cannot be reached is asked again next time; a title played since is left
+/// alone. Network work: never on the UI thread.
+pub(crate) fn tell_accounts(app: &AppPaths) {
+    let owed = heronite_watch_state::set_aside::owed(app);
+    if owed.is_empty() {
+        return;
+    }
+    let local = LocalProgress::read(app);
+    let http = UreqTransport::new();
+    let credentials = StoreCredentials::new(app);
+    for (id, provider, at) in owed {
+        let played = local.for_title(&provider, &id).and_then(|record| record.last_here()).is_some_and(|last| last > at);
+        if let Some(provider) = crate::registry::find(&provider).filter(|_| !played) {
+            if let Err(error) = provider.leave_continue(&Ctx { http: &http, credentials: &credentials }, &id) {
+                log::warn!("{} still lists {id} to continue: {error:#}", provider.name());
+                continue;
+            }
+            log::info!("{} no longer lists {id} to continue", provider.name());
+        }
+        if let Err(error) = heronite_watch_state::set_aside::settled(app, &id) {
+            log::warn!("watch continuing: {error:#}");
+        }
+    }
+}
+
+/// When the title was last watched on this machine, on the account, or in another
+/// app a tracker hears from: one that files it as being watched again says so.
+/// A history filled in later is not watching, and moves nothing.
 fn last_watched(title: &Title, record: Option<&MovieProgress>) -> Option<DateTime<Utc>> {
     let account = title.watched.as_ref().filter(|seen| account_later(record, seen)).and_then(|seen| seen.at);
-    record.and_then(MovieProgress::last_here).max(account)
+    let elsewhere = record.and_then(MovieProgress::standing).filter(|fact| fact.standing == Standing::Watching).map(|fact| fact.since);
+    record.and_then(MovieProgress::last_here).max(account).max(elsewhere)
 }
 
 /// How many seasons one pass asks the sources about.
@@ -638,13 +710,54 @@ mod tests {
 
         keep(film(HOUR / 2, false));
         assert!(listed(&half));
-        heronite_watch_state::set_aside::remove(&app, "tt1", now() + chrono::Duration::minutes(1)).unwrap();
+        heronite_watch_state::set_aside::remove(&app, "tt1", Some("stremio"), now() + chrono::Duration::minutes(1)).unwrap();
+        assert_eq!(heronite_watch_state::set_aside::owed(&app).len(), 1, "its account is still to be told");
         assert!(!listed(&half), "taken off");
         assert_eq!(LocalProgress::read(&app).of(&half).unwrap().position_ms, HOUR / 2, "where it was left is kept");
 
         assert!(listed(&title("movie", now() + chrono::Duration::hours(1), HOUR / 2)), "played on the phone since");
         keep(MovieProgress { updated_at: now() + chrono::Duration::hours(1), ..film(HOUR / 2, false) });
         assert!(listed(&half), "played here since");
+    }
+
+    #[test]
+    fn a_series_taken_off_comes_back_when_a_tracker_says_it_is_watched_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppPaths::for_data(&heronite_data::DataPaths::at(dir.path().to_path_buf()));
+        let keep = |standing, since| {
+            let record = MovieProgress { provider: "stremio".into(), ..filed(show(&[1], 1), standing, since) };
+            heronite_watch_state::store::update_movies(&app, |movies| {
+                heronite_watch_state::store::upsert_progress(movies, record);
+                Ok(())
+            })
+            .unwrap();
+        };
+        let after = |minutes| now() + chrono::Duration::minutes(minutes);
+        let series = title("series", now(), 0);
+        let listed = || continuing(&app, std::slice::from_ref(&series)).contains_key("tt1");
+        keep(Standing::Watching, now());
+        assert!(listed());
+        heronite_watch_state::set_aside::remove(&app, "tt1", None, after(1)).unwrap();
+        assert!(!listed(), "it was being watched before that");
+        keep(Standing::OnHold, after(2));
+        assert!(!listed(), "our own word coming back");
+        keep(Standing::Watching, after(60));
+        assert!(listed(), "gone on with in another app");
+    }
+
+    #[test]
+    fn what_is_left_says_which_season() {
+        let at = |season, number| TrackedView::Episode { season, number };
+        let series = |id: &str, video: Option<&str>| {
+            let mut series = Title::new(TitleKey::of_source("series", id, &ProviderId::declared("stremio")), "A Show");
+            series.watched = Some(Watched { video: video.map(str::to_owned), ..Watched::default() });
+            series
+        };
+        assert_eq!(left_at(&series("tt1", None), Some(&show(&[1, 2], 2))), at(1, 2));
+        assert_eq!(left_at(&series("tt1", None), Some(&history(&[1, 2, 3]))), at(1, 3), "only imported: the furthest");
+        assert_eq!(left_at(&series("tt1", Some("tt1:2:5")), None), at(2, 5), "only the account knows");
+        assert_eq!(left_at(&series("kitsu:1", Some("kitsu:1:5")), None), at(1, 5));
+        assert_eq!(left_at(&series("tt1", None), None), at(1, 1));
     }
 
     #[test]

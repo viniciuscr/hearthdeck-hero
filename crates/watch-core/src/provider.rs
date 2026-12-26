@@ -109,6 +109,12 @@ pub trait WatchProvider: Send + Sync {
     fn write_progress(&self, _ctx: &Ctx<'_>, _progress: &MovieProgress, _title: &str, _kind: &str) -> Result<()> {
         Ok(())
     }
+
+    /// Takes the title off the provider's own Continue watching. A provider
+    /// without one, and a title it does not hold, are both done already.
+    fn leave_continue(&self, _ctx: &Ctx<'_>, _id: &str) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// A provider's credentials, opaque to the core: each provider decodes its own

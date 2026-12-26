@@ -1,13 +1,15 @@
 //! Sending watch events to Simkl.
 //!
-//! Three endpoints, one per kind of thing that happened:
+//! One call per kind of thing that happened:
 //!
 //! - a finished film or episode → `POST /sync/history`, a watch event stamped
 //!   with **when it was watched** (the session's end, not the upload time);
 //! - an un-marked one → `POST /sync/history/remove`;
 //! - one left part-way → `POST /scrobble/stop` with its progress, which Simkl
 //!   keeps as a **paused playback** — its own "continue watching" row, since its
-//!   history has no notion of half a film.
+//!   history has no notion of half a film;
+//! - one taken off Continue watching → its paused playbacks deleted, and a show
+//!   filed as "watching" moved to "hold".
 //!
 //! Every request carries the app's `client_id`, `app-name` and `app-version`, and
 //! the person's token as a bearer. The client id is not secret; the token never
@@ -21,6 +23,8 @@ use url::Url;
 use heronite_watch_core::http::{Answer, Transport};
 use heronite_watch_core::tracker::{Delivery, ListChange, TrackEvent, TrackedTitle, TrackedView, TrackedWatch, WatchTracker};
 
+use crate::pull::names;
+
 /// Simkl's API root.
 pub const API: &str = "https://api.simkl.com";
 /// The name every request reports, as Simkl's rules ask.
@@ -31,6 +35,8 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PAUSED_LIMIT: u8 = 79;
 /// What a title with no id is told: a name alone could write onto another title.
 const NO_ID: &str = "this title has no id Simkl knows";
+/// Simkl takes one write a second.
+const WRITE_GAP: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 0 } else { 1_000 });
 /// The wait after a burst limit: it clears in seconds.
 const BURST_WAIT: i64 = 10;
 /// The wait after the 20-second write lock.
@@ -55,6 +61,7 @@ impl<'a> Sync<'a> {
         match &event.watch {
             TrackedWatch::Watched => self.history(event, true),
             TrackedWatch::Unwatched => self.history(event, false),
+            TrackedWatch::SetAside => self.set_aside(event),
             TrackedWatch::InProgress { position_ms, duration_ms } => self.paused(event, *position_ms, *duration_ms),
         }
     }
@@ -137,6 +144,56 @@ impl<'a> Sync<'a> {
         item["to"] = json!("plantowatch");
         let bucket = if anime_path(&event.title) { "anime" } else { "movies" };
         self.classify(&self.url("/sync/add-to-list")?, &json!({ (bucket): [item] }))
+    }
+
+    /// A title taken off Continue watching: its paused playbacks are deleted, and a
+    /// show filed as "watching" goes on hold. A show filed anywhere else stays
+    /// there, so a finished one is not reopened, and the history is not touched.
+    fn set_aside(&self, event: &TrackEvent) -> Result<Delivery> {
+        let title = &event.title;
+        let Some(ids) = self.ids(title) else { return Ok(Delivery::Unmatched(NO_ID.into())) };
+        let paused = match self.read("/sync/playback")? {
+            Ok(Value::Array(rows)) => rows,
+            Ok(_) => Vec::new(),
+            Err(later) => return Ok(later),
+        };
+        let theirs = |row: &&Value| ["movie", "show", "anime"].iter().any(|kind| names(&row[*kind], title));
+        for id in paused.iter().filter(theirs).filter_map(|row| row["id"].as_u64()) {
+            let (status, _) = self.http.delete_bearer(&self.url(&format!("/sync/playback/{id}"))?, self.token).context("Simkl")?;
+            // Gone already is as good as deleted.
+            if status != 404 {
+                if let Some(later) = refusal(status)? {
+                    return Ok(later);
+                }
+            }
+            std::thread::sleep(WRITE_GAP);
+        }
+        if title.kind != "series" {
+            return Ok(Delivery::Delivered);
+        }
+        for bucket in ["shows", "anime"] {
+            let rows = match self.read(&format!("/sync/all-items/{bucket}/watching"))? {
+                Ok(answer) => answer[bucket].as_array().cloned().unwrap_or_default(),
+                Err(later) => return Ok(later),
+            };
+            if rows.iter().any(|row| names(&row["show"], title)) {
+                return self.classify(&self.url("/sync/add-to-list")?, &json!({ (bucket): [{ "ids": ids, "to": "hold" }] }));
+            }
+        }
+        Ok(Delivery::Delivered)
+    }
+
+    /// One answer read, or why it has to wait.
+    fn read(&self, path: &str) -> Result<std::result::Result<Value, Delivery>> {
+        let (status, body) = self.http.get_bearer_answer(&self.url(path)?, self.token).context("Simkl")?;
+        if let Some(later) = refusal(status)? {
+            return Ok(Err(later));
+        }
+        // An empty list may come as no body at all.
+        if body.iter().all(u8::is_ascii_whitespace) {
+            return Ok(Ok(Value::Null));
+        }
+        serde_json::from_slice(&body).with_context(|| format!("Simkl {path}")).map(Ok)
     }
 
     /// A half-watched title: Simkl stores it as a paused playback. Below its 80 %
@@ -297,6 +354,16 @@ impl WatchTracker for SimklTracker<'_> {
     }
 }
 
+/// What a status other than a success means for a call with nothing to match.
+fn refusal(status: u16) -> Result<Option<Delivery>> {
+    match status {
+        200..=299 => Ok(None),
+        401 | 403 => Err(anyhow!("Simkl refused this account's token: sign in again (HTTP {status})")),
+        429 => Ok(Some(rate_limited(BURST_WAIT))),
+        status => Ok(Some(Delivery::Retry { reason: format!("Simkl answered HTTP {status}"), after: None })),
+    }
+}
+
 fn rate_limited(seconds: i64) -> Delivery {
     Delivery::Retry { reason: "Simkl is rate limiting requests".into(), after: Some(chrono::Duration::seconds(seconds)) }
 }
@@ -435,6 +502,23 @@ mod tests {
         fn post_json(&self, _: &Url, _: &Value) -> Result<Vec<u8>> {
             unreachable!("a tracker posts with a token")
         }
+        fn get_bearer_answer(&self, url: &Url, _: &str) -> Result<(u16, Vec<u8>)> {
+            let answer = match url.path() {
+                "/sync/playback" => {
+                    r#"[{"id":7,"type":"episode","show":{"ids":{"imdb":"tt0944947"}}},{"id":8,"movie":{"ids":{"imdb":"tt9"}}}]"#
+                }
+                "/sync/all-items/shows/watching" => {
+                    r#"{"shows":[{"status":"watching","show":{"title":"A Show","ids":{"imdb":"tt0944947"}}}]}"#
+                }
+                "/sync/all-items/anime/watching" => "",
+                other => unreachable!("{other}"),
+            };
+            Ok((200, answer.as_bytes().to_vec()))
+        }
+        fn delete_bearer(&self, url: &Url, _: &str) -> Result<(u16, Vec<u8>)> {
+            self.seen.lock().unwrap().push(format!("DELETE {}", url.path()));
+            Ok((204, Vec::new()))
+        }
         fn post_json_bearer(&self, url: &Url, token: &str, body: &Value) -> Result<(u16, Vec<u8>)> {
             self.seen.lock().unwrap().push(format!("POST {url} {body}"));
             self.tokens.lock().unwrap().push(token.to_owned());
@@ -461,6 +545,26 @@ mod tests {
             list: list.into(),
             member,
         }
+    }
+
+    #[test]
+    fn a_title_set_aside_leaves_the_paused_row_and_the_watching_list() {
+        let aside = |imdb: &str, kind: &str, view: TrackedView| {
+            let fake = Fake::delivered();
+            let title = TrackedTitle { imdb: Some(imdb.into()), kind: kind.into(), title: "A Title".into(), year: None, anime: None };
+            let event = TrackEvent { seq: 1, at: chrono::Utc::now(), title, view, watch: TrackedWatch::SetAside };
+            assert_eq!(sync(&fake).deliver(&event).unwrap(), Delivery::Delivered);
+            fake.posts()
+        };
+        let show = aside("tt0944947", "series", TrackedView::Episode { season: 1, number: 3 });
+        assert_eq!(show[0], "DELETE /sync/playback/7");
+        assert!(
+            show[1].contains("/sync/add-to-list?") && show[1].contains(r#""shows":[{"ids":{"imdb":"tt0944947"},"to":"hold"}]"#),
+            "{show:?}"
+        );
+        assert_eq!(aside("tt9", "movie", TrackedView::Movie), ["DELETE /sync/playback/8"], "a film has no hold");
+        let elsewhere = aside("tt5", "series", TrackedView::Episode { season: 1, number: 1 });
+        assert!(elsewhere.is_empty(), "not being watched there: a finished show is not reopened");
     }
 
     #[test]

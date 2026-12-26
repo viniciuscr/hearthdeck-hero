@@ -137,11 +137,13 @@ impl CollectionView {
             return false;
         };
         let title = game.title.clone();
-        let removed = heronite_watch::continuing::remove(&self.app_paths, crate::fork::watch::sources::id(game));
+        let removed = heronite_watch::continuing::remove(&self.app_paths, &heronite_watch::library::title_of_game(game));
         match removed {
             Ok(()) => {
                 self.forget_watch_shelves();
                 self.watch_notify(tr!("{title} left Continue watching. Play it to bring it back.", title = title), false, cx);
+                // The account and the trackers hear of it, off this thread.
+                self.watch_drain_trackers(cx);
             }
             Err(error) => {
                 log::warn!("taking a title off Continue watching: {error:#}");

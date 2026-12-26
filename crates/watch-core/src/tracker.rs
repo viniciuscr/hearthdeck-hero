@@ -129,6 +129,10 @@ pub enum TrackedWatch {
     InProgress { position_ms: u64, duration_ms: u64 },
     /// The person un-marked it: whatever the tracker recorded goes away.
     Unwatched,
+    /// The person took the title off Continue watching: a tracker that files titles
+    /// as "watching" stops doing so, and one that keeps a position forgets it. What
+    /// was watched stays. About the whole title; the view says where it was left.
+    SetAside,
 }
 
 /// One thing that happened, as the outbox keeps it.
