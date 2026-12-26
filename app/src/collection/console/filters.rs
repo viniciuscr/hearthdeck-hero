@@ -89,10 +89,11 @@ impl CollectionView {
         }
         let theme = look::theme();
         // Fork-Seam: F-008 — the Watch filters are about the whole library: a
-        // result grid over `all`, even when the tab underneath is a rail or a
-        // type.
+        // result grid over `all`, even when the tab underneath is a rail; under a
+        // catalogue page, over its catalogue.
         if self.space == Space::Watch {
-            return (theme.tabs.len(), TabSpec::new("", Layout::Grid, "all"));
+            let (after, source) = crate::fork::watch::pages::results_grid(&spec.source);
+            return (theme.tabs.len() + after, TabSpec::new("", Layout::Grid, source));
         }
         match theme.tabs.iter().position(|t| t.layout == Layout::Grid) {
             Some(i) => (i, theme.tabs[i].clone()),

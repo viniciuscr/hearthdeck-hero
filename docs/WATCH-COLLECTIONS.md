@@ -82,6 +82,15 @@ sorts by `Popular | Rating | Newest | Title`, so the rail is called **Popular**.
 > `console-watch.json`), and only for tabs still carrying the space's own old
 > names. Where §2 and §6 say otherwise, this holds.
 
+> **Revision 2026-12-26 — each page its own look.** My list is a **Carousel**,
+> Movies a **Spotlight**, Series **Shelves** and Anime **Cinema**
+> (`space_theme::made_for`), while neither the theme nor the person picks another
+> layout. A grid a file has for one of these as *the theme's* layout was our old
+> default and moves on; a grid the person picked in Customize stays. The whole
+> catalogue, with its filters, is one press away in every one of them: the last
+> tile ("All titles", "View all") and Y open a grid of that page's catalogue.
+> Spotlight has one row, so there it holds all of the page's rows after each other.
+
 ## 2. What replaces the Favourites tab
 
 The Watch space gets a tab with source `"shelf"` (name **Shelf**). A

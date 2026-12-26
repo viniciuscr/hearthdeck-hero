@@ -284,7 +284,8 @@ fn debug_target() -> Option<(String, Option<String>)> {
 impl CollectionView {
     /// The games of the row: the tab's, the most recently played first.
     fn spotlight_keys(&self, spec: &TabSpec) -> Vec<SharedString> {
-        if let Some(mut lead) = self.home_lead(&spec.source) {
+        if let Some(lead) = self.home_lead(&spec.source) {
+            let mut lead = self.whole_page(&spec.source, lead);
             lead.truncate(ROW_GAMES);
             return lead;
         }

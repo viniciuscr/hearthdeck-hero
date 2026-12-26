@@ -547,7 +547,7 @@ impl CollectionView {
             return;
         }
         // Fork-Seam: F-008 — a row of the person's list opens it.
-        if self.open_my_list(&shelf.kind) {
+        if self.open_my_list(&shelf.kind) || self.watch_open_catalogue() {
             return;
         }
         let status = shelf.kind.strip_prefix("status:").and_then(|id| self.lib.as_ref()?.statuses.iter().position(|s| s.id == id));

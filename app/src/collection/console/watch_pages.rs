@@ -9,6 +9,7 @@ use heronite_i18n::tr;
 
 use super::super::CollectionView;
 use super::hero::played_time;
+use super::layouts::Filters;
 use crate::collection::data::played_ago;
 use crate::collection::Space;
 use crate::console::list::Outcome;
@@ -81,6 +82,9 @@ impl CollectionView {
         if self.space != Space::Watch {
             return None;
         }
+        if self.on_catalogue_page() {
+            return Some((tr!("All titles"), tr!("The whole catalogue, with its filters").to_owned()));
+        }
         let list = self.watch_lists().first().copied().filter(|_| look::theme().tabs.iter().any(|tab| tab.source == my_list::SOURCE));
         Some(match list {
             Some(list) => (tr!("My list"), my_list::count(self.console_games(list.source()).len())),
@@ -88,8 +92,28 @@ impl CollectionView {
         })
     }
 
-    /// Opens what [`Self::watch_library_tile`] names; whether it was My list.
+    /// Whether the page on screen browses a catalogue.
+    fn on_catalogue_page(&self) -> bool {
+        self.space == Space::Watch && crate::collection::watch_catalog::feed_kind(&self.console_tab_spec().1.source).is_some()
+    }
+
+    /// Opens the grid of the catalogue page on screen; `false` when it is not one.
+    pub(super) fn watch_open_catalogue(&mut self) -> bool {
+        let catalogue = self.on_catalogue_page();
+        if catalogue {
+            self.console.search.clear();
+            let (target, _) = self.filters_target();
+            self.tab_nav(target).grid.filters = Filters { sort: 0, ..Filters::default() };
+            self.console_show_filtered();
+        }
+        catalogue
+    }
+
+    /// Opens what [`Self::watch_library_tile`] names; whether it was one of ours.
     pub(super) fn watch_open_library(&mut self) -> bool {
+        if self.watch_open_catalogue() {
+            return true;
+        }
         self.space == Space::Watch && self.watch_lists().first().copied().is_some_and(|list| self.open_my_list(list.source()))
     }
 

@@ -36,7 +36,9 @@ pub fn retain_and_sort(
     // Recently watched). "Popular" (0) keeps the order the feed sent — the library's
     // own, which a page only ever appends to — because re-sorting by title would
     // move every row whenever a page landed.
-    match sort {
+    // A catalogue's order is its source's (the panel's Sort asks for another), so the
+    // one kept from another grid does not touch it.
+    match if fixed_kind.is_some() { 0 } else { sort } {
         1 => games.sort_by(|a, b| title_order(a, b)),
         2 => games.sort_by(|a, b| release_key(b).cmp(release_key(a)).then_with(|| title_order(a, b))),
         3 => games.sort_by(|a, b| b.last_played.cmp(&a.last_played).then_with(|| title_order(a, b))),

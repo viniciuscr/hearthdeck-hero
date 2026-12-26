@@ -56,7 +56,19 @@ fn add_my_list(theme: &mut ConsoleTheme) {
 }
 
 fn my_list_tab() -> TabSpec {
-    TabSpec::new(tr!("My list"), Layout::Carousel, SOURCE)
+    TabSpec::new(tr!("My list"), made_for(SOURCE), SOURCE)
+}
+
+/// The layout a page of ours is made for, so each looks its own way while neither
+/// the theme nor the person says another.
+pub(super) fn made_for(source: &str) -> Layout {
+    match source {
+        "all" | "type:series" => Layout::Shelves,
+        "type:movie" => Layout::Spotlight,
+        "type:anime" => Layout::Cinema,
+        SOURCE => Layout::Carousel,
+        _ => Layout::Grid,
+    }
 }
 
 /// The theme with what `space` cannot show removed. Idempotent: applying it to
@@ -135,12 +147,12 @@ pub fn present(theme: ConsoleTheme, space: Space) -> ConsoleTheme {
     theme.tabs = one_tab_of_everything(theme.tabs);
     // The catalogues are how a person finds something to watch; a theme that
     // brings neither gets them, if the tabs it brought leave room.
-    for (source, name, layout) in [("type:movie", tr!("Movies"), Layout::Grid), ("type:series", tr!("Series"), Layout::Grid)] {
+    for (source, name) in [("type:movie", tr!("Movies")), ("type:series", tr!("Series"))] {
         if theme.tabs.len() >= MAX_TABS {
             break;
         }
         if !theme.tabs.iter().any(|tab| tab.source == source) {
-            theme.tabs.push(TabSpec::new(name, layout, source));
+            theme.tabs.push(TabSpec::new(name, made_for(source), source));
         }
     }
     if theme.tabs.len() < MAX_TABS && !theme.tabs.iter().any(|tab| tab.source == "shelf") {
@@ -157,7 +169,7 @@ pub fn present(theme: ConsoleTheme, space: Space) -> ConsoleTheme {
 /// Adds the Anime tab when the theme has none and there is room.
 pub(super) fn add_anime_tab(theme: &mut ConsoleTheme) {
     if theme.tabs.len() < MAX_TABS && !theme.tabs.iter().any(|tab| tab.source == "type:anime") {
-        theme.tabs.push(TabSpec::new(tr!("Anime"), Layout::Grid, "type:anime"));
+        theme.tabs.push(TabSpec::new(tr!("Anime"), made_for("type:anime"), "type:anime"));
     }
 }
 
@@ -266,9 +278,12 @@ mod tests {
         assert_eq!(theme.tabs[0].layout, Layout::Xbox, "the Series X home is the theme's");
         let cinema = present(presets::cinema(), Space::Watch);
         assert_eq!(cinema.tabs[0].layout, Layout::Cinema);
-        // The catalogues the space adds are grids; the preset's Library grid — a
-        // second tab of everything — does not follow the theme there.
-        assert!(cinema.tabs.iter().any(|tab| tab.layout == Layout::Grid && tab.source == "type:movie"));
+        // The catalogues the space adds each look their own way; the preset's Library
+        // grid — a second tab of everything — does not follow the theme there.
+        let layout = |source: &str| cinema.tabs.iter().find(|tab| tab.source == source).map(|tab| tab.layout);
+        assert_eq!(layout("type:movie"), Some(Layout::Spotlight));
+        assert_eq!(layout("type:series"), Some(Layout::Shelves));
+        assert_eq!(layout("type:anime"), Some(Layout::Cinema));
         assert!(!cinema.tabs.iter().any(|tab| tab.layout == Layout::Grid && tab.source == "all"));
     }
 

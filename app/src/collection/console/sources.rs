@@ -31,7 +31,8 @@ pub(crate) struct Shelf {
 
 impl Shelf {
     pub fn cut(&self) -> bool {
-        self.total > self.keys.len() || self.surface.is_some()
+        // F-008: a catalogue has more than what is here so far.
+        self.total > self.keys.len() || self.surface.is_some() || self.kind.as_ref() == EVERY
     }
 }
 
@@ -403,6 +404,7 @@ impl CollectionView {
             let mut rows = self.watch_home_rails(&own.iter().map(|game| game.as_ref()).collect::<Vec<_>>());
             let mut all = shelf(EVERY.to_owned(), tr!("All titles").to_owned(), games);
             all.keys = self.drawn_shelf(source, EVERY, all.keys);
+            all.keys.truncate(my_list::ROW);
             rows.extend((!all.keys.is_empty()).then_some(all));
             return rows;
         }
@@ -461,6 +463,17 @@ impl CollectionView {
     /// what was finished.
     pub(super) fn home_lead(&self, source: &str) -> Option<Vec<SharedString>> {
         leads(self.space, source).then(|| self.cached_shelves(source).first().map(|shelf| shelf.keys.clone()).unwrap_or_default())
+    }
+
+    /// `lead` and, on a catalogue page, the titles of the rows under it: for a layout
+    /// that draws one row and would show the film left half-way and nothing else.
+    pub(super) fn whole_page(&self, source: &str, mut lead: Vec<SharedString>) -> Vec<SharedString> {
+        if source.starts_with("type:") && leads(self.space, source) {
+            let mut seen: std::collections::HashSet<SharedString> = lead.iter().cloned().collect();
+            let rest = self.shelves_under_lead(source).into_iter().flat_map(|shelf| shelf.keys);
+            lead.extend(rest.filter(|key| seen.insert(key.clone())));
+        }
+        lead
     }
 
     /// The name of the row [`Self::home_lead`] hands over, and how many it holds:
@@ -705,7 +718,7 @@ fn fxhash(s: &str) -> u64 {
 /// The kind of the Continue watching row.
 const CONTINUE: &str = "shelf:continue";
 
-/// The kind of the row with every title of a page.
+/// The kind of the row with every title of a page. Its last tile opens the catalogue.
 const EVERY: &str = "shelf:every";
 
 /// Whether a tab's first row leads in a layout of rows: every Watch page. The home
