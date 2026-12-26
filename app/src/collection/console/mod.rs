@@ -23,6 +23,7 @@ mod tile;
 mod watch_page;
 mod watch_pages;
 mod watch_panel;
+mod youtube;
 
 use std::time::{Duration, Instant};
 
@@ -54,6 +55,8 @@ pub(super) enum Screen {
     Game(SharedString),
     /// F-035: the start screen, over both spaces.
     Home,
+    /// F-035: the account's YouTube channels.
+    Youtube,
 }
 
 #[derive(Default)]
@@ -78,6 +81,7 @@ pub(super) struct ConsoleUi {
     overlay_sub: Option<Subscription>,
     game: game::GameNav,
     home: home::HomeUi,
+    youtube: youtube::YoutubeUi,
     /// Search typed on the on-screen keyboard (the Grid filters by it).
     pub search: String,
     pub kept_filters: KeptFilters,
@@ -596,7 +600,10 @@ impl CollectionView {
             self.sidebar_pad(pad, window, cx);
             return;
         }
-        // F-035: Home's own panel takes ☰ before the menu does.
+        // F-035: a YouTube video on its way, then Home's own panel, take ☰ before the menu does.
+        if self.youtube_opening_takes(pad) {
+            return;
+        }
         if self.home_takes(pad, cx) {
             self.home_pad(pad, cx);
             return;
@@ -631,6 +638,12 @@ impl CollectionView {
         }
         if self.console.screen == Screen::Home {
             if !self.home_pad(pad, cx) && pad == Pad::B {
+                self.open_sidebar(cx);
+            }
+            return;
+        }
+        if self.console.screen == Screen::Youtube {
+            if !self.youtube_pad(pad, cx) && pad == Pad::B {
                 self.open_sidebar(cx);
             }
             return;
@@ -711,6 +724,7 @@ impl CollectionView {
     }
 
     fn open_sidebar(&mut self, cx: &App) {
+        self.youtube_look();
         self.console.sidebar = Some(self.sidebar_current(cx));
     }
 
@@ -837,6 +851,7 @@ impl CollectionView {
         match &self.console.screen {
             Screen::Game(key) => self.game_hints(key),
             Screen::Home => self.home_hints(cx),
+            Screen::Youtube => self.youtube_hints(cx),
             Screen::Tabs if self.watch_home_empty() => {
                 vec![hint(Btn::A, tr!("Choose rows")), hint(Btn::Bumpers, tr!("Tabs")), hint(Btn::Start, tr!("Menu"))]
             }
@@ -974,7 +989,8 @@ impl CollectionView {
         };
         // The Achievements screen of a game, full screen over the rest.
         let ach = !on_page && self.console.achievements.is_some();
-        let home = !on_page && !ach && self.console.screen == Screen::Home;
+        let youtube = !on_page && !ach && self.console.screen == Screen::Youtube;
+        let home = youtube || (!on_page && !ach && self.console.screen == Screen::Home);
         let body: AnyElement = if on_page {
             match self.render_page_view() {
                 // Pages rise in.
@@ -991,6 +1007,8 @@ impl CollectionView {
             self.render_console_achievements(window, cx)
         } else if let Some(key) = &game_key {
             self.render_console_game(key, window, cx)
+        } else if youtube {
+            self.render_youtube()
         } else if home {
             self.render_home(window, cx)
         } else {
@@ -1114,6 +1132,7 @@ impl CollectionView {
                 d.child(div().absolute().left_0().right_0().bottom_0().child(kit::hint_bar(&hints).bg(kit::hint_shade())))
             })
             .when(float, |d| d.child(floating_hints(&hints, hints_on, hint_side, panel)))
+            .children(self.render_youtube_opening(window))
             .children(idle)
             .children(self.render_launch_layers(keeps_tabs, window, cx))
             .into_any_element()

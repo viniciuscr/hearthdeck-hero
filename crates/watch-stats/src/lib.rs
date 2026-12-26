@@ -17,6 +17,9 @@ use heronite_watch_state::sessions::WatchSession;
 
 pub use heronite_watch_state::sessions::WatchSession as Session;
 
+/// The kind of a web video (YouTube): its time counts, and it is no film.
+pub const VIDEO: &str = "video";
+
 /// The window the person is looking at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Span {
@@ -379,7 +382,7 @@ pub fn compute(sessions: &[WatchSession], period: Period) -> Recap {
         entry.1 += 1;
         if session.kind == "series" {
             series_seconds += secs;
-        } else {
+        } else if session.kind != VIDEO {
             film_seconds += secs;
         }
         if !session.imported() && longest.as_ref().is_none_or(|row| secs > row.seconds) {
@@ -418,7 +421,7 @@ pub fn compute(sessions: &[WatchSession], period: Period) -> Recap {
 
     by_title.sort_by(|a, b| b.seconds.total_cmp(&a.seconds).then_with(|| a.title.cmp(&b.title)));
     totals.titles = by_title.len();
-    totals.films = by_title.iter().filter(|row| row.kind != "series").count();
+    totals.films = by_title.iter().filter(|row| row.kind != "series" && row.kind != VIDEO).count();
     totals.series = by_title.iter().filter(|row| row.kind == "series").count();
     let (longest_streak, _) = streaks(&watched, today);
     let (_, current_streak) = streaks(&ever, today);
@@ -1047,6 +1050,14 @@ mod tests {
         show.name = "A Show".into();
         let recap = compute(&[show], period(Span::Month, today));
         assert_eq!(recap.titles[0].title, "A Show");
+    }
+
+    #[test]
+    fn a_web_video_is_time_and_no_film() {
+        let now = Utc::now();
+        let recap = compute(&[session("clip", VIDEO, now, 600., true)], period(Span::Week, now.with_timezone(&chrono::Local).date_naive()));
+        assert!((recap.providers[0].seconds - 600.).abs() < 1e-9);
+        assert_eq!((recap.film_seconds, recap.series_seconds, recap.totals.films), (0., 0., 0));
     }
 
     #[test]

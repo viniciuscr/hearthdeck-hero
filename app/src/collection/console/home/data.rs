@@ -12,14 +12,27 @@ use heronite_i18n::tr;
 use heronite_images::ImageRef;
 use heronite_watch::next_up::{next_up, NextUp};
 use heronite_watch::types::Title;
+use heronite_watch::youtube::{self, Video};
 
 use super::super::layouts::week_secs;
+use super::super::youtube::picture;
 use crate::collection::data::played_ago;
 use crate::collection::Space;
 use crate::fork::watch::{hub, sources};
 use crate::images::ArtChains;
 
-/// A game or a title to go on with.
+/// What a card stands for.
+#[derive(Clone)]
+pub(super) enum What {
+    Game,
+    Title(Box<Title>),
+    Video(Box<Video>),
+}
+
+/// How many days a video is new.
+const NEW_VIDEO_DAYS: i64 = 7;
+
+/// A game, a title or a video to go on with, or a new one.
 #[derive(Clone)]
 pub(super) struct Card {
     pub space: Space,
@@ -29,19 +42,23 @@ pub(super) struct Card {
     /// When it was played, or the episode it goes on with.
     pub line: SharedString,
     pub when: Option<DateTime<Utc>>,
-    /// The day its new episode came out.
+    /// When its new episode, or the video, came out.
     pub new: Option<String>,
     /// How far it was seen.
     pub seen: Option<f32>,
     pub art: Vec<ImageRef>,
-    /// `None` for a game.
-    pub title: Option<Title>,
+    pub what: What,
 }
 
 impl Card {
     /// One name for it over both spaces.
     pub fn id(&self) -> String {
-        format!("{:?}:{}", self.space, self.key)
+        let kind = match self.what {
+            What::Game => "game",
+            What::Title(_) => "title",
+            What::Video(_) => "video",
+        };
+        format!("{kind}:{}", self.key)
     }
 }
 
@@ -69,6 +86,7 @@ pub(super) fn load(app: &AppPaths, lib: &Arc<Library>, games: &[Arc<CollectionGa
             Ok(titles) => cards.extend(of_titles(app, Arc::new(titles))),
             Err(error) => log::warn!("home: the titles could not be read: {error:#}"),
         }
+        cards.extend(of_videos(app));
         week.watched = hub::week(app, today);
     }
     cards.sort_by_key(|card| std::cmp::Reverse(card.when));
@@ -96,7 +114,7 @@ fn of_game(game: &CollectionGame, art: &ArtChains) -> Card {
         new: None,
         seen: None,
         art: pictures(art, &game.key),
-        title: None,
+        what: What::Game,
     }
 }
 
@@ -117,10 +135,34 @@ fn of_titles(app: &AppPaths, lib: Arc<Library>) -> Vec<Card> {
             new: next.episode.filter(|_| next.new).and_then(|episode| episode.released),
             seen: sources::seen_part(game),
             art: pictures(&art, &game.key),
-            title: Some((*title).clone()),
+            what: What::Title(Box::new((*title).clone())),
         })
     };
     next_up(app, &titles).into_iter().filter_map(card).collect()
+}
+
+/// The videos left half-way, and the last days' new ones: one of each channel, so that
+/// a busy one does not hide the others.
+fn of_videos(app: &AppPaths) -> Vec<Card> {
+    let (feed, seen) = (youtube::kept(app), youtube::seen(app));
+    let card = |video: &Video| Card {
+        space: Space::Watch,
+        key: video.id.clone().into(),
+        name: video.title.clone().into(),
+        line: video.by.clone().into(),
+        when: None,
+        new: None,
+        seen: None,
+        art: picture(video),
+        what: What::Video(Box::new(video.clone())),
+    };
+    let going = youtube::started(&seen).into_iter().map(|seen| Card { when: Some(seen.at), seen: seen.part(), ..card(&seen.video) });
+    let mut channels = std::collections::HashSet::new();
+    let oldest = Utc::now() - chrono::Duration::days(NEW_VIDEO_DAYS);
+    let new = youtube::unseen(&feed, &seen)
+        .filter(|video| video.published > oldest && channels.insert(video.channel.as_str()))
+        .map(|video| Card { new: Some(video.published.to_rfc3339()), ..card(video) });
+    going.chain(new).collect()
 }
 
 /// The episode a series goes on with, or what is left of a film.

@@ -21,6 +21,7 @@ use crate::console::kit::u;
 use crate::console::osk::{Osk, OskEvent};
 use crate::console::{hint, look, Btn, Hint, Pad};
 use crate::pages::Page;
+use data::What;
 use view::{HomeEvent, HomeView};
 
 /// How many of the last played games Home is given.
@@ -43,6 +44,7 @@ impl CollectionView {
     /// Console mode just started: on Home, unless the person or a debug run says
     /// otherwise. A window that was on Watch stays there.
     pub(super) fn start_on_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.youtube_look();
         let theme_run = ["HERONITE_DEBUG_CONSOLE_PRESET", "HERONITE_DEBUG_CONSOLE_LAYOUT"];
         if self.space == Space::Games
             && !theme_run.iter().any(|name| crate::env::value(name).is_some())
@@ -76,7 +78,7 @@ impl CollectionView {
 
     /// The menu went to a space itself: B there no longer leads to Home.
     pub(super) fn forget_way_home(&mut self, to: &Item) {
-        if matches!(to, Item::Home | Item::Space(_) | Item::Go(Page::Collection)) {
+        if matches!(to, Item::Home | Item::Youtube | Item::Space(_) | Item::Go(Page::Collection)) {
             self.console.home.back = false;
         }
     }
@@ -104,13 +106,16 @@ impl CollectionView {
             return hints;
         }
         let mut hints = match view.focused_card() {
-            Some(card) if card.space == Space::Games => {
+            Some(card) if matches!(card.what, What::Game) => {
                 let play = self.primary_hint(&card.key).filter(|_| self.space == Space::Games);
                 let details_first = look::theme().nav.a_button == AButton::Details;
                 let (play_on, details_on) = if details_first { (Btn::X, Btn::A) } else { (Btn::A, Btn::X) };
                 let mut hints: Vec<Hint> = play.map(|play| hint(play_on, play)).into_iter().collect();
                 hints.insert(if details_first { 0 } else { hints.len() }, hint(details_on, tr!("Details")));
                 hints
+            }
+            Some(card) if matches!(card.what, What::Video(_)) => {
+                vec![hint(Btn::A, tr!("Play")), hint(Btn::R3, tr!("Mark as watched"))]
             }
             Some(_) => vec![hint(Btn::A, tr!("Open")), hint(Btn::R3, tr!("Remove from Continue watching"))],
             None => vec![hint(Btn::A, tr!("Open"))],
@@ -140,20 +145,24 @@ impl CollectionView {
                 }
             });
         }
-        let bar = div()
+        div().relative().size_full().child(view).child(self.console_bar_over(view::TOP, view::SIDE)).into_any_element()
+    }
+
+    /// The running work and the status icons, at the right of a page that has its own top.
+    pub(super) fn console_bar_over(&self, height: f32, side: f32) -> Div {
+        div()
             .absolute()
             .top_0()
             .left_0()
             .right_0()
-            .h(u(view::TOP))
-            .px(u(view::SIDE))
+            .h(u(height))
+            .px(u(side))
             .flex()
             .items_center()
             .gap(u(22.))
             .child(div().flex_1())
             .children(self.activity_in_bar())
-            .children(self.console_status_icons());
-        div().relative().size_full().child(view).child(bar).into_any_element()
+            .children(self.console_status_icons())
     }
 
     fn home_event(&mut self, event: &HomeEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -177,6 +186,7 @@ impl CollectionView {
                 self.console.screen = Screen::Home;
                 self.console.home.back = true;
             }
+            HomeEvent::Video(video) => self.youtube_play((**video).clone(), cx),
             HomeEvent::Remove(title) => self.home_remove(title, cx),
             HomeEvent::Space(space) => {
                 self.set_space(*space, cx);

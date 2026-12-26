@@ -474,7 +474,8 @@ struct Past {
 /// episode once (its latest): a tracker receives each once, rewatch counts are its own.
 fn history(sessions: &[WatchSession], set: Option<&AnimeSet>) -> Vec<Past> {
     let mut latest: HashMap<(String, Slot), &WatchSession> = HashMap::new();
-    for session in sessions.iter().filter(|session| session.finished) {
+    // A web video is nobody's film: no tracker hears of it.
+    for session in sessions.iter().filter(|session| session.finished && session.kind != heronite_watch_stats::VIDEO) {
         let known = latest.entry(canon(set, &session.id, session.season.zip(session.number))).or_insert(session);
         if session.ended_at >= known.ended_at {
             *known = session;
@@ -1218,6 +1219,14 @@ mod tests {
             undated: false,
             known_by: vec![known_by.into()],
         }
+    }
+
+    #[test]
+    fn no_tracker_hears_of_a_web_video() {
+        let film = WatchSession { kind: "movie".into(), season: None, number: None, video_id: None, ..watched("tt1", 1, 1, "x") };
+        let clip = WatchSession { kind: heronite_watch_stats::VIDEO.into(), id: "clip".into(), ..film.clone() };
+        assert_eq!(history(&[film], None).len(), 1);
+        assert!(history(&[clip], None).is_empty());
     }
 
     /// What `tracker` is owed: the anime entry (or the title's id) and the episode.

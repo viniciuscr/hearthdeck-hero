@@ -61,33 +61,15 @@ pub struct PlaybackRequest {
 }
 
 /// The tallest picture a trailer is resolved at: full HD, which is what a
-/// thirty-second clip deserves. Its source offers more; nothing here needs it.
-#[cfg(unix)]
+/// thirty-second clip deserves. Its source offers more, and decoding it costs more
+/// than the clip is worth.
 const TRAILER_MAX_HEIGHT: u32 = 1080;
 
 /// Plays a trailer in mpv, and keeps nothing: no progress record, no session,
 /// no tracker event — a trailer is not something a person is watching.
-///
-/// The page goes to mpv as it is (YouTube today), and mpv resolves it through
-/// yt-dlp, which the bootstrap installs. The player's own policy still applies:
-/// a trailer must be an https page and may not look like an option.
-#[cfg(unix)]
 pub fn play_trailer(url: &str, title: Option<&str>, stop: &AtomicBool, showing: &mut dyn FnMut()) -> Result<()> {
-    let url = Url::parse(url.trim()).map_err(|error| anyhow!("the trailer's address: {error}"))?;
-    let mpv = heronite_watch_player::player::find_mpv().ok_or_else(|| anyhow!("mpv is not installed."))?;
-    let gamepad = heronite_watch_player::player::gamepad_supported(&mpv);
-    // Full HD is plenty for a trailer: the page (YouTube today) would otherwise
-    // hand over its 4K, and decoding it costs more than the thirty seconds are worth.
-    let play = PlayRequest {
-        url,
-        origin: heronite_watch_core::provider::StreamOrigin::Remote,
-        start_ms: None,
-        title: title.map(str::to_owned),
-        quality: heronite_watch_player::player::Quality::AtMost(TRAILER_MAX_HEIGHT),
-    };
-    let mut session = MpvSession::start(&mpv, &play, gamepad)?;
     let mut shown = false;
-    session.wait_until(stop, &mut |_| {
+    play_page(url, title.unwrap_or_default(), None, TRAILER_MAX_HEIGHT, stop, &mut |_| {
         if !std::mem::replace(&mut shown, true) {
             showing();
         }
@@ -95,10 +77,64 @@ pub fn play_trailer(url: &str, title: Option<&str>, stop: &AtomicBool, showing: 
     Ok(())
 }
 
+/// Plays a video's web page in mpv, no taller than `lines` (`0`: the best there is).
+///
+/// The page goes to mpv as it is (YouTube today), and mpv resolves it through
+/// yt-dlp, which the bootstrap installs. The player's own policy still applies:
+/// it must be an https page and may not look like an option.
+#[cfg(unix)]
+pub(crate) fn play_page(
+    url: &str,
+    title: &str,
+    start_ms: Option<u64>,
+    lines: u32,
+    stop: &AtomicBool,
+    report: &mut dyn FnMut(&PlaybackOutcome),
+) -> Result<PlaybackOutcome> {
+    use heronite_watch_player::player::Quality;
+    let url = Url::parse(url.trim()).map_err(|error| anyhow!("the video's address: {error}"))?;
+    let mpv = heronite_watch_player::player::find_mpv().ok_or_else(|| anyhow!("mpv is not installed."))?;
+    let gamepad = heronite_watch_player::player::gamepad_supported(&mpv);
+    let play = PlayRequest {
+        url,
+        origin: heronite_watch_core::provider::StreamOrigin::Remote,
+        start_ms,
+        title: Some(title.to_owned()).filter(|title| !title.is_empty()),
+        quality: if lines == 0 { Quality::Best } else { Quality::AtMost(lines) },
+    };
+    let mut session = MpvSession::start(&mpv, &play, gamepad)?;
+    session.wait_until(stop, report)
+}
+
 /// Playing is Linux-only, like every session here.
 #[cfg(not(unix))]
-pub fn play_trailer(_url: &str, _title: Option<&str>, _stop: &AtomicBool, _showing: &mut dyn FnMut()) -> Result<()> {
+pub(crate) fn play_page(
+    _url: &str,
+    _title: &str,
+    _start_ms: Option<u64>,
+    _lines: u32,
+    _stop: &AtomicBool,
+    _report: &mut dyn FnMut(&PlaybackOutcome),
+) -> Result<PlaybackOutcome> {
     anyhow::bail!("Playback is only available on Linux.")
+}
+
+/// The time spent on a web video, for the session log.
+pub(crate) fn record_video(app: &AppPaths, id: &str, title: &str, started_at: chrono::DateTime<Utc>, from: u64, outcome: &PlaybackOutcome) {
+    let request = PlaybackRequest {
+        provider: "youtube".into(),
+        imdb: None,
+        id: id.to_owned(),
+        kind: heronite_watch_stats::VIDEO.into(),
+        video_id: None,
+        season: None,
+        number: None,
+        title: title.to_owned(),
+        name: title.to_owned(),
+        year: None,
+        stream: StreamChoice::default(),
+    };
+    session::record(app, &request, started_at, from, outcome);
 }
 
 /// The playable streams of a title, best first.

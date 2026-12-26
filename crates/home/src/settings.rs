@@ -15,17 +15,19 @@ use crate::weather::Place;
 pub enum Part {
     Continue,
     NewEpisodes,
+    Videos,
     Week,
     Weather,
 }
 
 impl Part {
-    pub const ALL: [Part; 4] = [Part::Continue, Part::NewEpisodes, Part::Week, Part::Weather];
+    pub const ALL: [Part; 5] = [Part::Continue, Part::NewEpisodes, Part::Videos, Part::Week, Part::Weather];
 
     pub fn id(self) -> &'static str {
         match self {
             Part::Continue => "continue",
             Part::NewEpisodes => "new-episodes",
+            Part::Videos => "videos",
             Part::Week => "week",
             Part::Weather => "weather",
         }

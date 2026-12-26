@@ -54,7 +54,7 @@ Your library from Steam, Epic Games, GOG, Amazon Games and itch.io, with Windows
 
 ### 🏠 Home
 
-The TV turns on to one screen with everything on it: the games and episodes to go on with, new episodes of the series you follow, the weather, and the time you played and watched this week. Each part can be turned off.
+The TV turns on to one screen with everything on it: the games and episodes to go on with, new episodes of the series you follow, new videos from your YouTube channels, the weather, and the time you played and watched this week. Each part can be turned off.
 
 ### 🎬 Watch
 
@@ -65,6 +65,8 @@ Films, series and anime have their own space beside the games, with the same cov
 - **See how far you are.** Between episodes: how long you have watched, and how much of the series is left. Come back after some days, and it reminds you where you were.
 - **Your lists in one place.** Simkl, AniList and MyAnimeList are merged into one library on your machine.
 - **Your own statistics** for what you watch, as for what you play.
+
+YouTube has a page of its own, with the new videos of the channels your account follows. It needs [a free Google client of your own](docs/BOOTSTRAP.md#google-client-for-youtube).
 
 Watch plays through Stremio's service and [mpv](https://mpv.io). It comes with no films and no stream sources: what you can play is what your own account and add-ons give you.
 

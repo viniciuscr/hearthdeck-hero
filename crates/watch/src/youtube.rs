@@ -4,8 +4,10 @@
 //! The list is kept in the cache folder and shown from there at once; [`refresh`]
 //! asks the account again, off the UI's thread.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Duration, Utc};
@@ -20,6 +22,9 @@ use serde::{Deserialize, Serialize};
 
 pub use heronite_watch_youtube::auth::{DeviceCode, Step, SLOW_DOWN};
 pub use heronite_watch_youtube::{Channel, Video};
+pub use seen::{mark, play, seen, started, Seen};
+
+mod seen;
 
 /// How long a list stands before the account is asked again.
 const FRESH: Duration = Duration::minutes(60);
@@ -105,9 +110,31 @@ pub fn kept(app: &AppPaths) -> Feed {
     json_store::read(&feed_path(app)).unwrap_or_default()
 }
 
+/// The videos not watched or started here, the newest first.
+pub fn unseen<'a>(feed: &'a Feed, seen: &'a BTreeMap<String, Seen>) -> impl Iterator<Item = &'a Video> {
+    feed.videos.iter().filter(|video| !seen.get(&video.id).is_some_and(|seen| seen.finished || seen.is_started()))
+}
+
+/// Which version of the list, and of what was watched, is on the disk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Version([Option<(SystemTime, u64)>; 2]);
+
+/// Their version now, by two `stat`s.
+pub fn version(app: &AppPaths) -> Version {
+    let of = |path: PathBuf| {
+        let meta = std::fs::metadata(path).ok()?;
+        Some((meta.modified().ok()?, meta.len()))
+    };
+    Version([of(feed_path(app)), of(seen::path(app))])
+}
+
+/// One question at a time: whoever waited finds the answer kept.
+static ASKING: Mutex<()> = Mutex::new(());
+
 /// Asks the account again when the list is old, or `now`. `None` when nothing was
 /// asked: the list is fresh, or no one is signed in. Blocking.
 pub fn refresh(app: &AppPaths, now: bool) -> Result<Option<Feed>> {
+    let _one = ASKING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let old = kept(app);
     if (old.is_fresh() && !now) || !signed_in(app) {
         return Ok(None);

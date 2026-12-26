@@ -14,10 +14,11 @@ use heronite_home::tiles::{plan, Contents, Placed, Tile, COLS, ROWS};
 use heronite_home::weather::{self, degrees, Place, Report, Sky};
 use heronite_i18n::tr;
 use heronite_watch::types::Title;
+use heronite_watch::youtube::{self, Video};
 
 use super::super::layouts::body_width;
 use super::super::tile::{focus_frame, seen_bar};
-use super::data::{self, Card, Shown, Week};
+use super::data::{self, Card, Shown, Week, What};
 use super::options::Options;
 use crate::collection::Space;
 use crate::console::kit::{self, u};
@@ -34,8 +35,11 @@ pub(super) const TOP: f32 = 92.;
 pub(super) const SIDE: f32 = 46.;
 const BOTTOM: f32 = 66.;
 const GAP: f32 = 14.;
-/// The most new episodes shown; the rest wait among what to go on with.
+/// The most new episodes and videos shown; the other episodes wait among what to go on
+/// with, the other videos on the YouTube page.
 const NEW: usize = 4;
+/// The room kept for videos when there are as many new episodes.
+const NEW_VIDEOS: usize = 2;
 /// How often the clock is drawn, and what is due looked at.
 const TICK: Duration = Duration::from_secs(15);
 /// How long until the sources are asked about the followed series again, and the
@@ -48,6 +52,8 @@ pub(super) enum HomeEvent {
     Game(SharedString, Pad),
     /// A title's Watch id.
     Title(String),
+    /// To play at once: a video has no page.
+    Video(Box<Video>),
     /// Off Continue watching.
     Remove(Box<Title>),
     Space(Space),
@@ -57,7 +63,7 @@ pub(super) enum HomeEvent {
 }
 
 /// What the tiles were read from: another one reads them again.
-type Stamp = (usize, heronite_watch::stats::Version, NaiveDate);
+type Stamp = (usize, heronite_watch::stats::Version, youtube::Version, NaiveDate);
 
 pub(super) struct HomeView {
     app: AppPaths,
@@ -136,13 +142,14 @@ impl HomeView {
     /// Starts whatever is due. Cheap when nothing is: two `stat`s and a few clocks.
     fn ensure(&mut self, cx: &mut Context<Self>) {
         let Some(lib) = self.lib.clone() else { return };
-        let stamp = (Arc::as_ptr(&lib) as usize, heronite_watch::stats::version(&self.app), Local::now().date_naive());
+        let stamp =
+            (Arc::as_ptr(&lib) as usize, heronite_watch::stats::version(&self.app), youtube::version(&self.app), Local::now().date_naive());
         if !self.loading && self.stamp != Some(stamp) {
             self.stamp = Some(stamp);
             self.loading = true;
             let (app, games) = (self.app.clone(), self.games.clone());
             cx.spawn(async move |this, cx| {
-                let shown = cx.background_spawn(async move { data::load(&app, &lib, &games, stamp.2) }).await;
+                let shown = cx.background_spawn(async move { data::load(&app, &lib, &games, stamp.3) }).await;
                 this.update(cx, |this, cx| {
                     this.loading = false;
                     let on = this.focused_card().map(Card::id);
@@ -157,6 +164,14 @@ impl HomeView {
         // The network last, once the tiles of this machine are drawn.
         if self.shown.is_some() && heronite_watch::available() && due(self.followed_at) {
             self.followed_at = Some(Instant::now());
+            // Its own file says when it is in: the stamp sees that.
+            let app = self.app.clone();
+            cx.background_spawn(async move {
+                if let Err(error) = youtube::refresh(&app, false) {
+                    log::warn!("home: youtube: {error:#}");
+                }
+            })
+            .detach();
             let app = self.app.clone();
             cx.spawn(async move |this, cx| {
                 if cx.background_spawn(async move { heronite_watch::next_up::refresh_followed(&app) }).await {
@@ -271,11 +286,15 @@ impl HomeView {
         match pad {
             Pad::A | Pad::X => self.press(pad, cx),
             Pad::Y => self.open_options(cx),
-            Pad::R3 => {
-                if let Some(title) = self.focused_card().and_then(|card| card.title.clone()) {
-                    cx.emit(HomeEvent::Remove(Box::new(title)));
+            Pad::R3 => match self.focused_card().map(|card| card.what.clone()) {
+                Some(What::Title(title)) => cx.emit(HomeEvent::Remove(title)),
+                Some(What::Video(video)) => {
+                    if let Err(error) = youtube::mark(&self.app, &video, true) {
+                        log::warn!("home: {error:#}");
+                    }
                 }
-            }
+                _ => {}
+            },
             _ => return false,
         }
         true
@@ -287,10 +306,11 @@ impl HomeView {
             return;
         }
         let event = match (self.focus, self.focused_card()) {
-            (_, Some(card)) => match &card.title {
-                None => HomeEvent::Game(card.key.clone(), pad),
-                Some(title) if pad == Pad::A => HomeEvent::Title(title.key.id.as_str().to_owned()),
-                Some(_) => return,
+            (_, Some(card)) => match &card.what {
+                What::Game => HomeEvent::Game(card.key.clone(), pad),
+                _ if pad != Pad::A => return,
+                What::Title(title) => HomeEvent::Title(title.key.id.as_str().to_owned()),
+                What::Video(video) => HomeEvent::Video(video.clone()),
             },
             _ if pad != Pad::A => return,
             (Tile::Weather, _) if self.settings.place.is_none() => return self.ask_place(cx),
@@ -306,6 +326,7 @@ impl HomeView {
         let big = placed.rows > 1;
         if let Some(card) = self.card(placed.tile) {
             let word = match placed.tile {
+                Tile::New(_) if matches!(card.what, What::Video(_)) => tr!("New video"),
                 Tile::New(_) => tr!("New episode"),
                 _ if card.space == Space::Watch => tr!("Continue watching"),
                 _ => tr!("Continue playing"),
@@ -332,10 +353,19 @@ fn due(last: Option<Instant>) -> bool {
 
 /// What to go on with and the new episodes, of `cards`, by place: each card once.
 fn sorted(cards: &[Card], settings: &Settings) -> (Vec<usize>, Vec<usize>) {
-    let mut new: Vec<usize> = (0..cards.len()).filter(|at| cards[*at].new.is_some() && settings.on(Part::NewEpisodes)).collect();
-    new.sort_by(|a, b| cards[*b].new.cmp(&cards[*a].new));
-    new.truncate(NEW);
-    let going = (0..cards.len()).filter(|at| settings.on(Part::Continue) && !new.contains(at)).collect();
+    let new_video = |at: usize| cards[at].new.is_some() && matches!(cards[at].what, What::Video(_));
+    let newest = |part: Part, videos: bool| {
+        let mut new: Vec<usize> =
+            (0..cards.len()).filter(|at| settings.on(part) && cards[*at].new.is_some() && new_video(*at) == videos).collect();
+        new.sort_by(|a, b| cards[*b].new.cmp(&cards[*a].new));
+        new
+    };
+    let (mut new, mut videos) = (newest(Part::NewEpisodes, false), newest(Part::Videos, true));
+    new.truncate(NEW - videos.len().min(NEW_VIDEOS));
+    videos.truncate(NEW - new.len());
+    new.append(&mut videos);
+    // A video is gone on with only once it was started.
+    let going = (0..cards.len()).filter(|at| settings.on(Part::Continue) && !new.contains(at) && !new_video(*at)).collect();
     (going, new)
 }
 
@@ -358,7 +388,11 @@ fn door(ic: Icon, name: &str) -> Div {
 
 fn card_face(card: &Card, word: &'static str, picture: Option<ImageSource>, big: bool) -> Div {
     let round = u(look::tile_radius());
-    let ic = if card.space == Space::Watch { Icon::Videocam } else { Icon::SportsEsports };
+    let ic = match card.what {
+        What::Game => Icon::SportsEsports,
+        What::Title(_) => Icon::Videocam,
+        What::Video(_) => Icon::BrandYouTube,
+    };
     let (name, line, pad) = if big { (36., 18., 24.) } else { (19., 14., 16.) };
     let shade = linear_gradient(0., linear_color_stop(theme::black_a(0.88), 0.), linear_color_stop(theme::black_a(0.), 0.75));
     let text = div()
@@ -593,7 +627,7 @@ impl Render for HomeView {
 #[cfg(test)]
 mod tests {
     // By name: gpui has a `test` of its own.
-    use super::{sorted, Card, Part, Settings, Sky, Space, NEW};
+    use super::{sorted, Card, Part, Settings, Sky, Space, Video, What, NEW};
 
     fn card(name: &str, new: Option<&str>) -> Card {
         Card {
@@ -605,8 +639,36 @@ mod tests {
             new: new.map(str::to_owned),
             seen: None,
             art: Vec::new(),
-            title: None,
+            what: What::Game,
         }
+    }
+
+    fn video(name: &str, new: Option<&str>) -> Card {
+        let video = Video {
+            id: name.into(),
+            title: name.into(),
+            channel: String::new(),
+            by: String::new(),
+            published: chrono::Utc::now(),
+            picture: String::new(),
+            seconds: None,
+        };
+        Card { what: What::Video(Box::new(video)), ..card(name, new) }
+    }
+
+    #[test]
+    fn videos_share_the_row_with_the_episodes_and_are_gone_on_with_once_started() {
+        let day = Some("2026-12-20");
+        let mut cards = vec![video("half", None)];
+        cards.extend(["a", "b", "c", "d"].map(|name| card(name, day)));
+        cards.extend(["v", "w", "x"].map(|name| video(name, day)));
+        let mut settings = Settings::default();
+        assert_eq!(sorted(&cards, &settings), (vec![0, 3, 4], vec![1, 2, 5, 6]));
+        settings.turn(Part::Videos, false);
+        assert_eq!(sorted(&cards, &settings), (vec![0], vec![1, 2, 3, 4]));
+        settings.turn(Part::Videos, true);
+        settings.turn(Part::NewEpisodes, false);
+        assert_eq!(sorted(&cards, &settings), (vec![0, 1, 2, 3, 4], vec![5, 6, 7]));
     }
 
     #[test]

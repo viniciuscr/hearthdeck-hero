@@ -24,6 +24,8 @@ use std::collections::BTreeMap;
 pub(super) enum Item {
     /// F-035: the start screen, over both spaces.
     Home,
+    /// F-035: its own page, for whoever has a Google client here.
+    Youtube,
     Go(Page),
     /// Switches the Collection between games and movies.
     Space(Space),
@@ -53,6 +55,7 @@ impl Item {
     fn label(&self) -> SharedString {
         match self {
             Item::Home => tr!("Home").into(),
+            Item::Youtube => "YouTube".into(),
             Item::Go(p) => p.title().into(),
             Item::Space(Space::Games) => tr!("Games").into(),
             Item::Space(Space::Watch) => tr!("Watch").into(),
@@ -70,6 +73,7 @@ impl Item {
     fn icon(&self) -> Icon {
         match self {
             Item::Home => Icon::Home,
+            Item::Youtube => CollectionView::youtube_icon(),
             Item::Go(p) => p.icon(),
             Item::Space(Space::Games) => Icon::SportsEsports,
             Item::Space(Space::Watch) => Icon::Videocam,
@@ -263,7 +267,13 @@ impl CollectionView {
                 !s.installed().is_empty()
             }
         });
-        items(&self.ui.ext_slots, show)
+        let mut items = items(&self.ui.ext_slots, show);
+        if self.youtube_there() {
+            // F-035: under the spaces, which lead every theme's menu.
+            let spaces = items.iter().take_while(|item| matches!(item, Item::Home | Item::Space(_) | Item::Go(Page::Collection))).count();
+            items.insert(spaces, Item::Youtube);
+        }
+        items
     }
 
     /// The menu item of the page shown (where the menu opens).
@@ -271,6 +281,7 @@ impl CollectionView {
         let items = self.menu_items(cx);
         let wanted = match self.space {
             _ if self.page == Page::Collection && self.console.screen == Screen::Home => Some(Item::Home),
+            _ if self.page == Page::Collection && self.console.screen == Screen::Youtube => Some(Item::Youtube),
             Space::Games => None,
             Space::Watch => Some(Item::Space(Space::Watch)),
         };
@@ -297,6 +308,10 @@ impl CollectionView {
             match items[cur].clone() {
                 Item::Home => {
                     self.open_home(window, cx);
+                    self.navigate(Page::Collection, window, cx);
+                }
+                Item::Youtube => {
+                    self.open_youtube(window, cx);
                     self.navigate(Page::Collection, window, cx);
                 }
                 Item::Go(Page::Collection) => {

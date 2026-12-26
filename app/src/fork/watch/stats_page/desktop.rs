@@ -1276,6 +1276,9 @@ impl WatchStatsPage {
 
 /// A provider's name from the registries, else its id.
 fn provider_name(id: &str) -> String {
+    if id == "youtube" {
+        return "YouTube".into();
+    }
     heronite_watch::registry::providers()
         .iter()
         .find(|provider| provider.id() == id)
