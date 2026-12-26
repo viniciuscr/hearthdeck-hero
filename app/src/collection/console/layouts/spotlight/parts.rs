@@ -183,12 +183,14 @@ pub(super) fn genre_chips(g: &CollectionGame) -> Div {
 impl CollectionView {
     pub(super) fn spotlight_facts(&self, g: &CollectionGame) -> Div {
         let dash = || "\u{2014}".to_string();
-        // Fork-Seam: F-008 — a film is watched, a game is played (see the
-        // hero line's words: one title must not read two ways on one screen).
-        let (label, played) = match self.space {
-            crate::collection::Space::Watch => (tr!("Watched"), played_time(g).unwrap_or_else(dash)),
-            crate::collection::Space::Games => (tr!("Playtime"), played_time(g).unwrap_or_else(dash)),
-        };
+        // Fork-Seam: F-008 — a film has its own facts.
+        if self.space == crate::collection::Space::Watch {
+            let facts = self.watch_fact_list(g).into_iter().enumerate();
+            let facts = facts.map(|(i, (label, value))| (i > 0, fact(label, div().child(value))));
+            let row = div().flex().items_center().h(u(FACTS_H));
+            return facts.fold(row, |row, (next, fact)| row.children(next.then(divider)).child(fact));
+        }
+        let (label, played) = (tr!("Playtime"), played_time(g).unwrap_or_else(dash));
         let last = self.console_last_played(g).as_deref().and_then(played_ago).unwrap_or_else(|| tr!("Never").to_string());
         let icon = store_badges::game_icons(&self.with_copies(&g.key)).first().copied();
         let platform =
@@ -211,6 +213,7 @@ impl CollectionView {
     pub(super) fn spotlight_cards(&self, g: &CollectionGame) -> Vec<Card> {
         let watch = self.space == crate::collection::Space::Watch;
         let last = match self.console_last_played(g).as_deref().and_then(played_ago) {
+            Some(when) if watch => tr!("Last watched: {when}", when = when),
             Some(when) => tr!("Last played: {when}", when = when),
             None if watch => tr!("Not watched yet").to_string(),
             None => tr!("Never played").to_string(),

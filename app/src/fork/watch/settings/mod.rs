@@ -762,7 +762,7 @@ fn provider_card(d: &mut SettingsPage, provider: &Provider, cx: &mut Context<Set
         .child(div().max_w(px(460.)).child(meta_text(if d.watch.tmdb_ready {
             tr!("This product uses the TMDB API but is not endorsed or certified by TMDB.")
         } else {
-            tr!("TMDB needs this app's key: the bootstrap sets it (or ~/.config/hearthdeck/tmdb-api-key).")
+            tr!("TMDB is not set up on this machine yet: the setup script adds its key.")
         })))
         .into_any_element()
 }
@@ -832,10 +832,7 @@ fn tmdb_card(d: &SettingsPage, cx: &mut Context<SettingsPage>) -> AnyElement {
         (None, None) if d.watch.tmdb_ready => {
             (tr!("TMDB").to_string(), tr!("Connect and approve it on your phone: your watchlist and favourites then follow the account."))
         }
-        (None, None) => (
-            tr!("TMDB").to_string(),
-            tr!("TMDB needs this app's key, which the bootstrap sets (or a file in ~/.config/hearthdeck/tmdb-api-key)."),
-        ),
+        (None, None) => (tr!("TMDB").to_string(), tr!("TMDB is not set up on this machine yet: the setup script adds its key.")),
     };
     let mut card = div().flex().flex_col().gap(px(10.)).child(
         div()
@@ -894,8 +891,7 @@ fn tmdb_buttons(d: &SettingsPage, cx: &mut Context<SettingsPage>) -> Div {
 fn connect_tmdb(d: &mut SettingsPage, cx: &mut Context<SettingsPage>) {
     d.watch.notice = None;
     if !d.watch.tmdb_ready {
-        d.watch.notice =
-            Some(tr!("TMDB needs this app's key, which the bootstrap sets (or a file in ~/.config/hearthdeck/tmdb-api-key).").into());
+        d.watch.notice = Some(tr!("TMDB is not set up on this machine yet: the setup script adds its key.").into());
         cx.notify();
         return;
     }
@@ -1073,10 +1069,7 @@ fn simkl_card(d: &SettingsPage, cx: &mut Context<SettingsPage>) -> AnyElement {
         (None, false) if d.watch.simkl_ready => {
             (tr!("Simkl").to_string(), tr!("Connect and approve it on your phone: Simkl keeps what you watch in step."))
         }
-        (None, false) => (
-            tr!("Simkl").to_string(),
-            tr!("Simkl needs this app's client id, which the bootstrap sets (or a file in ~/.config/hearthdeck/simkl-client-id)."),
-        ),
+        (None, false) => (tr!("Simkl").to_string(), tr!("Simkl is not set up on this machine yet: the setup script adds its key.")),
     };
     let mut card = div().flex().flex_col().gap(px(10.)).child(
         div()
@@ -1306,9 +1299,7 @@ fn unmatched_line(d: &SettingsPage) -> Option<String> {
 fn connect_simkl(d: &mut SettingsPage, cx: &mut Context<SettingsPage>) {
     d.watch.notice = None;
     if !d.watch.simkl_ready {
-        d.watch.notice = Some(
-            tr!("Simkl needs this app's client id, which the bootstrap sets (or a file in ~/.config/hearthdeck/simkl-client-id).").into(),
-        );
+        d.watch.notice = Some(tr!("Simkl is not set up on this machine yet: the setup script adds its key.").into());
         cx.notify();
         return;
     }
@@ -1464,14 +1455,6 @@ impl AnimeAccount {
         }
     }
 
-    /// The file the bootstrap may leave the app's client id in.
-    fn client_id_file(self) -> &'static str {
-        match self {
-            AnimeAccount::AniList => heronite_watch::anilist_sign_in::CLIENT_ID_FILE,
-            AnimeAccount::Mal => heronite_watch::mal_sign_in::CLIENT_ID_FILE,
-        }
-    }
-
     fn of(provider: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|account| account.id() == provider)
     }
@@ -1524,11 +1507,7 @@ impl AnimeAccount {
     }
 
     fn needs_client_id(self) -> String {
-        tr!(
-            "{provider} needs this app's client id, which the bootstrap sets (or a file in ~/.config/hearthdeck/{file}).",
-            provider = self.name(),
-            file = self.client_id_file()
-        )
+        tr!("{provider} is not set up on this machine yet: the setup script adds its key.", provider = self.name())
     }
 }
 
@@ -2232,7 +2211,7 @@ pub(crate) fn account_rows(d: &SettingsPage) -> Vec<Row> {
                         None if d.watch.tmdb_ready => {
                             tr!("This product uses the TMDB API but is not endorsed or certified by TMDB.").to_string()
                         }
-                        None => tr!("TMDB needs this app's key: the bootstrap sets it (or ~/.config/hearthdeck/tmdb-api-key).").to_string(),
+                        None => tr!("TMDB is not set up on this machine yet: the setup script adds its key.").to_string(),
                     };
                     rows.push(Row::action("watch-tmdb-connect", tr!("Connect TMDB")).desc(hint));
                 }
@@ -2250,13 +2229,8 @@ pub(crate) fn account_rows(d: &SettingsPage) -> Vec<Row> {
                     let hint: String = match &d.watch.notice {
                         Some(notice) => notice.to_string(),
                         None if d.watch.simkl_pending.is_some() => tr!("Waiting for the approval: the code is on screen.").to_string(),
-                        None if d.watch.simkl_ready => {
-                            tr!("Simkl keeps what you watch in step across your devices.").to_string()
-                        }
-                        None => tr!(
-                            "Simkl needs this app's client id, which the bootstrap sets (or a file in ~/.config/hearthdeck/simkl-client-id)."
-                        )
-                        .to_string(),
+                        None if d.watch.simkl_ready => tr!("Simkl keeps what you watch in step across your devices.").to_string(),
+                        None => tr!("Simkl is not set up on this machine yet: the setup script adds its key.").to_string(),
                     };
                     rows.push(Row::action("watch-simkl-connect", tr!("Connect Simkl")).desc(hint));
                 }

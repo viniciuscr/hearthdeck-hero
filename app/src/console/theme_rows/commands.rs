@@ -180,7 +180,13 @@ fn first_unused_layout(tabs: &[TabSpec]) -> Layout {
 pub fn run(prefs: &mut ConsolePrefs, cmd: &Command, data: &Data) -> bool {
     let before = prefs.clone();
     apply(prefs, cmd, data);
-    *prefs != before
+    let changed = *prefs != before;
+    // Fork-Seam: F-008 — in Watch a changed theme waits in the picker when another is taken.
+    let takes = matches!(cmd.id.as_str(), "theme.use" | "theme.revert" | "theme.reset");
+    if changed && takes && data.space == crate::collection::Space::Watch && is_edited_for(data.space, &before, data) {
+        crate::fork::watch::prefs::keep_changed(prefs, &before);
+    }
+    changed
 }
 
 /// A theme was taken: its Watch page-style hint is a default, and a style the
@@ -207,6 +213,8 @@ fn apply(prefs: &mut ConsolePrefs, cmd: &Command, data: &Data) {
                     prefs.based_on = tid.clone();
                     taken(prefs, data.space);
                 }
+            } else if data.space == crate::collection::Space::Watch && !is_edited_for(data.space, prefs, data) {
+                crate::fork::watch::prefs::bring_changed_back(prefs);
             }
         }
         ("theme.use", Arg::Pick(tid)) => {

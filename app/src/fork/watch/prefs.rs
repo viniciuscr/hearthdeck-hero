@@ -115,6 +115,41 @@ pub(super) fn keep_theme_base(prefs: &mut ConsolePrefs) {
     prefs.extra.insert(THEME_BASE.into(), look_of(&prefs.theme));
 }
 
+/// Where the theme the person had changed waits after another one was taken.
+const CHANGED: &str = "watchThemeChanged";
+
+/// What goes with a theme in the file besides the theme itself.
+const WITH_THEME: [&str; 2] = [THEME_BASE, pages::THEME_LAYOUTS];
+
+/// Another theme replaced the changed one of `before`: the picker keeps it as its
+/// last entry, so passing by a theme loses nothing.
+pub fn keep_changed(prefs: &mut ConsolePrefs, before: &ConsolePrefs) {
+    let with: serde_json::Map<String, Value> =
+        WITH_THEME.iter().filter_map(|key| Some(((*key).to_owned(), before.extra.get(*key)?.clone()))).collect();
+    let kept = serde_json::json!({ "theme": before.theme, "basedOn": before.based_on, "with": with });
+    prefs.extra.insert(CHANGED.into(), kept);
+}
+
+/// The theme the waiting one started from.
+pub fn changed(prefs: &ConsolePrefs) -> Option<&str> {
+    prefs.extra.get(CHANGED)?.get("basedOn")?.as_str()
+}
+
+/// Takes the waiting theme again, as it was.
+pub fn bring_changed_back(prefs: &mut ConsolePrefs) {
+    let Some(kept) = prefs.extra.remove(CHANGED) else { return };
+    let theme = kept.get("theme").cloned().and_then(|theme| serde_json::from_value(theme).ok());
+    let (Some(theme), Some(based_on)) = (theme, kept.get("basedOn").and_then(Value::as_str)) else { return };
+    prefs.theme = theme;
+    prefs.based_on = based_on.to_owned();
+    for key in WITH_THEME {
+        match kept.get("with").and_then(|with| with.get(key)) {
+            Some(value) => prefs.extra.insert(key.into(), value.clone()),
+            None => prefs.extra.remove(key),
+        };
+    }
+}
+
 /// Brings what changed in the built-in theme since it was taken, but where the
 /// person changed it too.
 fn follow_the_theme(prefs: &mut ConsolePrefs) {
@@ -235,6 +270,38 @@ mod tests {
 
     fn app_paths(dir: &Path) -> AppPaths {
         AppPaths::for_data(&DataPaths::at(dir.to_path_buf()))
+    }
+
+    #[test]
+    fn a_changed_theme_waits_in_the_picker_when_another_is_taken() {
+        use crate::console::list::Value as Pressed;
+        use crate::console::theme_rows::{is_edited_for, run, theme_list, Command};
+        let dir = tempfile::tempdir().unwrap();
+        let data = watch_data();
+        let last = theme_list(&data).len();
+        let pick = |prefs: &mut ConsolePrefs, index| {
+            run(prefs, &Command::changed("theme.use", Pressed::Choice { options: Vec::new(), index }), &data)
+        };
+
+        let mut prefs = defaults(&app_paths(dir.path()));
+        assert!(!pick(&mut prefs, last), "nothing waits yet");
+        assert!(pick(&mut prefs, 1));
+        prefs.theme.background.dim = 77;
+        assert!(is_edited_for(Space::Watch, &prefs, &data));
+        let mine = prefs.clone();
+
+        // Past two themes and back: the change is where it was left.
+        assert!(pick(&mut prefs, 2) && pick(&mut prefs, 3));
+        assert_eq!(changed(&prefs), Some(mine.based_on.as_str()));
+        assert!(pick(&mut prefs, last));
+        assert_eq!((&prefs.theme, &prefs.based_on), (&mine.theme, &mine.based_on));
+        assert_eq!(prefs.extra.get(THEME_BASE), mine.extra.get(THEME_BASE), "an update still finds what the person changed");
+        assert_eq!(changed(&prefs), None);
+
+        // The reset keeps it too.
+        assert!(run(&mut prefs, &Command::new("theme.reset", crate::console::theme_rows::Arg::Press), &data));
+        assert!(pick(&mut prefs, last));
+        assert_eq!(prefs.theme.background.dim, 77);
     }
 
     /// A file as it was before the pages were kept apart from the theme.

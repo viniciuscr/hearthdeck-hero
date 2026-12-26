@@ -29,7 +29,7 @@ const STANDARD: [&str; 5] = [HOME, MY_LIST, "type:movie", "type:series", "type:a
 /// layouts the theme in use gives.
 const PAGES: &str = "watchPages";
 const LISTS: &str = "watchLists";
-const THEME_LAYOUTS: &str = "watchThemeLayouts";
+pub(super) const THEME_LAYOUTS: &str = "watchThemeLayouts";
 
 #[derive(Clone, Debug, PartialEq)]
 struct Page {

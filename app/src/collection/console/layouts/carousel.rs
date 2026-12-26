@@ -460,12 +460,13 @@ impl CollectionView {
 
     fn carousel_facts(&self, g: &CollectionGame) -> Div {
         let dash = || "\u{2014}".to_string();
-        // Fork-Seam: F-008 — a film is watched, a game is played: the same words
-        // the hero line uses, so one title never reads two ways on one screen.
-        let (label, played) = match self.space {
-            crate::collection::Space::Watch => (tr!("Watched"), played_time(g).unwrap_or_else(dash)),
-            crate::collection::Space::Games => (tr!("Playtime"), played_time(g).unwrap_or_else(dash)),
-        };
+        // Fork-Seam: F-008 — a film has its own facts.
+        if self.space == Space::Watch {
+            let facts = self.watch_fact_list(g).into_iter().enumerate();
+            let facts = facts.map(|(i, (label, value))| (i > 0, fact(label, div().child(value))));
+            return facts.fold(div().flex().items_center(), |row, (next, fact)| row.children(next.then(divider)).child(fact));
+        }
+        let (label, played) = (tr!("Playtime"), played_time(g).unwrap_or_else(dash));
         let last = self.console_last_played(g).as_deref().and_then(played_ago).unwrap_or_else(|| tr!("Never").to_string());
         let mut row = div()
             .flex()

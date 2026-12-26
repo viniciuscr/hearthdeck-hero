@@ -81,9 +81,10 @@ impl CollectionView {
         self.game_extras.added.get(&g.key).is_some_and(|day| is_new(day))
     }
 
-    /// What [`seen_bar`] shows on `key`: only in Watch, and never without badges.
+    /// What [`seen_bar`] shows on `key`, in Watch: where the person is, not a badge,
+    /// so a theme without badges has it too.
     pub(super) fn console_seen_part(&self, key: &str) -> Option<f32> {
-        if self.space != crate::collection::Space::Watch || look::theme().tiles.badges == Badges::Off {
+        if self.space != crate::collection::Space::Watch {
             return None;
         }
         crate::fork::watch::sources::seen_part(self.lib.as_ref()?.get(key)?)
@@ -411,7 +412,6 @@ impl TileArt {
                     .h(u(self.art_h * 0.36))
                     .child(img(l).size_full().object_fit(ObjectFit::Contain))
             }))
-            .children(self.seen.map(|part| seen_bar(part, bottom_lift)))
             .children(self.wide_title.clone().map(|name| {
                 round(
                     div()
@@ -421,13 +421,14 @@ impl TileArt {
                         .flex()
                         .items_end()
                         .p(u(10.))
-                        .pb(u(10. + bottom_lift))
+                        .pb(u(if self.seen.is_some() { 18. } else { 10. } + bottom_lift))
                         .child(div().w_full().truncate().text_size(u(14.)).font_weight(theme::W_BOLD).text_color(white()).child(name)),
                     top_r,
                     bottom_r,
                     inner,
                 )
             }))
+            .children(self.seen.map(|part| seen_bar(part, bottom_lift)))
             .children(overlay)
             .children(stack)
             .children((!self.ext_badges.is_empty()).then(|| ext_badge_stack(&self.ext_badges, bottom_lift)))

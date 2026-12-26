@@ -251,11 +251,8 @@ impl CollectionView {
     /// Fork-Seam: F-008 — a film's facts, without the games' words and without
     /// the ones there is nothing to say about.
     fn cinema_watch_facts(&self, g: &CollectionGame) -> Div {
-        let watched = played_time(g).map(|time| (tr!("Watched"), time));
-        let last = self.console_last_played(g).as_deref().and_then(played_ago).map(|ago| (tr!("Last watched"), ago));
-        let year = release_year(g).map(|year| (tr!("Released"), year.to_string()));
         let mut row = div().flex().items_center();
-        for (i, (label, value)) in [last, watched, year].into_iter().flatten().enumerate() {
+        for (i, (label, value)) in self.watch_fact_list(g).into_iter().enumerate() {
             row = row.children((i > 0).then(rule)).child(fact(label, div().child(value)));
         }
         row

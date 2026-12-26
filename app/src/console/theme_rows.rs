@@ -350,6 +350,11 @@ fn theme_rows(cx: &Ctx) -> Vec<Row> {
         names.push(crate::fork::watch::theme_rows::changed_name(cx.data.space, base_theme(p, cx.data).as_ref()).into());
     }
     let index = current.unwrap_or(names.len() - 1);
+    // The changed theme another one replaced is still there to go back to.
+    let waiting = current.and(crate::fork::watch::prefs::changed(p)).filter(|_| cx.data.space == Space::Watch);
+    if let Some(based_on) = waiting {
+        names.push(crate::fork::watch::theme_rows::changed_name(cx.data.space, find_theme(based_on, cx.data).as_ref()).into());
+    }
     let mut v = vec![Row::choice("theme.use", tr!("Theme"), names, index).desc(theme_note(p, cx.data, edited))];
     let own = based_on_saved(p, saved);
     if let Some(t) = own.filter(|_| edited) {

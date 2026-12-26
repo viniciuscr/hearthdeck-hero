@@ -343,6 +343,9 @@ impl CollectionView {
             (tr!("Cancel launch"), Icon::Close)
         } else if self.playing.contains_key(&g.app_name) {
             (tr!("Stop"), Icon::Stop)
+        } else if self.space == super::super::Space::Watch && crate::fork::watch::sources::seen_part(g).is_some() {
+            // Fork-Seam: F-012 — a film left part way goes on from there.
+            (tr!("Continue"), Icon::PlayArrow)
         } else if g.installed {
             (tr!("Play"), Icon::PlayArrow)
         } else {

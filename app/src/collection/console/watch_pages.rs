@@ -3,9 +3,13 @@
 
 use gpui_kit::*;
 use heronite_data::console_theme::{BackgroundSource, Layout};
+use heronite_data::organize::release_year;
+use heronite_data::CollectionGame;
 use heronite_i18n::tr;
 
 use super::super::CollectionView;
+use super::hero::played_time;
+use crate::collection::data::played_ago;
 use crate::collection::Space;
 use crate::console::list::Outcome;
 use crate::console::look;
@@ -45,6 +49,15 @@ impl CollectionView {
             self.console.art_cur = None;
             self.console.art_layers = Default::default();
         }
+    }
+
+    /// A title's facts under its name, without the games' words and without the
+    /// ones there is nothing to say about.
+    pub(super) fn watch_fact_list(&self, g: &CollectionGame) -> Vec<(&'static str, String)> {
+        let last = self.console_last_played(g).as_deref().and_then(played_ago).map(|ago| (tr!("Last watched"), ago));
+        let watched = played_time(g).map(|time| (tr!("Watched"), time));
+        let year = release_year(g).map(|year| (tr!("Released"), year.to_string()));
+        [last, watched, year].into_iter().flatten().collect()
     }
 
     /// What a layout's way into the whole library is in Watch, and how many it
