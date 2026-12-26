@@ -35,7 +35,7 @@ const OLD_HOME: [&str; 10] = ["Watch", "Ansehen", "Ver", "Regarder", "視聴す�
 const OLD_LIST: [&str; 5] = ["Shelf", "Regal", "Estantería", "Étagère", "Estante"];
 
 /// The tabs under their names of today: Home, then My list right after it as a
-/// grid. Only a tab still carrying the space's own old name changes; one the
+/// carousel. Only a tab still carrying the space's own old name changes; one the
 /// person named is theirs, layout and place included.
 pub(super) fn renew_tabs(theme: &mut ConsoleTheme) {
     for tab in &mut theme.tabs {
@@ -56,7 +56,7 @@ fn add_my_list(theme: &mut ConsoleTheme) {
 }
 
 fn my_list_tab() -> TabSpec {
-    TabSpec::new(tr!("My list"), Layout::Grid, SOURCE)
+    TabSpec::new(tr!("My list"), Layout::Carousel, SOURCE)
 }
 
 /// The theme with what `space` cannot show removed. Idempotent: applying it to
@@ -186,7 +186,7 @@ fn one_tab_of_everything(tabs: Vec<TabSpec>) -> Vec<TabSpec> {
 /// A tab as the Watch space can show it (`None`: it cannot).
 ///
 /// The theme's words and layout are kept: only the sources Watch cannot
-/// resolve are dropped, and a `favourites` tab becomes My list, a grid
+/// resolve are dropped, and a `favourites` tab becomes My list, a carousel
 /// whatever the theme's layout for it was.
 fn watch_tab(tab: &TabSpec) -> Option<TabSpec> {
     let source = tab.source.as_str();
@@ -234,7 +234,7 @@ mod tests {
         let theme = present(bare, Space::Watch);
         let sources: Vec<&str> = theme.tabs.iter().map(|tab| tab.source.as_str()).collect();
         assert_eq!(sources, ["all", "shelf", "type:movie", "type:series", "type:anime"]);
-        assert_eq!(theme.tabs[1].layout, Layout::Grid);
+        assert_eq!(theme.tabs[1].layout, Layout::Carousel);
     }
 
     #[test]
@@ -249,7 +249,7 @@ mod tests {
         let tabs: Vec<(&str, Layout, &str)> = old.tabs.iter().map(|tab| (tab.name.as_str(), tab.layout, tab.source.as_str())).collect();
         assert_eq!(
             tabs,
-            [("Home", Layout::Cinema, "all"), ("My list", Layout::Grid, "shelf"), ("Movies", Layout::Grid, "type:movie")],
+            [("Home", Layout::Cinema, "all"), ("My list", Layout::Carousel, "shelf"), ("Movies", Layout::Grid, "type:movie")],
             "the home keeps the theme's layout"
         );
 

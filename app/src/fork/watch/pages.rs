@@ -101,7 +101,13 @@ fn keep_lists(prefs: &mut ConsolePrefs, lists: &[Listed]) {
 /// was made for.
 fn theme_layout(prefs: &ConsolePrefs, source: &str) -> Layout {
     let given = prefs.extra.get(THEME_LAYOUTS).and_then(|layouts| layouts.get(source)?.as_str().and_then(Layout::parse));
-    given.unwrap_or(if source == HOME { Layout::Shelves } else { Layout::Grid })
+    match source {
+        // A theme kept from before My list was a carousel says Grid: that was our
+        // default, not the theme's word.
+        MY_LIST => given.filter(|layout| *layout != Layout::Grid).unwrap_or(Layout::Carousel),
+        HOME => given.unwrap_or(Layout::Shelves),
+        _ => given.unwrap_or(Layout::Grid),
+    }
 }
 
 /// The pages, the home first and always on. A file from before they were kept
@@ -133,7 +139,9 @@ fn from_tabs(prefs: &ConsolePrefs) -> Vec<Page> {
             source: tab.source.clone(),
             on: true,
             name: if tab.name == label(&tab.source) { String::new() } else { tab.name.clone() },
-            layout: (tab.layout != theme_layout(prefs, &tab.source)).then_some(tab.layout),
+            // My list was a grid by default then, so a grid is nobody's choice.
+            layout: (tab.layout != theme_layout(prefs, &tab.source) && !(tab.source == MY_LIST && tab.layout == Layout::Grid))
+                .then_some(tab.layout),
         })
         .collect()
 }
@@ -505,6 +513,21 @@ mod tests {
         reset(&mut prefs);
         compose(&mut prefs);
         assert_eq!(prefs.theme.tabs[0].layout, own_theme().tabs[0].layout);
+    }
+
+    #[test]
+    fn my_list_is_a_carousel_unless_the_person_wants_a_grid() {
+        let my_list = |prefs: &ConsolePrefs| prefs.theme.tabs.iter().find(|tab| tab.source == MY_LIST).unwrap().layout;
+        let mut prefs = fresh();
+        assert_eq!(my_list(&prefs), Layout::Carousel);
+        // A file from when the default was a grid.
+        prefs.extra.insert(THEME_LAYOUTS.into(), json!({ MY_LIST: "grid" }));
+        compose(&mut prefs);
+        assert_eq!(my_list(&prefs), Layout::Carousel);
+        let grid = Layout::ALL.iter().position(|layout| *layout == Layout::Grid).unwrap() + 1;
+        apply(&mut prefs, &Command::changed(LAYOUT, Value::Choice { options: Vec::new(), index: grid }), &on(MY_LIST));
+        compose(&mut prefs);
+        assert_eq!(my_list(&prefs), Layout::Grid);
     }
 
     #[test]
