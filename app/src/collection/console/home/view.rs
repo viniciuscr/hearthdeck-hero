@@ -476,7 +476,7 @@ fn weather_face(place: Option<&Place>, report: Option<&Report>, fahrenheit: bool
 fn week_face(week: Week, big: bool) -> Div {
     let days: Vec<f64> = week.played.iter().zip(&week.watched).map(|(played, watched)| played + watched).collect();
     let most = days.iter().copied().fold(1., f64::max);
-    let room = if big { 230. } else { 74. };
+    let room = if big { 230. } else { 40. };
     let games = Hsla::from(theme::console_focus());
     let titles = kit::ink(0.38);
     let bars = div().flex().items_end().gap(u(6.)).h(u(room)).children((0..7).map(|i| {
@@ -501,7 +501,7 @@ fn week_face(week: Week, big: bool) -> Div {
             .child(div().size(u(9.)).rounded_full().flex_none().bg(colour))
             .child(muted(format!("{name} {}", heronite_data::stats::fmt_secs(sum(days))), 14.))
     };
-    let tile = panel().child(kit::kicker(tr!("Your week")));
+    let tile = panel().when(!big, |d| d.gap(u(2.))).child(kit::kicker(tr!("Your week")));
     if sum(&days) < 60. {
         return tile.child(div().flex_1()).child(muted(tr!("Nothing played or watched yet"), 14.).whitespace_normal());
     }
@@ -543,7 +543,9 @@ impl Render for HomeView {
             }
         }
         // Until the first reading is in there is nothing to say, not even "nothing".
-        let tiles = if self.shown.is_some() { self.tiles() } else { Vec::new() };
+        let mut tiles = if self.shown.is_some() { self.tiles() } else { Vec::new() };
+        // The focused one grows over its neighbours: it is drawn last.
+        tiles.sort_by_key(|placed| placed.tile == self.focus);
         let mut mosaic = Vec::with_capacity(tiles.len());
         for placed in tiles {
             let span = |cells: usize, size: f32| cells as f32 * size + (cells - 1) as f32 * GAP;
