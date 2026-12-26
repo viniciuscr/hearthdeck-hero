@@ -5,7 +5,7 @@ use gpui_kit::*;
 use heronite_data::console_theme::{TabSpec, WheelItems};
 use heronite_data::organize::release_year;
 use heronite_data::CollectionGame;
-use heronite_i18n::{tr, trn};
+use heronite_i18n::tr;
 
 use super::super::super::CollectionView;
 use super::super::hero::{clip, played_time};
@@ -100,7 +100,7 @@ fn wheel_pick(games: &[Entry], want: usize) -> Data {
     let mut platforms: Vec<(&str, usize)> = platforms.into_iter().filter(|(_, n)| *n < games.len()).collect();
     platforms.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
     let favourites = games.iter().filter(|g| g.favourite).count();
-    let mut filters = vec![(Filter::All, SharedString::from(tr!("All games")), games.len())];
+    let mut filters = vec![(Filter::All, SharedString::from(crate::fork::watch::words::all()), games.len())];
     filters.extend(platforms.into_iter().map(|(p, n)| (Filter::Platform(p.to_string()), SharedString::from(p.to_string()), n)));
     if favourites > 0 && favourites < games.len() {
         filters.push((Filter::Favourites, tr!("Favourites").into(), favourites));
@@ -167,7 +167,7 @@ impl CollectionView {
             .child(div().child(crate::ui::icon(Icon::ChevronLeft, u(22.), theme::text_muted())).on_pads([Pad::Left]))
             .child(kit::title(label.clone(), 22.))
             .child(div().child(crate::ui::icon(Icon::ChevronRight, u(22.), theme::text_muted())).on_pads([Pad::Right]))
-            .child(div().text_size(u(15.)).text_color(theme::text_muted()).child(trn!(*count, "{n} game", "{n} games")));
+            .child(div().text_size(u(15.)).text_color(theme::text_muted()).child(super::count_label(*count)));
 
         let handle = glide.handle().clone();
         let row_px = f32::from(u(ROW));

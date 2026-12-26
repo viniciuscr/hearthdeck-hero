@@ -370,7 +370,7 @@ fn theme_rows(cx: &Ctx) -> Vec<Row> {
 /// The line under the theme row: what it is, and whether it was changed.
 pub fn theme_note(p: &ConsolePrefs, data: &Data, edited: bool) -> String {
     let base = base_theme(p, data);
-    let text = base.as_ref().map(|b| crate::fork::watch::hub::description(data.space, b));
+    let text = base.as_ref().map(|b| crate::fork::watch::words::description(data.space, b));
     let text = text.map(|text| if text.is_empty() { String::new() } else { tr(text).to_string() });
     match (edited, text) {
         (true, Some(t)) if !t.is_empty() => tr!("Changed from the theme it started from. {description}", description = t),

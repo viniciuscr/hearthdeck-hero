@@ -127,7 +127,7 @@ const SEAMS: &[Seam] = &[
     Seam {
         file: "app/src/collection/console/tile.rs",
         register: &["F-019", "F-021"],
-        sites: &["crate::fork::watch::sources::dimmed", "crate::collection::Space::Watch"],
+        sites: &["crate::fork::watch::sources::dimmed", "crate::collection::Space::Watch", "sources::seen_part"],
         why: "a cover's grey state and its caption follow the space",
     },
     Seam {
@@ -145,8 +145,8 @@ const SEAMS: &[Seam] = &[
     Seam {
         file: "app/src/collection/console/layouts/carousel.rs",
         register: &["F-008", "F-019"],
-        sites: &["Fork-Seam: F-008", "crate::fork::watch::sources::dimmed"],
-        why: "the focused cover's caption says watched, and a title nothing can play stays grey",
+        sites: &["Fork-Seam: F-008", "crate::fork::watch::sources::dimmed", "self.watch_carousel("],
+        why: "the pills are Watch's own, the focused cover's caption says watched, and a title nothing can play stays grey",
     },
     Seam {
         file: "app/src/collection/console/layouts/dashboard.rs",
@@ -201,6 +201,12 @@ const SEAMS: &[Seam] = &[
         register: &["F-012", "F-010"],
         sites: &["Fork-Seam: F-012", "played_line(self.space, g, self.console_last_played(g).as_deref(), true)", "watch_facts::store_line"],
         why: "the film page's own line and its trailer hint",
+    },
+    Seam {
+        file: "app/src/collection/console/layouts/spotlight/row.rs",
+        register: &["F-008"],
+        sites: &["Fork-Seam: F-008", "self.watch_library_tile()"],
+        why: "the icon past the titles is My list in Watch, not All games",
     },
     Seam {
         file: "app/src/collection/console/layouts/spotlight/parts.rs",

@@ -114,7 +114,7 @@ impl CollectionView {
                     .px(u(34.))
                     .pt(u(28.))
                     .pb(u(16.))
-                    .child(kit::kicker(tr!("About this game")))
+                    .child(kit::kicker(crate::fork::watch::words::about()))
                     .child(kit::title(title.to_string(), 26.)),
             )
             .child(body);

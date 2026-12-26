@@ -185,6 +185,20 @@ pub fn watch_state(game: &CollectionGame) -> WatchState {
     state_from_extra(game.game.extra.as_ref(), game.playtime_minutes, game.last_played.is_some())
 }
 
+/// The share (0 to 1) of a title left part way that was seen: the film's, or the
+/// episode's a series was left in. `None` when there is nothing to draw.
+pub fn seen_part(game: &CollectionGame) -> Option<f32> {
+    part_of(watch_state(game))
+}
+
+/// Continue watching puts the next episode at its first moment: 1 % is not started.
+fn part_of(state: WatchState) -> Option<f32> {
+    match state {
+        WatchState::InProgress { percent: Some(percent @ 2..) } => Some(f32::from(percent.min(100)) / 100.),
+        _ => None,
+    }
+}
+
 /// [`watch_state`] over the record's extra and the two fields the library
 /// carries: the one place the projection's keys are read.
 fn state_from_extra(extra: Option<&serde_json::Value>, minutes: u64, last_played: bool) -> WatchState {
@@ -334,6 +348,9 @@ mod tests {
         // Stremio counts no minute for a film it only started: the position says
         // it was watched, and how far.
         assert_eq!(state_of(2_271_644, 6_628_768, false, 0, true), WatchState::InProgress { percent: Some(34) });
+        assert_eq!(part_of(state_of(2_271_644, 6_628_768, false, 0, true)), Some(0.34));
+        assert_eq!(part_of(state_of(1, 6_628_768, false, 0, true)), None, "the next episode has not started");
+        assert_eq!(part_of(WatchState::Watched), None);
         assert_eq!(state_of(0, 0, false, 0, true), WatchState::InProgress { percent: None }, "an old record's stamp is enough");
         assert_eq!(state_of(0, 0, false, 42, false), WatchState::InProgress { percent: None }, "its minutes are too");
         assert_eq!(state_of(0, 0, true, 0, false), WatchState::Watched, "the provider's flag is its word");

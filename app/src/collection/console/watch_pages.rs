@@ -10,6 +10,7 @@ use crate::collection::Space;
 use crate::console::list::Outcome;
 use crate::console::look;
 use crate::console::theme_rows::{self, Arg, Command, Host};
+use crate::fork::watch::my_list;
 use crate::fork::watch::pages::{self, Panel, Rails};
 
 impl CollectionView {
@@ -44,6 +45,24 @@ impl CollectionView {
             self.console.art_cur = None;
             self.console.art_layers = Default::default();
         }
+    }
+
+    /// What a layout's way into the whole library is in Watch, and how many it
+    /// holds: My list, or everything when that page is off. `None` in Games.
+    pub(super) fn watch_library_tile(&self) -> Option<(&'static str, String)> {
+        if self.space != Space::Watch {
+            return None;
+        }
+        let list = self.watch_lists().first().copied().filter(|_| look::theme().tabs.iter().any(|tab| tab.source == my_list::SOURCE));
+        Some(match list {
+            Some(list) => (tr!("My list"), my_list::count(self.console_games(list.source()).len())),
+            None => (tr!("All titles"), my_list::count(self.lib.as_ref().map_or(0, |lib| lib.games.len()))),
+        })
+    }
+
+    /// Opens what [`Self::watch_library_tile`] names; whether it was My list.
+    pub(super) fn watch_open_library(&mut self) -> bool {
+        self.space == Space::Watch && self.watch_lists().first().copied().is_some_and(|list| self.open_my_list(list.source()))
     }
 
     /// Applies a command of the panel; whether anything changed.

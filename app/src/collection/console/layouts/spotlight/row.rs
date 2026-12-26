@@ -246,7 +246,8 @@ impl CollectionView {
     pub(super) fn spotlight_name(&self, found: &[SharedString], i: usize) -> String {
         match found.get(i) {
             Some(key) => self.lib.as_ref().and_then(|l| l.get(key)).map_or(String::new(), |g| g.title.clone()),
-            None => tr!("All games").to_string(),
+            // Fork-Seam: F-008 — My list in Watch.
+            None => self.watch_library_tile().map_or(tr!("All games"), |(name, _)| name).to_string(),
         }
     }
 }

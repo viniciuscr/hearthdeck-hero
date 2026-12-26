@@ -274,8 +274,15 @@ impl CollectionView {
         div().relative().size_full().child(screen_col).child(info).into_any_element()
     }
 
+    /// The last tile's name and count.
+    fn xbox_mine(&self, total: usize) -> (&'static str, String) {
+        // Fork-Seam: F-008 — My list in Watch.
+        self.watch_library_tile().unwrap_or_else(|| (tr!("My games"), trn!(total, "{n} game", "{n} games")))
+    }
+
     /// The last tile of the row: the way into the whole library.
     fn xbox_mine_tile(&self, on: bool, sq: f32, total: usize) -> Div {
+        let (name, count) = self.xbox_mine(total);
         let content = div()
             .relative()
             .size_full()
@@ -287,8 +294,8 @@ impl CollectionView {
             .justify_center()
             .gap(u(8.))
             .child(crate::ui::icon(Icon::GridView, u(sq * 0.26), theme::text_primary()))
-            .child(div().text_size(u(17.)).font_weight(theme::W_BOLD).text_color(theme::text_primary()).child(tr!("My games")))
-            .child(div().text_size(u(12.)).text_color(theme::text_muted()).child(trn!(total, "{n} game", "{n} games")));
+            .child(div().text_size(u(17.)).font_weight(theme::W_BOLD).text_color(theme::text_primary()).child(name))
+            .child(div().text_size(u(12.)).text_color(theme::text_muted()).child(count));
         div().flex_none().relative().w(u(sq)).h(u(sq)).child(focus_frame("xbox-mine", on, sq, sq, content))
     }
 
@@ -296,11 +303,8 @@ impl CollectionView {
     fn xbox_info(&mut self, key: Option<&SharedString>, mine: bool, total: usize, window: &Window) -> AnyElement {
         let size = HeroSize { title: 44., logo: (440., 110.), ..HeroSize::default() };
         let (id, name, line) = if mine {
-            (
-                "xbox-info-mine".to_string(),
-                kit::title(tr!("My games"), size.title).into_any_element(),
-                Some(trn!(total, "{n} game", "{n} games")),
-            )
+            let (name, count) = self.xbox_mine(total);
+            ("xbox-info-mine".to_string(), kit::title(name, size.title).into_any_element(), Some(count))
         } else {
             let Some(g) = key.and_then(|k| self.lib.as_ref()?.get(k)).cloned() else { return div().into_any_element() };
             let line = look::theme().hero.facts.then(|| played_line(self.space, &g, self.console_last_played(&g).as_deref(), true));

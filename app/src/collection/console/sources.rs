@@ -460,6 +460,20 @@ impl CollectionView {
         shelves.first().map(|shelf| (shelf.title.clone(), shelf.total))
     }
 
+    /// The carousel's pills in Watch: of `source`'s titles, what Continue watching
+    /// lists (`started`, whether or not the home shows that row) or the favourites.
+    pub(super) fn watch_carousel(&self, source: &str, started: bool) -> Vec<SharedString> {
+        let games = self.console_games(source);
+        let here: std::collections::HashSet<&str> = games.iter().map(|game| game.key.as_str()).collect();
+        if started {
+            let all: Vec<&CollectionGame> = self.lib.iter().flat_map(|lib| lib.games.iter()).map(|game| &**game).collect();
+            let rail = continue_rail(self.watch_started(&all));
+            return rail.map_or_else(Vec::new, |rail| rail.keys.into_iter().filter(|key| here.contains(&**key)).collect());
+        }
+        let favourites = self.console_games(my_list::List::Favourites.source());
+        favourites.iter().filter(|game| here.contains(game.key.as_str())).map(|game| game.key.clone().into()).collect()
+    }
+
     /// The rows under a layout's main row: the one it already shows is left out.
     pub(super) fn shelves_under_lead(&self, source: &str) -> Vec<Shelf> {
         self.cached_shelves(source).iter().skip(usize::from(leads(self.space, source))).cloned().collect()

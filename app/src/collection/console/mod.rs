@@ -722,7 +722,7 @@ impl CollectionView {
 
     pub(super) fn console_search(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let current = self.console.search.clone();
-        let osk = cx.new(|_| Osk::new(tr!("Search games"), &current));
+        let osk = cx.new(|_| Osk::new(crate::fork::watch::words::search(), &current));
         let sub = cx.subscribe(&osk, |this, _, ev: &OskEvent, cx| {
             if let OskEvent::Done(text) = ev {
                 this.console.search = text.trim().to_string();
@@ -748,6 +748,12 @@ impl CollectionView {
     /// A / X on a cover (as the theme's `nav.aButton` says), Y search, the
     /// trailer, tabs, menu.
     pub(super) fn console_cover_hints(&self) -> Vec<Hint> {
+        // Fork-Seam: F-008 — a Watch page with no title has nothing to play.
+        if self.space == Space::Watch && self.selected.is_none() {
+            let mut h = vec![hint(Btn::Y, tr!("Search"))];
+            h.extend(self.console_tab_hints());
+            return h;
+        }
         let primary = match &self.selected {
             Some(k) => self.primary_hint(k),
             None => Some(tr!("Play")),

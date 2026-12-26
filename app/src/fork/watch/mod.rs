@@ -14,3 +14,4 @@ pub mod sources;
 pub mod space_theme;
 pub mod stats_page;
 pub mod theme_rows;
+pub mod words;

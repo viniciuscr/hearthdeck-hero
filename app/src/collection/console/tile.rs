@@ -81,6 +81,14 @@ impl CollectionView {
         self.game_extras.added.get(&g.key).is_some_and(|day| is_new(day))
     }
 
+    /// What [`seen_bar`] shows on `key`: only in Watch, and never without badges.
+    pub(super) fn console_seen_part(&self, key: &str) -> Option<f32> {
+        if self.space != crate::collection::Space::Watch || look::theme().tiles.badges == Badges::Off {
+            return None;
+        }
+        crate::fork::watch::sources::seen_part(self.lib.as_ref()?.get(key)?)
+    }
+
     pub(super) fn console_categories(&self, key: &str) -> Option<(CategoryStyle, Vec<CategoryBadge>)> {
         let a = theme::appearance();
         if !a.cover_categories {
@@ -194,6 +202,7 @@ impl CollectionView {
             new: all_badges && game.as_ref().is_some_and(|g| self.tile_is_new(g)),
             // What the game is, not a decoration: shown even with badges off.
             copies: self.console_copy_count(key),
+            seen: self.console_seen_part(key),
             title: title.clone(),
             top_r: !has_header,
             bottom_r: !has_bar,
@@ -282,6 +291,8 @@ struct TileArt {
     favourite: bool,
     new: bool,
     copies: usize,
+    /// How much of a film or an episode left part way was seen.
+    seen: Option<f32>,
     title: String,
     /// Round the art's top / bottom corners (no strip / bar on that side).
     top_r: bool,
@@ -400,6 +411,7 @@ impl TileArt {
                     .h(u(self.art_h * 0.36))
                     .child(img(l).size_full().object_fit(ObjectFit::Contain))
             }))
+            .children(self.seen.map(|part| seen_bar(part, bottom_lift)))
             .children(self.wide_title.clone().map(|name| {
                 round(
                     div()
@@ -423,6 +435,19 @@ impl TileArt {
             .when(self.favourite && !corner_taken, |d| d.child(favourite_badge(self.new)))
             .children(copies.filter(|_| moved_copies.is_none()).map(|n| copies_badge(n).absolute().top(u(8.)).right(u(8.))))
     }
+}
+
+/// How far a title left part way was seen, along the bottom of its picture.
+pub(super) fn seen_bar(part: f32, lift: f32) -> Div {
+    div()
+        .absolute()
+        .left(u(8.))
+        .right(u(8.))
+        .bottom(u(8. + lift))
+        .h(u(5.))
+        .rounded_full()
+        .bg(theme::black_a(0.6))
+        .child(div().h_full().w(relative(part.clamp(0.04, 1.))).rounded_full().bg(white()))
 }
 
 /// The colour an extension badge of `tone` is filled with.

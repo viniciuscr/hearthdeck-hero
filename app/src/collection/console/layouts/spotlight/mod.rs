@@ -904,13 +904,15 @@ impl CollectionView {
     /// What the "All games" icon opens, in place of a game's head.
     fn spotlight_all_games(&self, from: f32) -> AnyElement {
         let total = self.lib.as_ref().map_or(0, |l| l.games.len());
+        // Fork-Seam: F-008 — My list in Watch.
+        let library = self.watch_library_tile().unwrap_or_else(|| (tr!("All games"), trn!(total, "{n} game", "{n} games")));
         let (_, on) = row::icon_sizes(self.cover_aspect);
         let main = div()
             .flex()
             .flex_col()
             .gap(u(8.))
-            .child(kit::title(tr!("All games"), 54.))
-            .child(div().text_size(u(17.)).text_color(theme::text_muted()).child(trn!(total, "{n} game", "{n} games")))
+            .child(kit::title(library.0, 54.))
+            .child(div().text_size(u(17.)).text_color(theme::text_muted()).child(library.1))
             .child(kit::body_text(tr!("Press A to see them all.")));
         placed(row::row_height(on) + 40., motion::enter_from("spot-main-all", main.relative(), 300, 16. * from, 0., 0.25))
     }
@@ -1193,7 +1195,7 @@ impl CollectionView {
                 .chain(std::iter::once(&self.console.game.showcase))
                 .find_map(|n| n.about.as_ref().filter(|(k, _)| *k == shape.key).map(|(_, t)| t.clone()))
                 .unwrap_or_default();
-            left = left.child(section_title(tr!("About this game"))).child(
+            left = left.child(section_title(crate::fork::watch::words::about())).child(
                 div()
                     .text_size(u(page::ABOUT_SIZE))
                     .line_height(u(page::LINE_H))

@@ -493,12 +493,13 @@ impl CollectionView {
             )))
             .children(badges)
             .children(self.console_copies_corner(key).map(super::super::tile::copies_corner))
+            .children(self.console_seen_part(key).map(|part| super::super::tile::seen_bar(part, lift)))
             .children(game.map(|g| {
                 div()
                     .absolute()
                     .left(u(12.))
                     .right(u(12.))
-                    .bottom(u(10. + lift))
+                    .bottom(u(if self.console_seen_part(key).is_some() { 18. } else { 10. } + lift))
                     .flex()
                     .flex_col()
                     .child(div().truncate().text_size(u(15.)).font_weight(theme::W_BOLD).text_color(kit::strong()).child(g.title.clone()))
@@ -541,6 +542,7 @@ impl CollectionView {
             )))
             // No category overlay here: the copies always take the top-right.
             .children(self.console_copies_corner(key).map(|(n, _)| super::super::tile::copies_corner((n, false))))
+            .children(self.console_seen_part(key).map(|part| super::super::tile::seen_bar(part, 0.)))
             .child(
                 div()
                     .absolute()
@@ -664,13 +666,10 @@ impl CollectionView {
 
     fn dash_shortcut(&self, s: Shortcut) -> Div {
         let (icon, label, sub) = match s {
-            Shortcut::Library if self.space == Space::Watch => {
-                let n = self.watch_lists().first().map_or(0, |list| self.console_games(list.source()).len());
-                (Icon::GridView, tr!("My list"), Some(trn!(n, "{n} title", "{n} titles")))
-            }
             Shortcut::Library => {
                 let n = self.lib.as_ref().map_or(0, |l| l.games.len());
-                (Icon::GridView, tr!("Library"), Some(trn!(n, "{n} game", "{n} games")))
+                let (name, count) = self.watch_library_tile().unwrap_or_else(|| (tr!("Library"), trn!(n, "{n} game", "{n} games")));
+                (Icon::GridView, name, Some(count))
             }
             Shortcut::Stats => (Icon::BarChart, tr!("Statistics"), None),
             Shortcut::Emulators => (Icon::SportsEsports, tr!("Emulators"), None),
@@ -711,13 +710,6 @@ impl CollectionView {
             Id::Shortcut(Shortcut::Stores) => {
                 let page = self.pages.stores_page();
                 self.navigate(page, window, cx);
-            }
-            Id::Shortcut(Shortcut::Library) if self.space == Space::Watch => {
-                // My list can be off: everything there is, then.
-                let list = self.watch_lists().first().map(|list| list.source());
-                if !list.is_some_and(|list| self.open_my_list(list)) {
-                    self.console_open_library(window, cx);
-                }
             }
             Id::Shortcut(Shortcut::Library) => self.console_open_library(window, cx),
             _ => {}

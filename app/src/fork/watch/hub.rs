@@ -5,9 +5,9 @@ use std::collections::HashSet;
 
 use chrono::{Duration, NaiveDate};
 use gpui_kit::SharedString;
-use heronite_data::console_theme::{ConsoleTheme, DashboardWidgets};
+use heronite_data::console_theme::DashboardWidgets;
 use heronite_data::paths::AppPaths;
-use heronite_i18n::{n_, tr};
+use heronite_i18n::tr;
 
 use crate::collection::Space;
 
@@ -31,14 +31,6 @@ pub fn option_words(space: Space, id: &str) -> Option<(&'static str, &'static st
         "layouts.dashboard.shortcuts" => Some((tr!("Dashboard: shortcuts"), tr!("Open My list or Statistics."))),
         _ => None,
     }
-}
-
-/// What the picker says of `theme`.
-pub fn description(space: Space, theme: &ConsoleTheme) -> &str {
-    if space == Space::Watch && theme.id == "hub" {
-        return n_!("A dashboard first: what you watch, the week and a pick from your list; the menu always at hand.");
-    }
-    &theme.description
 }
 
 /// The mosaic's titles: the home's first row, then the rows under it, each title

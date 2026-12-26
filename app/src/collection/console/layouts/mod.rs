@@ -560,6 +560,10 @@ impl CollectionView {
 
     /// Opens the library: the first Grid tab, else the results grid.
     pub(super) fn console_open_library(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        // Fork-Seam: F-008 — Watch's is My list.
+        if self.watch_open_library() {
+            return;
+        }
         let (i, _) = self.filters_target();
         if i < look::theme().tabs.len() {
             self.console.tab = i;

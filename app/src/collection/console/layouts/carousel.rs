@@ -15,10 +15,12 @@ use super::super::sources::{by_title, keys};
 use super::super::tile;
 use super::grid::{jump_letter, letter_of};
 use crate::collection::data::played_ago;
+use crate::collection::Space;
 use crate::console::kit::{self, u};
 use crate::console::look;
 use crate::console::motion;
 use crate::console::pointer::{self, Clickable};
+use crate::console::themes::active_space;
 use crate::console::{hint, Btn, Hint, Pad};
 use crate::icons::Icon;
 use crate::theme;
@@ -26,10 +28,34 @@ use crate::theme;
 /// The pills by id (what `KeptFilters::carousel` keeps), and the order they show in.
 const FILTERS: [&str; 4] = [n_!("All"), n_!("Installed"), n_!("Favourites"), n_!("Playing")];
 const ORDER: [usize; 4] = [CAROUSEL_INSTALLED, 0, 2, 3];
+const WATCH_ORDER: [usize; 3] = [CAROUSEL_INSTALLED, 0, 2];
+
+/// The pills of the space. Fork-Seam: F-008 — nothing is installed or has a
+/// status in Watch: the first pill is what the person is watching.
+fn order() -> &'static [usize] {
+    match active_space() {
+        Space::Watch => &WATCH_ORDER,
+        Space::Games => &ORDER,
+    }
+}
+
+/// The pill's name in the space.
+fn pill_name(id: usize) -> &'static str {
+    if id == CAROUSEL_INSTALLED && active_space() == Space::Watch {
+        tr!("Continue watching")
+    } else {
+        tr(FILTERS[id])
+    }
+}
+
+/// `id` when the space has that pill, else its first.
+fn known(id: usize) -> usize {
+    order().iter().copied().find(|&x| x == id).unwrap_or(CAROUSEL_INSTALLED)
+}
 
 /// Where pill `id` shows in the row.
 fn place_of(id: usize) -> usize {
-    ORDER.iter().position(|&x| x == id).unwrap_or(0)
+    order().iter().position(|&x| x == id).unwrap_or(0)
 }
 
 pub(crate) fn pill_for(show: usize, favourites: bool) -> Option<usize> {
@@ -284,8 +310,8 @@ fn turn<E: IntoElement + 'static>(id: impl Into<ElementId>, el: E, target: f32, 
 }
 
 fn filter_pills(tab: usize, filter: usize, focused: bool) -> AnyElement {
-    let row = div().flex_none().flex().justify_center().gap(u(6.)).pt(u(6.)).children(ORDER.iter().enumerate().map(|(j, &id)| {
-        let label = FILTERS[id];
+    let row = div().flex_none().flex().justify_center().gap(u(6.)).pt(u(6.)).children(order().iter().enumerate().map(|(j, &id)| {
+        let label = pill_name(id);
         let (on, current) = (focused && id == filter, id == filter);
         // A click: ↑ to the pills, then ← → to this one.
         let mut pads = if focused { Vec::new() } else { vec![Pad::Up] };
@@ -296,7 +322,7 @@ fn filter_pills(tab: usize, filter: usize, focused: bool) -> AnyElement {
             .px(u(18.))
             .when(!on && current, |d| d.bg(kit::ink(0.14)).text_color(kit::strong()))
             .when(!current, |d| d.text_color(theme::text_muted()))
-            .child(div().text_size(u(15.)).font_weight(if current { theme::W_BOLD } else { theme::W_REGULAR }).child(tr(label)))
+            .child(div().text_size(u(15.)).font_weight(if current { theme::W_BOLD } else { theme::W_REGULAR }).child(label))
     }));
     motion::spring(SharedString::from(format!("cr-pills-{tab}")), row, motion::SOFT, focused, |d, k| d.opacity(0.62 + 0.38 * k))
 }
@@ -308,9 +334,9 @@ fn bar_pills(filter: usize, focused: bool) -> Div {
         .items_center()
         .gap(u(4.))
         .child(kit::glyph(Btn::LB).mr(u(10.)).on_pads([Pad::LB]))
-        .children(ORDER.iter().enumerate().map(|(j, &id)| {
+        .children(order().iter().enumerate().map(|(j, &id)| {
             let on = id == filter;
-            let label = tr(FILTERS[id]);
+            let label = pill_name(id);
             let pill = div().relative().on_pads(pointer::along(at, j, Pad::LB, Pad::RB));
             motion::spring(SharedString::from(format!("cr-bar-pill-{id}")), pill, motion::SOFT, on, move |d, k| {
                 let k = k.clamp(0., 1.);
@@ -428,7 +454,7 @@ impl CollectionView {
             return None;
         }
         let nav = self.console.tab_navs.get(tab).map(|n| &n.carousel);
-        let filter = nav.map_or(CAROUSEL_INSTALLED, |n| n.filter.min(FILTERS.len() - 1));
+        let filter = nav.map_or(CAROUSEL_INSTALLED, |n| known(n.filter));
         Some(bar_pills(filter, nav.is_some_and(|n| n.pills)))
     }
 
@@ -459,6 +485,8 @@ impl CollectionView {
     /// The empty carousel: what the pill has none of, and LB / RB for the others.
     fn carousel_empty(&self, filter: usize) -> Div {
         let title = match filter {
+            0 if self.space == Space::Watch => tr!("Nothing here yet"),
+            CAROUSEL_INSTALLED if self.space == Space::Watch => tr!("Nothing to continue"),
             0 => tr!("No games yet"),
             CAROUSEL_INSTALLED => tr!("No installed games"),
             2 => tr!("No favourites yet"),
@@ -507,7 +535,7 @@ impl CollectionView {
     pub(super) fn move_carousel_pill(&mut self, tab: usize, spec: &TabSpec, pill: usize) {
         let (filter, index) = {
             let nav = &self.tab_nav(tab).carousel;
-            (nav.filter.min(FILTERS.len() - 1), nav.index)
+            (known(nav.filter), nav.index)
         };
         if filter == pill {
             return;
@@ -522,6 +550,9 @@ impl CollectionView {
     /// the order the covers were drawn in while the library reloads, so a
     /// catalogue page landing appends instead of turning the carousel.
     fn carousel_keys(&mut self, tab: usize, spec: &TabSpec, filter: usize) -> Vec<SharedString> {
+        if self.space == Space::Watch && filter != 0 {
+            return self.watch_carousel(&spec.source, filter == CAROUSEL_INSTALLED);
+        }
         let Some(lib) = self.lib.as_ref() else { return Vec::new() };
         let playing = |g: &CollectionGame| {
             self.playing.contains_key(&g.app_name)
@@ -566,7 +597,7 @@ impl CollectionView {
 
     pub(super) fn render_carousel(&mut self, tab: usize, spec: &TabSpec, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = look::theme();
-        let filter = self.tab_nav(tab).carousel.filter.min(FILTERS.len() - 1);
+        let filter = known(self.tab_nav(tab).carousel.filter);
         let all = self.carousel_keys(tab, spec, filter);
         let n = all.len();
         let loaded = self.lib.is_some();
@@ -881,7 +912,7 @@ impl CollectionView {
 
     pub(super) fn carousel_pad(&mut self, tab: usize, spec: &TabSpec, pad: Pad, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let theme = look::theme();
-        let filter = self.tab_nav(tab).carousel.filter.min(FILTERS.len() - 1);
+        let filter = known(self.tab_nav(tab).carousel.filter);
         let all = self.carousel_keys(tab, spec, filter);
         let n = all.len();
         let loaded = self.lib.is_some();
@@ -893,10 +924,10 @@ impl CollectionView {
         // A new filter: the focused game stays when it passes it.
         let next_filter = match pad {
             Pad::Left | Pad::Right if pills => {
-                Some(ORDER[(place_of(filter) as isize + pad.dir()).clamp(0, ORDER.len() as isize - 1) as usize])
+                Some(order()[(place_of(filter) as isize + pad.dir()).clamp(0, order().len() as isize - 1) as usize])
             }
             // With a single tab the bumpers have nothing else to do.
-            Pad::LB | Pad::RB if theme.tabs.len() < 2 => Some(ORDER[super::step(place_of(filter), ORDER.len(), pad.dir(), true)]),
+            Pad::LB | Pad::RB if theme.tabs.len() < 2 => Some(order()[super::step(place_of(filter), order().len(), pad.dir(), true)]),
             _ => None,
         };
         if let Some(next) = next_filter {
