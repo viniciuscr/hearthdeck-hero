@@ -283,7 +283,7 @@ impl CollectionView {
 
     pub(super) fn layout_top_filters(&self) -> Option<Div> {
         let (tab, spec) = self.console_shown_tab();
-        (spec.layout == Layout::Carousel && !self.console.results).then(|| self.carousel_bar_pills(tab)).flatten()
+        (spec.layout == Layout::Carousel && !self.console.results).then(|| self.carousel_bar_pills(tab, &spec)).flatten()
     }
 
     pub(super) fn layout_wheel_row(&self) -> bool {

@@ -83,7 +83,8 @@ pub(super) fn filters_own_list(layout: Layout) -> bool {
 impl CollectionView {
     pub(super) fn filters_target(&self) -> (usize, TabSpec) {
         let (tab, spec) = self.console_tab_spec();
-        if filters_own_list(spec.layout) {
+        // Fork-Seam: F-008 — and My list's carousel, which its grid's filters rule.
+        if filters_own_list(spec.layout) || (spec.layout == Layout::Carousel && self.is_my_list(&spec)) {
             return (tab, spec);
         }
         let theme = look::theme();
@@ -114,6 +115,7 @@ impl CollectionView {
         nav.toolbar = None;
         nav.restart = true;
         self.tab_nav(target).wheel.restart_list();
+        self.tab_nav(target).carousel.restart_list();
         if target >= look::theme().tabs.len() {
             self.console.results = true;
         } else if target != self.console.tab {

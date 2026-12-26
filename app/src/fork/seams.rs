@@ -145,7 +145,7 @@ const SEAMS: &[Seam] = &[
     Seam {
         file: "app/src/collection/console/layouts/carousel.rs",
         register: &["F-008", "F-019"],
-        sites: &["Fork-Seam: F-008", "crate::fork::watch::sources::dimmed", "self.watch_carousel("],
+        sites: &["Fork-Seam: F-008", "crate::fork::watch::sources::dimmed", "self.watch_carousel(", "self.is_my_list(spec)"],
         why: "the pills are Watch's own, the focused cover's caption says watched, and a title nothing can play stays grey",
     },
     Seam {

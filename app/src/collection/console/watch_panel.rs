@@ -25,12 +25,37 @@ use crate::theme;
 use crate::ui::icon;
 
 impl CollectionView {
+    /// Whether a tab is My list.
+    pub(super) fn is_my_list(&self, spec: &TabSpec) -> bool {
+        self.space == Space::Watch && spec.source == my_list::SOURCE
+    }
+
     /// The list My list shows on `tab`; `None` for any other tab.
     pub(super) fn my_list_games(&self, tab: usize, spec: &TabSpec) -> Option<Vec<Arc<CollectionGame>>> {
-        (self.space == Space::Watch && spec.source == my_list::SOURCE).then(|| {
+        self.is_my_list(spec).then(|| {
             let list = self.console.tab_navs.get(tab).map_or(0, |nav| nav.grid.filters.list);
             self.console_games(self.watch_list_at(list).source())
         })
+    }
+
+    /// What narrows the titles of `tab` beside its list: the search, the type, the
+    /// genre and the provider, as a layout with no filter bar names them.
+    pub(super) fn watch_narrowed(&self, tab: usize) -> Vec<SharedString> {
+        let search = self.console.search.trim();
+        let mut by: Vec<SharedString> = (!search.is_empty()).then(|| format!("\u{201c}{search}\u{201d}").into()).into_iter().collect();
+        if let Some(filters) = self.console.tab_navs.get(tab).map(|nav| &nav.grid.filters) {
+            by.extend((filters.kind > 0).then(|| watch_kind_label(filters.kind)));
+            by.extend(filters.genre.iter().chain(&filters.provider).map(|value| value.clone().into()));
+        }
+        by
+    }
+
+    /// Takes all of that off; the list and its order stay.
+    pub(super) fn watch_widen(&mut self, tab: usize) {
+        self.console.search.clear();
+        let filters = &mut self.tab_nav(tab).grid.filters;
+        (filters.kind, filters.genre, filters.provider) = (0, None, None);
+        self.tab_nav(tab).carousel.restart_list();
     }
 
     /// The lists My list offers, in the person's order.

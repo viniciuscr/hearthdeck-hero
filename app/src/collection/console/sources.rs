@@ -674,9 +674,10 @@ fn fxhash(s: &str) -> u64 {
 /// The kind of the Continue watching row.
 const CONTINUE: &str = "shelf:continue";
 
-/// Whether a tab is the Watch home, whose first row leads.
+/// Whether a tab is a Watch page of rows, whose first row leads: the home, and My
+/// list, where it is the first of the lists the person left on.
 fn leads(space: crate::collection::Space, source: &str) -> bool {
-    space == crate::collection::Space::Watch && source == "all"
+    space == crate::collection::Space::Watch && (source == "all" || source == my_list::SOURCE)
 }
 
 /// The Continue watching rail of `started` (each title with when), in its order;
@@ -773,11 +774,11 @@ mod tests {
     }
 
     #[test]
-    fn only_the_watch_home_hands_its_first_row_to_the_layout() {
+    fn only_a_watch_page_of_rows_hands_its_first_row_to_the_layout() {
         use crate::collection::Space;
         assert!(leads(Space::Watch, "all"));
         assert!(!leads(Space::Watch, "type:movie"), "a catalogue keeps its own order");
-        assert!(!leads(Space::Watch, "shelf"));
+        assert!(leads(Space::Watch, my_list::SOURCE), "every list at once would bring back the ones turned off");
         assert!(!leads(Space::Games, "all"), "games go on with the last played");
     }
 

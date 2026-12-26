@@ -72,7 +72,10 @@ sorts by `Popular | Rating | Newest | Title`, so the rail is called **Popular**.
 > is **My list** (it was "Shelf"; the source is still `shelf`), right after Home:
 > a **grid**, with the list (Watchlist, Favourites, Watched), the media type, the
 > order, the genre and the provider as its filters, and the search. It has **no**
-> Continue watching. The rules are in `app/src/fork/watch/my_list.rs`. A saved
+> Continue watching. The page keeps the lists chosen in Customize, and their
+> order, **in every layout**: Carousel has them as its pills, over the same
+> search, order and filters as the grid; a layout of rows has one row per list,
+> the first of them as its main row. The rules are in `app/src/fork/watch/my_list.rs`. A saved
 > theme takes the new names, layout and order once (`watchHomeTabs` in
 > `console-watch.json`), and only for tabs still carrying the space's own old
 > names. Where §2 and §6 say otherwise, this holds.
