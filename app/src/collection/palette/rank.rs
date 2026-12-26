@@ -462,7 +462,7 @@ mod tests {
         let e = corpus();
         let r = search(&e, "", Filter::All, &[]);
         assert_eq!(captions(&r), ["Recently played", "Go to"]);
-        assert_eq!(titles(&e, &r)[..4], ["Control", "Wine Quest", "Cyberpunk 2077", "Collection"]);
+        assert_eq!(titles(&e, &r)[..4], ["Control", "Wine Quest", "Cyberpunk 2077", "Games"]);
         assert_eq!(r.groups[1].items.len(), 17);
     }
 
@@ -482,10 +482,10 @@ mod tests {
     fn recent_items_rank_first_inside_their_tier() {
         let e = corpus();
         let pos = |t: &[String], s: &str| t.iter().position(|x| x == s).unwrap();
-        let plain = titles(&e, &search(&e, "co", Filter::All, &[]));
-        assert!(pos(&plain, "Collection") < pos(&plain, "Console mode"), "{plain:?}");
-        let boosted = titles(&e, &search(&e, "co", Filter::All, &["act:console".into()]));
-        assert!(pos(&boosted, "Console mode") < pos(&boosted, "Collection"), "{boosted:?}");
+        let plain = titles(&e, &search(&e, "st", Filter::All, &[]));
+        assert!(pos(&plain, "Steam") < pos(&plain, "Statistics"), "{plain:?}");
+        let boosted = titles(&e, &search(&e, "st", Filter::All, &["go:Statistics".into()]));
+        assert!(pos(&boosted, "Statistics") < pos(&boosted, "Steam"), "{boosted:?}");
     }
 
     #[test]

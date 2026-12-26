@@ -715,7 +715,7 @@ mod tests {
         let tabs =
             plan(&[], Page::Steam, &[Route::Stats, Route::Settings], &m, &ExtSnapshot::default(), &none(), Hidden::default(), everywhere);
         assert_eq!(pages(&tabs), [Page::Collection, Page::Statistics, Page::Settings, Page::Downloads]);
-        assert_eq!(tabs[0].label, "Collection");
+        assert_eq!(tabs[0].label, "Games");
         assert_eq!(tabs[1].label, "Statistics", "the theme's tab has the page's own title");
         assert_eq!(tabs[3].label, "Queue", "the first to name a page gives its label");
     }

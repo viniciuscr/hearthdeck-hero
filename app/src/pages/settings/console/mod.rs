@@ -42,7 +42,7 @@ const GROUPS: [(&str, &[CSec]); 8] = [
             CSec::Defaults(HSection::Sandbox),
         ],
     ),
-    (n_!("Collection"), &[CSec::Rows(Section::Library), CSec::Rows(Section::Metadata)]),
+    (n_!("My games"), &[CSec::Rows(Section::Library), CSec::Rows(Section::Metadata)]),
     // Fork-Seam: F-008 — Watch's sections, absent upstream.
     (
         n_!("Watch"),

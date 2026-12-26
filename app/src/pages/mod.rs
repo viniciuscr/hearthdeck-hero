@@ -57,7 +57,8 @@ pub enum Page {
 impl Page {
     pub fn title(self) -> &'static str {
         match self {
-            Page::Collection => tr!("Collection"),
+            // Fork-Seam: F-034 — one space of two here, named by what is in it.
+            Page::Collection => tr!("Games"),
             Page::Downloads => tr!("Downloads"),
             Page::WineManager => tr!("Wine Manager"),
             Page::Epic => tr!("Epic Games"),
@@ -81,7 +82,7 @@ impl Page {
 
     pub fn icon(self) -> Icon {
         match self {
-            Page::Collection => Icon::GridView,
+            Page::Collection => Icon::SportsEsports,
             Page::Downloads => Icon::Download,
             Page::WineManager => Icon::WineBar,
             Page::Epic => Icon::BrandEpicGames,
@@ -94,7 +95,8 @@ impl Page {
             Page::Ea => Icon::BrandEa,
             Page::Ubisoft => Icon::BrandUbisoft,
             Page::Rockstar => Icon::BrandRockstar,
-            Page::Emulators => Icon::SportsEsports,
+            // The pad is the games' (F-034); this is the emulators' icon in the groups and the filters.
+            Page::Emulators => Icon::Memory,
             Page::Recomps => Icon::DeveloperBoard,
             Page::Software => Icon::Build,
             Page::Statistics => Icon::BarChart,

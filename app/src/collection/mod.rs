@@ -396,7 +396,7 @@ pub struct CollectionView {
 impl CollectionView {
     pub fn space_title(&self) -> &'static str {
         match self.space {
-            Space::Games => heronite_i18n::tr!("Collection"),
+            Space::Games => heronite_i18n::tr!("Games"),
             Space::Watch => heronite_i18n::tr!("Watch"),
         }
     }

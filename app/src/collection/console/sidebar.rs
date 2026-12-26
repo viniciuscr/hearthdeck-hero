@@ -67,7 +67,7 @@ impl Item {
     fn icon(&self) -> Icon {
         match self {
             Item::Go(p) => p.icon(),
-            Item::Space(Space::Games) => Icon::GridView,
+            Item::Space(Space::Games) => Icon::SportsEsports,
             Item::Space(Space::Watch) => Icon::Videocam,
             Item::Stores => Icon::Storefront,
             Item::AddGame => Icon::Add,

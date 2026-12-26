@@ -55,7 +55,7 @@ impl Section {
             &[Section::General, Section::Appearance, Section::QuickLauncher, Section::ConsoleMode, Section::Controls, Section::Extensions],
         ),
         (crate::fork::watch::settings::watch_registration::GROUP.0, crate::fork::watch::settings::watch_registration::GROUP.1),
-        (n_!("Collection"), &[Section::Library, Section::Metadata, Section::Achievements, Section::Launchers]),
+        (n_!("My games"), &[Section::Library, Section::Metadata, Section::Achievements, Section::Launchers]),
         (n_!("Games"), &[Section::GameDefaults, Section::Downloads, Section::Mods]),
         (n_!("While playing"), &[Section::Overlay, Section::Screenshots, Section::MangoHud]),
         (n_!("Data"), &[Section::Storage, Section::Backups, Section::Saves, Section::Cloud]),

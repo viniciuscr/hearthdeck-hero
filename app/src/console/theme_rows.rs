@@ -609,7 +609,7 @@ fn accent_rows(cx: &Ctx) -> Vec<Row> {
 
 pub fn menu_item_name(item: &str) -> &'static str {
     match item {
-        "collection" => tr!("Collection"),
+        "collection" => tr!("Games"),
         "downloads" => tr!("Downloads"),
         "wine-manager" => tr!("Wine Manager"),
         "stores" => crate::pages::stores::title(),
