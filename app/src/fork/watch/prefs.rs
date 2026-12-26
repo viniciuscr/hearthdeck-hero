@@ -193,6 +193,10 @@ fn name_the_unnamed(prefs: &mut ConsolePrefs) {
     if prefs.theme.id == UNNAMED {
         name_as_own(&mut prefs.theme);
     }
+    // It was upstream's base as it is: what ours says otherwise since reaches it.
+    let mut base = presets::classic();
+    name_as_own(&mut base);
+    prefs.extra.insert(THEME_BASE.into(), look_of(&present(base.normalized(), Space::Watch)));
 }
 
 /// The theme a fresh Watch starts from.
@@ -399,6 +403,7 @@ mod tests {
         let same = load(&app);
         assert_eq!(same.based_on, OWN);
         assert!(!edited(&same));
+        assert_eq!(same.theme.hero.fact_style, FactStyle::Chips, "what ours does differently reaches it");
 
         old.theme.nav.wrap = !old.theme.nav.wrap;
         save(&app, &old).unwrap();
