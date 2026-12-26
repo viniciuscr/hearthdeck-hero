@@ -399,7 +399,8 @@ impl CollectionView {
         // Movies, Series and Anime as rows are the home's, with that page's titles
         // alone, and then all of them.
         if self.space == crate::collection::Space::Watch && source.starts_with("type:") {
-            let mut rows = self.watch_home_rails(&games);
+            let own = self.page_titles(lib, source);
+            let mut rows = self.watch_home_rails(&own.iter().map(|game| game.as_ref()).collect::<Vec<_>>());
             let mut all = shelf(EVERY.to_owned(), tr!("All titles").to_owned(), games);
             all.keys = self.drawn_shelf(source, EVERY, all.keys);
             rows.extend((!all.keys.is_empty()).then_some(all));
@@ -478,10 +479,29 @@ impl CollectionView {
                 .any(|shelf| shelf.kind.as_ref() == CONTINUE && shelf.keys.iter().any(|kept| kept.as_ref() == key))
     }
 
+    /// The library's titles that belong on a Watch page, for what the person watches
+    /// and keeps: a page of one type browses a catalogue a part at a time, and a film
+    /// left half-way is not on it until its part is loaded.
+    fn page_titles(&self, lib: &Arc<Library>, source: &str) -> Vec<Arc<CollectionGame>> {
+        use crate::fork::watch::sources::{id, kind};
+        let Some(page) = source.strip_prefix("type:") else { return self.source_copies(lib, source) };
+        let mut titles = self.source_copies(lib, "all");
+        titles.retain(|game| {
+            // Anime is not a kind of its own: an anime database's id says so, or its feed.
+            let anime = heronite_watch::types::AnimeIds::of_id(id(game)).is_some();
+            match page {
+                "anime" => anime || self.watch.catalog.visible(page, id(game)),
+                _ => !anime && kind(game) == page,
+            }
+        });
+        titles
+    }
+
     /// The carousel's pills in Watch: of `source`'s titles, what Continue watching
     /// lists (`started`, whether or not the home shows that row) or the favourites.
     pub(super) fn watch_carousel(&self, source: &str, started: bool) -> Vec<SharedString> {
-        let games = self.console_games(source);
+        let Some(lib) = self.lib.as_ref() else { return Vec::new() };
+        let games = self.page_titles(lib, source);
         let here: std::collections::HashSet<&str> = games.iter().map(|game| game.key.as_str()).collect();
         if started {
             let all: Vec<&CollectionGame> = self.lib.iter().flat_map(|lib| lib.games.iter()).map(|game| &**game).collect();

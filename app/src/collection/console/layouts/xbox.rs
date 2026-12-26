@@ -135,7 +135,7 @@ impl CollectionView {
 
     pub(super) fn render_xbox(&mut self, tab: usize, spec: &TabSpec, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (games, recent) = self.xbox_row(tab, spec);
-        if games.is_empty() {
+        if games.is_empty() && recent.is_empty() {
             return super::no_games();
         }
         let theme = look::theme();
@@ -323,7 +323,7 @@ impl CollectionView {
 
     pub(super) fn xbox_pad(&mut self, tab: usize, spec: &TabSpec, pad: Pad, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let (games, recent) = self.xbox_row(tab, spec);
-        if games.is_empty() {
+        if games.is_empty() && recent.is_empty() {
             return false;
         }
         let shelves = if look::theme().layouts.xbox_groups { self.shelves_under_lead(&spec.source) } else { Vec::new() };

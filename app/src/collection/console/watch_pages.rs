@@ -43,7 +43,15 @@ impl CollectionView {
     /// An empty home shows no title's art: the last one would stay behind the
     /// words, and it can be a game's. The person's own picture stays.
     pub(super) fn watch_clear_empty_home(&mut self, cx: &mut Context<Self>) {
-        if self.watch_home_empty() {
+        let (_, spec) = self.console_tab_spec();
+        let rows = !matches!(spec.layout, Layout::Grid | Layout::Wheel | Layout::Carousel);
+        let empty_page = rows
+            && self.space == Space::Watch
+            && !self.console.results
+            && spec.source.starts_with("type:")
+            && self.lib.is_some()
+            && self.console_shelves(&spec.source).is_empty();
+        if self.watch_home_empty() || empty_page {
             self.watch_clear_art(cx);
         }
     }
