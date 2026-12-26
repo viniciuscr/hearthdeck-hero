@@ -9,7 +9,7 @@ use heronite_i18n::{tr, trn};
 use heronite_watch::stats::{Recap, Span};
 
 use super::desktop::{axis_label, day_part_icon, day_part_name, day_part_range, nice_axis, series_color, weekday};
-use super::WatchStatsPage;
+use super::{Recency, WatchStatsPage};
 use crate::console::kit::{self, u};
 use crate::icons::Icon;
 use crate::theme;

@@ -8,7 +8,7 @@ use heronite_data::stats::{fmt_hours_short, fmt_secs, group_thousands, month_nam
 use heronite_i18n::{n_, tr, trn, weekday_name, weekday_short};
 use heronite_watch::stats::{Recap, Span, TitleRow, TOP_TITLES};
 
-use super::{window_label, TitleArt, WatchStatsPage};
+use super::{window_label, Recency, TitleArt, WatchStatsPage};
 use crate::icons::Icon;
 use crate::pages::page_close;
 use crate::theme;
