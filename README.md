@@ -52,6 +52,10 @@ The two projects want different things:
 
 Your library from Steam, Epic Games, GOG, Amazon Games and itch.io, with Windows games through Wine and Proton. The setup also installs RetroArch with cores for the classic systems, Dolphin for GameCube and Wii, and PCSX2 for PlayStation 2.
 
+### 🏠 Home
+
+The TV turns on to one screen with everything on it: the games and episodes to go on with, new episodes of the series you follow, the weather, and the time you played and watched this week. Each part can be turned off.
+
 ### 🎬 Watch
 
 Films, series and anime have their own space beside the games, with the same covers, the same controls and the same feel.

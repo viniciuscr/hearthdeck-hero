@@ -1360,6 +1360,11 @@ impl CollectionView {
         self.watch.playback.opening = Some(id.to_owned());
     }
 
+    /// Whether a title is still on its way to its page.
+    pub(super) fn watch_is_opening(&self) -> bool {
+        self.watch.playback.opening.is_some()
+    }
+
     /// The title a rail's card opened, once: the page takes it and turns.
     pub(super) fn watch_take_opening(&mut self) -> Option<String> {
         self.watch.playback.opening.take()

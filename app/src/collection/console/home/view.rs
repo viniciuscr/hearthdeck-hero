@@ -1,0 +1,638 @@
+//! Home's picture: the clock, and a mosaic of what to go on with, the new episodes,
+//! the weather, the week and the two spaces.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::{Local, NaiveDate};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use heronite_data::paths::AppPaths;
+use heronite_data::{CollectionGame, DataPaths, Library};
+use heronite_home::settings::{self, Part, Settings};
+use heronite_home::tiles::{plan, Contents, Placed, Tile, COLS, ROWS};
+use heronite_home::weather::{self, degrees, Place, Report, Sky};
+use heronite_i18n::tr;
+use heronite_watch::types::Title;
+
+use super::super::layouts::body_width;
+use super::super::tile::{focus_frame, seen_bar};
+use super::data::{self, Card, Shown, Week};
+use super::options::Options;
+use crate::collection::Space;
+use crate::console::kit::{self, u};
+use crate::console::pointer;
+use crate::console::spatial::{nearest, Dir, Rect};
+use crate::console::{look, Pad};
+use crate::icons::Icon;
+use crate::services::widgets::Covers;
+use crate::theme;
+use crate::ui::icon;
+
+/// The bar with the clock, the margins, and the room the hints float in, design px.
+pub(super) const TOP: f32 = 92.;
+pub(super) const SIDE: f32 = 46.;
+const BOTTOM: f32 = 66.;
+const GAP: f32 = 14.;
+/// The most new episodes shown; the rest wait among what to go on with.
+const NEW: usize = 4;
+/// How often the clock is drawn, and what is due looked at.
+const TICK: Duration = Duration::from_secs(15);
+/// How long until the sources are asked about the followed series again, and the
+/// weather after an answer or a failure.
+const FOLLOW_AGAIN: Duration = Duration::from_secs(10 * 60);
+
+/// What a press on Home asks the console for.
+pub(super) enum HomeEvent {
+    /// A game's key, and the button: the theme says which of the two plays.
+    Game(SharedString, Pad),
+    /// A title's Watch id.
+    Title(String),
+    /// Off Continue watching.
+    Remove(Box<Title>),
+    Space(Space),
+    Statistics,
+    /// The city to start the keyboard with.
+    AskPlace(String),
+}
+
+/// What the tiles were read from: another one reads them again.
+type Stamp = (usize, heronite_watch::stats::Version, NaiveDate);
+
+pub(super) struct HomeView {
+    app: AppPaths,
+    pub(super) settings: Settings,
+    lib: Option<Arc<Library>>,
+    games: Vec<Arc<CollectionGame>>,
+    shown: Option<Shown>,
+    /// The cards of each kind, by place in `shown`.
+    going: Vec<usize>,
+    new: Vec<usize>,
+    stamp: Option<Stamp>,
+    loading: bool,
+    followed_at: Option<Instant>,
+    weather: Option<Report>,
+    weather_fresh: bool,
+    weather_at: Option<Instant>,
+    covers: Covers,
+    /// The last art behind the tiles: it stays while the next one loads.
+    behind: Option<ImageSource>,
+    focus: Tile,
+    pub(super) options: Option<Options>,
+}
+
+impl EventEmitter<HomeEvent> for HomeView {}
+
+impl HomeView {
+    pub(super) fn new(data: DataPaths, app: AppPaths, cx: &mut Context<Self>) -> Self {
+        let covers = Covers::new(&data, &app, cx, |this: &mut Self| &mut this.covers);
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(TICK).await;
+            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                break;
+            }
+        })
+        .detach();
+        let mut this = Self {
+            settings: settings::read(&app),
+            app,
+            lib: None,
+            games: Vec::new(),
+            shown: None,
+            going: Vec::new(),
+            new: Vec::new(),
+            stamp: None,
+            loading: false,
+            followed_at: None,
+            weather: None,
+            weather_fresh: false,
+            weather_at: None,
+            covers,
+            behind: None,
+            focus: Tile::Continue(0),
+            options: None,
+        };
+        this.read_weather();
+        this
+    }
+
+    pub(super) fn library(&self) -> Option<&Arc<Library>> {
+        self.lib.as_ref()
+    }
+
+    /// The games' library was loaded, with the last played of it.
+    pub(super) fn give(&mut self, lib: Arc<Library>, games: Vec<Arc<CollectionGame>>, cx: &mut Context<Self>) {
+        self.covers.library_changed();
+        (self.lib, self.games) = (Some(lib), games);
+        cx.notify();
+    }
+
+    /// Reads the tiles again though nothing they are read from says so.
+    pub(super) fn look_again(&mut self, cx: &mut Context<Self>) {
+        self.stamp = None;
+        cx.notify();
+    }
+
+    /// Starts whatever is due. Cheap when nothing is: two `stat`s and a few clocks.
+    fn ensure(&mut self, cx: &mut Context<Self>) {
+        let Some(lib) = self.lib.clone() else { return };
+        let stamp = (Arc::as_ptr(&lib) as usize, heronite_watch::stats::version(&self.app), Local::now().date_naive());
+        if !self.loading && self.stamp != Some(stamp) {
+            self.stamp = Some(stamp);
+            self.loading = true;
+            let (app, games) = (self.app.clone(), self.games.clone());
+            cx.spawn(async move |this, cx| {
+                let shown = cx.background_spawn(async move { data::load(&app, &lib, &games, stamp.2) }).await;
+                this.update(cx, |this, cx| {
+                    this.loading = false;
+                    let on = this.focused_card().map(Card::id);
+                    this.shown = Some(shown);
+                    this.arrange(on);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        // The network last, once the tiles of this machine are drawn.
+        if self.shown.is_some() && heronite_watch::available() && due(self.followed_at) {
+            self.followed_at = Some(Instant::now());
+            let app = self.app.clone();
+            cx.spawn(async move |this, cx| {
+                if cx.background_spawn(async move { heronite_watch::next_up::refresh_followed(&app) }).await {
+                    this.update(cx, |this, cx| this.look_again(cx)).ok();
+                }
+            })
+            .detach();
+        }
+        self.ensure_weather(cx);
+    }
+
+    fn read_weather(&mut self) {
+        let kept = self.settings.place.as_ref().and_then(|place| weather::kept(&self.app, place));
+        self.weather_fresh = kept.as_ref().is_some_and(|(_, fresh)| *fresh);
+        self.weather = kept.map(|(report, _)| report);
+    }
+
+    fn ensure_weather(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.on(Part::Weather) || !due(self.weather_at) {
+            return;
+        }
+        let Some(place) = self.settings.place.clone() else { return };
+        self.weather_at = Some(Instant::now());
+        self.read_weather();
+        if self.weather_fresh {
+            return;
+        }
+        let app = self.app.clone();
+        cx.spawn(async move |this, cx| {
+            let asked = place.clone();
+            let report = cx.background_spawn(async move { weather::refresh(&app, &asked) }).await;
+            this.update(cx, |this, cx| match report {
+                Ok(report) if this.settings.place.as_ref() == Some(&place) => {
+                    this.weather = Some(report);
+                    cx.notify();
+                }
+                Ok(_) => {}
+                Err(error) => log::warn!("home: the weather: {error:#}"),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The person picked where they live.
+    pub(super) fn go_to(&mut self, place: Place) {
+        self.settings.place = Some(place);
+        (self.weather, self.weather_at) = (None, None);
+        self.keep_settings();
+    }
+
+    pub(super) fn keep_settings(&mut self) {
+        if let Err(error) = settings::write(&self.app, &self.settings) {
+            log::warn!("home: saving the options: {error:#}");
+        }
+        let on = self.focused_card().map(Card::id);
+        self.arrange(on);
+    }
+
+    /// Sorts the cards into tiles. The focus stays on the card called `on`.
+    fn arrange(&mut self, on: Option<String>) {
+        let cards = self.shown.as_ref().map_or(&[][..], |shown| shown.cards.as_slice());
+        (self.going, self.new) = sorted(cards, &self.settings);
+        let place = |list: &[usize]| list.iter().position(|at| Some(cards[*at].id()) == on);
+        let followed = place(&self.going).map(Tile::Continue).or_else(|| place(&self.new).map(Tile::New));
+        if let Some(tile) = followed.filter(|_| on.is_some()) {
+            self.focus = tile;
+        }
+        let tiles = self.tiles();
+        if !tiles.iter().any(|placed| placed.tile == self.focus) {
+            self.focus = tiles[0].tile;
+        }
+    }
+
+    fn tiles(&self) -> Vec<Placed> {
+        plan(Contents {
+            going: self.going.len(),
+            new: self.new.len(),
+            weather: self.settings.on(Part::Weather),
+            week: self.settings.on(Part::Week),
+            watch: heronite_watch::available(),
+        })
+    }
+
+    fn card(&self, tile: Tile) -> Option<&Card> {
+        let at = match tile {
+            Tile::Continue(i) => self.going.get(i),
+            Tile::New(i) => self.new.get(i),
+            _ => None,
+        };
+        self.shown.as_ref()?.cards.get(*at?)
+    }
+
+    pub(super) fn focused_card(&self) -> Option<&Card> {
+        self.card(self.focus)
+    }
+
+    /// `false`: the console's to use (B, for the menu).
+    pub(super) fn pad(&mut self, pad: Pad, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        if self.options.is_some() {
+            self.options_pad(pad, cx);
+            return true;
+        }
+        if let Some(dir) = Dir::from_pad(pad) {
+            let tiles = self.tiles();
+            let rects: Vec<Rect> = tiles.iter().map(|t| Rect::new(t.col as f32, t.row as f32, t.cols as f32, t.rows as f32)).collect();
+            let from = tiles.iter().position(|placed| placed.tile == self.focus).unwrap_or(0);
+            self.focus = tiles[nearest(&rects, from, dir).unwrap_or(from)].tile;
+            return true;
+        }
+        match pad {
+            Pad::A | Pad::X => self.press(pad, cx),
+            Pad::Y => self.open_options(cx),
+            Pad::R3 => {
+                if let Some(title) = self.focused_card().and_then(|card| card.title.clone()) {
+                    cx.emit(HomeEvent::Remove(Box::new(title)));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn press(&mut self, pad: Pad, cx: &mut Context<Self>) {
+        // Nothing is drawn yet to press.
+        if self.shown.is_none() {
+            return;
+        }
+        let event = match (self.focus, self.focused_card()) {
+            (_, Some(card)) => match &card.title {
+                None => HomeEvent::Game(card.key.clone(), pad),
+                Some(title) if pad == Pad::A => HomeEvent::Title(title.key.id.as_str().to_owned()),
+                Some(_) => return,
+            },
+            _ if pad != Pad::A => return,
+            (Tile::Weather, _) if self.settings.place.is_none() => return self.ask_place(cx),
+            (Tile::Weather, _) => return self.open_options(cx),
+            (Tile::Week, _) => HomeEvent::Statistics,
+            (Tile::Watch, _) => HomeEvent::Space(Space::Watch),
+            _ => HomeEvent::Space(Space::Games),
+        };
+        cx.emit(event);
+    }
+
+    fn face(&self, placed: Placed, picture: Option<ImageSource>) -> Div {
+        let big = placed.rows > 1;
+        if let Some(card) = self.card(placed.tile) {
+            let word = match placed.tile {
+                Tile::New(_) => tr!("New episode"),
+                _ if card.space == Space::Watch => tr!("Continue watching"),
+                _ => tr!("Continue playing"),
+            };
+            return card_face(card, word, picture, big);
+        }
+        match placed.tile {
+            Tile::Weather => weather_face(self.settings.place.as_ref(), self.weather.as_ref(), self.settings.fahrenheit, big),
+            Tile::Week => week_face(self.shown.as_ref().map(|shown| shown.week).unwrap_or_default(), big),
+            Tile::Games => door(Icon::SportsEsports, tr!("Games")),
+            Tile::Watch => door(Icon::Videocam, tr!("Watch")),
+            _ => panel().items_center().justify_center().child(kit::empty(
+                Icon::Home,
+                tr!("Nothing started yet"),
+                tr!("What you play and watch shows up here, ready to go on with."),
+            )),
+        }
+    }
+}
+
+fn due(last: Option<Instant>) -> bool {
+    last.is_none_or(|at| at.elapsed() >= FOLLOW_AGAIN)
+}
+
+/// What to go on with and the new episodes, of `cards`, by place: each card once.
+fn sorted(cards: &[Card], settings: &Settings) -> (Vec<usize>, Vec<usize>) {
+    let mut new: Vec<usize> = (0..cards.len()).filter(|at| cards[*at].new.is_some() && settings.on(Part::NewEpisodes)).collect();
+    new.sort_by(|a, b| cards[*b].new.cmp(&cards[*a].new));
+    new.truncate(NEW);
+    let going = (0..cards.len()).filter(|at| settings.on(Part::Continue) && !new.contains(at)).collect();
+    (going, new)
+}
+
+fn panel() -> Div {
+    div().relative().size_full().p(u(18.)).rounded(u(look::tile_radius())).overflow_hidden().bg(kit::ink(0.08)).flex().flex_col().gap(u(6.))
+}
+
+fn muted(text: impl Into<SharedString>, size: f32) -> Div {
+    div().truncate().text_size(u(size)).text_color(theme::text_muted()).child(text.into())
+}
+
+fn door(ic: Icon, name: &str) -> Div {
+    panel()
+        .items_center()
+        .justify_center()
+        .gap(u(12.))
+        .child(icon(ic, u(54.), theme::text_primary()))
+        .child(kit::title(name.to_owned(), 24.))
+}
+
+fn card_face(card: &Card, word: &'static str, picture: Option<ImageSource>, big: bool) -> Div {
+    let round = u(look::tile_radius());
+    let ic = if card.space == Space::Watch { Icon::Videocam } else { Icon::SportsEsports };
+    let (name, line, pad) = if big { (36., 18., 24.) } else { (19., 14., 16.) };
+    let shade = linear_gradient(0., linear_color_stop(theme::black_a(0.88), 0.), linear_color_stop(theme::black_a(0.), 0.75));
+    let text = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .p(u(pad))
+        .when(card.seen.is_some(), |d| d.pb(u(pad + 8.)))
+        .flex()
+        .flex_col()
+        .gap(u(4.))
+        .text_color(white())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(u(7.))
+                .opacity(0.8)
+                .child(icon(ic, u(line + 2.), white()))
+                .child(div().truncate().text_size(u(line - 1.)).child(word)),
+        )
+        .child(
+            div()
+                .text_size(u(name))
+                .line_height(relative(1.15))
+                .font_weight(theme::W_BOLD)
+                .line_clamp(2)
+                .text_ellipsis()
+                .child(card.name.clone()),
+        )
+        .when(!card.line.is_empty(), |d| d.child(div().truncate().text_size(u(line)).opacity(0.8).child(card.line.clone())));
+    div()
+        .relative()
+        .size_full()
+        .rounded(round)
+        .overflow_hidden()
+        .bg(kit::ink(0.08))
+        .children(picture.map(|picture| img(picture).absolute().inset_0().size_full().object_fit(ObjectFit::Cover).rounded(round)))
+        .child(div().absolute().inset_0().rounded(round).bg(shade))
+        .child(text)
+        .children(card.seen.map(|part| seen_bar(part, 0.)))
+}
+
+fn sky_icon(sky: Sky, daylight: bool) -> &'static str {
+    match sky {
+        Sky::Clear if daylight => "icons/sun.svg",
+        Sky::Clear => "icons/moon.svg",
+        Sky::Partly => "icons/weather-partly.svg",
+        Sky::Cloudy => "icons/weather-cloudy.svg",
+        Sky::Fog => "icons/weather-fog.svg",
+        Sky::Rain => "icons/weather-rain.svg",
+        Sky::Snow => "icons/weather-snow.svg",
+        Sky::Storm => "icons/weather-storm.svg",
+    }
+}
+
+fn sky_name(sky: Sky) -> &'static str {
+    match sky {
+        Sky::Clear => tr!("Clear sky"),
+        Sky::Partly => tr!("Partly cloudy"),
+        Sky::Cloudy => tr!("Cloudy"),
+        Sky::Fog => tr!("Fog"),
+        Sky::Rain => tr!("Rain"),
+        Sky::Snow => tr!("Snow"),
+        Sky::Storm => tr!("Thunderstorm"),
+    }
+}
+
+fn sky(sky: Sky, daylight: bool, size: f32) -> Svg {
+    svg().path(sky_icon(sky, daylight)).size(u(size)).flex_none().text_color(theme::text_primary())
+}
+
+fn weather_face(place: Option<&Place>, report: Option<&Report>, fahrenheit: bool, big: bool) -> Div {
+    let Some(place) = place else {
+        return panel()
+            .child(kit::kicker(tr!("Weather")))
+            .child(div().flex_1())
+            .child(kit::title(tr!("Where are you?"), 20.))
+            .child(muted(tr!("Press A to name your city."), 14.).whitespace_normal());
+    };
+    let tile = panel().child(kit::kicker(&place.name));
+    let Some(report) = report else {
+        return tile.child(div().flex_1()).child(muted(tr!("No forecast yet"), 14.));
+    };
+    let reading = |celsius: f32| format!("{}\u{b0}", degrees(celsius, fahrenheit));
+    // A forecast kept from yesterday starts with a day that is over.
+    let today = Local::now().date_naive();
+    let days: Vec<_> = report.days.iter().filter(|day| day.date >= today).collect();
+    let now = div()
+        .flex()
+        .items_center()
+        .gap(u(14.))
+        .child(sky(report.sky, report.daylight, 50.))
+        .child(kit::title(reading(report.temperature), 46.));
+    let span = days.first().map(|day| muted(tr!("High {high}, low {low}", high = reading(day.high), low = reading(day.low)), 14.));
+    let next = days.iter().skip(1).take(3).filter(|_| big).map(|day| {
+        div()
+            .flex()
+            .items_center()
+            .gap(u(12.))
+            .child(sky(day.sky, true, 24.))
+            .child(div().flex_1().text_size(u(16.)).child(day.date.format("%A").to_string()))
+            .child(muted(format!("{} / {}", reading(day.high), reading(day.low)), 15.))
+    });
+    tile.child(div().flex_1())
+        .child(now)
+        .child(muted(sky_name(report.sky), 16.))
+        .children(span)
+        .when(big, |d| d.child(div().flex_1()))
+        .children(next)
+        .child(div().text_size(u(10.)).text_color(theme::text_dim()).child("Open-Meteo.com"))
+}
+
+fn week_face(week: Week, big: bool) -> Div {
+    let days: Vec<f64> = week.played.iter().zip(&week.watched).map(|(played, watched)| played + watched).collect();
+    let most = days.iter().copied().fold(1., f64::max);
+    let room = if big { 230. } else { 74. };
+    let games = Hsla::from(theme::console_focus());
+    let titles = kit::ink(0.38);
+    let bars = div().flex().items_end().gap(u(6.)).h(u(room)).children((0..7).map(|i| {
+        let part = |secs: f64| u((room * (secs / most) as f32).max(0.));
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .rounded(u(3.))
+            .overflow_hidden()
+            .min_h(u(4.))
+            .bg(kit::ink(0.12))
+            .child(div().h(part(week.watched[i])).bg(titles))
+            .child(div().h(part(week.played[i])).bg(games))
+    }));
+    let sum = |days: &[f64]| days.iter().sum::<f64>();
+    let of = |colour: Hsla, name: &'static str, days: &[f64]| {
+        div()
+            .flex()
+            .items_center()
+            .gap(u(8.))
+            .child(div().size(u(9.)).rounded_full().flex_none().bg(colour))
+            .child(muted(format!("{name} {}", heronite_data::stats::fmt_secs(sum(days))), 14.))
+    };
+    let tile = panel().child(kit::kicker(tr!("Your week")));
+    if sum(&days) < 60. {
+        return tile.child(div().flex_1()).child(muted(tr!("Nothing played or watched yet"), 14.).whitespace_normal());
+    }
+    tile.child(kit::title(heronite_data::stats::fmt_secs(sum(&days)), 28.))
+        .child(of(games, tr!("Games"), &week.played))
+        .child(of(titles, tr!("Watch"), &week.watched))
+        .child(div().flex_1())
+        .child(bars)
+}
+
+fn clock() -> Div {
+    let now = Local::now();
+    div()
+        .absolute()
+        .top_0()
+        .left(u(SIDE))
+        .h(u(TOP))
+        .flex()
+        .items_center()
+        .gap(u(18.))
+        .child(kit::title(now.format(heronite_i18n::time_pattern()).to_string(), 38.))
+        .child(muted(now.format("%A, %-d %B").to_string(), 18.))
+}
+
+impl Render for HomeView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.covers.drop_evicted(window);
+        self.ensure(cx);
+        let (vw, vh) = (body_width(window), f32::from(crate::ui::content_size(window).height) / kit::scale());
+        let cell_w = (vw - 2. * SIDE - GAP * (COLS - 1) as f32) / COLS as f32;
+        let cell_h = ((vh - TOP - BOTTOM - GAP * (ROWS - 1) as f32) / ROWS as f32).max(60.);
+        let scale = window.scale_factor();
+
+        if let Some(card) = self.focused_card() {
+            let (id, art) = (card.id(), card.art.clone());
+            let (w, h) = (vw * kit::scale(), vh * kit::scale());
+            if let Some(art) = self.covers.get_blurred(&id, &art, w, h, 30., 1.1) {
+                self.behind = Some(art);
+            }
+        }
+        // Until the first reading is in there is nothing to say, not even "nothing".
+        let tiles = if self.shown.is_some() { self.tiles() } else { Vec::new() };
+        let mut mosaic = Vec::with_capacity(tiles.len());
+        for placed in tiles {
+            let span = |cells: usize, size: f32| cells as f32 * size + (cells - 1) as f32 * GAP;
+            let (w, h) = (span(placed.cols, cell_w), span(placed.rows, cell_h));
+            let picture = self.card(placed.tile).map(|card| (card.id(), card.art.clone()));
+            let picture = picture.and_then(|(id, art)| self.covers.get_art(&id, &art, w * kit::scale(), h * kit::scale(), scale));
+            let tile = placed.tile;
+            let frame = focus_frame(SharedString::from(format!("home-{tile:?}")), tile == self.focus, w, h, self.face(placed, picture));
+            mosaic.push(
+                div()
+                    .absolute()
+                    .left(u(SIDE + placed.col as f32 * (cell_w + GAP)))
+                    .top(u(TOP + placed.row as f32 * (cell_h + GAP)))
+                    .w(u(w))
+                    .h(u(h))
+                    .on_mouse_move(cx.listener(move |this, _, window, cx| {
+                        if this.focus != tile && pointer::take_hover(window) {
+                            this.focus = tile;
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.focus = tile;
+                            this.press(Pad::A, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .child(frame),
+            );
+        }
+        let options = self.render_options(window);
+        div()
+            .relative()
+            .size_full()
+            .children(self.behind.clone().map(|art| img(art).absolute().inset_0().size_full().object_fit(ObjectFit::Cover)))
+            .child(div().absolute().inset_0().bg(kit::veil(0.62)))
+            .child(clock())
+            .children(mosaic)
+            .children(options)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // By name: gpui has a `test` of its own.
+    use super::{sorted, Card, Part, Settings, Sky, Space, NEW};
+
+    fn card(name: &str, new: Option<&str>) -> Card {
+        Card {
+            space: Space::Watch,
+            key: name.to_owned().into(),
+            name: name.to_owned().into(),
+            line: "".into(),
+            when: None,
+            new: new.map(str::to_owned),
+            seen: None,
+            art: Vec::new(),
+            title: None,
+        }
+    }
+
+    #[test]
+    fn a_title_is_on_home_once_and_the_newest_episode_leads() {
+        let cards = [card("a", Some("2026-12-20")), card("b", None), card("c", Some("2026-12-24"))];
+        let mut settings = Settings::default();
+        assert_eq!(sorted(&cards, &settings), (vec![1], vec![2, 0]));
+        settings.turn(Part::NewEpisodes, false);
+        assert_eq!(sorted(&cards, &settings), (vec![0, 1, 2], vec![]), "still something to go on with");
+        settings.turn(Part::NewEpisodes, true);
+        settings.turn(Part::Continue, false);
+        assert_eq!(sorted(&cards, &settings), (vec![], vec![2, 0]));
+    }
+
+    #[test]
+    fn the_new_episodes_there_is_no_room_for_are_not_lost() {
+        let cards: Vec<Card> = (10..17).map(|day| card(&day.to_string(), Some(&format!("2026-12-{day}")))).collect();
+        let (going, new) = sorted(&cards, &Settings::default());
+        assert_eq!((going.len(), new.len()), (cards.len() - NEW, NEW));
+    }
+
+    #[test]
+    fn every_sky_has_its_picture() {
+        for sky in [Sky::Clear, Sky::Partly, Sky::Cloudy, Sky::Fog, Sky::Rain, Sky::Snow, Sky::Storm] {
+            for daylight in [true, false] {
+                let path = super::sky_icon(sky, daylight);
+                assert!(crate::assets::Assets::get(path).is_some(), "{path}");
+            }
+        }
+    }
+}

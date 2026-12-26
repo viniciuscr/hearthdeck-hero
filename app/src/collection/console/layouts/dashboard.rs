@@ -163,7 +163,11 @@ pub(crate) struct Nav {
     downloads: Option<Subscription>,
 }
 
-fn week_secs<'a, Tz: TimeZone>(sessions: impl Iterator<Item = &'a LocalGameSession>, today: NaiveDate, tz: &Tz) -> [f64; 7] {
+pub(in crate::collection::console) fn week_secs<'a, Tz: TimeZone>(
+    sessions: impl Iterator<Item = &'a LocalGameSession>,
+    today: NaiveDate,
+    tz: &Tz,
+) -> [f64; 7] {
     let oldest = today - Duration::days(6);
     // The date in the text is at most a day off the local one: a cheap
     // test before parsing a long history.

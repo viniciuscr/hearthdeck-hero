@@ -1,0 +1,21 @@
+[package]
+name = "heronite-home"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The start screen's data: which tiles it has, where they go, and the weather"
+
+[dependencies]
+heronite-data = { path = "../data" }
+heronite-watch-core = { path = "../watch-core" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+url = { version = "2", features = ["serde"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

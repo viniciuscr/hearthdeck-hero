@@ -36,6 +36,7 @@ semver.workspace = true
 serde_json.workspace = true
 heronite-media = { path = "../crates/media" }
 heronite-watch = { path = "../crates/watch" }
+heronite-home = { path = "../crates/home" }
 heronite-mods = { path = "../crates/mods" }
 heronite-platform = { path = "../crates/platform" }
 fork-brand = { path = "../crates/fork-brand" }

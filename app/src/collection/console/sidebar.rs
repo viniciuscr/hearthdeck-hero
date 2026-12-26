@@ -22,6 +22,8 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum Item {
+    /// F-035: the start screen, over both spaces.
+    Home,
     Go(Page),
     /// Switches the Collection between games and movies.
     Space(Space),
@@ -50,6 +52,7 @@ impl Item {
 
     fn label(&self) -> SharedString {
         match self {
+            Item::Home => tr!("Home").into(),
             Item::Go(p) => p.title().into(),
             Item::Space(Space::Games) => tr!("Games").into(),
             Item::Space(Space::Watch) => tr!("Watch").into(),
@@ -66,6 +69,7 @@ impl Item {
 
     fn icon(&self) -> Icon {
         match self {
+            Item::Home => Icon::Home,
             Item::Go(p) => p.icon(),
             Item::Space(Space::Games) => Icon::SportsEsports,
             Item::Space(Space::Watch) => Icon::Videocam,
@@ -120,7 +124,7 @@ pub(super) fn items(ext_slots: &BTreeMap<String, ExtSlotPrefs>, show_extensions:
     let theme = crate::console::look::theme();
     // The space switcher is shell-level, not theme data: Collection and Watch
     // stay at the top of every theme.
-    let mut out: Vec<Item> = Vec::new();
+    let mut out: Vec<Item> = vec![Item::Home];
     if Page::Collection.available() {
         out.push(Item::Go(Page::Collection));
     }
@@ -266,6 +270,7 @@ impl CollectionView {
     pub(super) fn sidebar_current(&self, cx: &App) -> usize {
         let items = self.menu_items(cx);
         let wanted = match self.space {
+            _ if self.page == Page::Collection && self.console.screen == Screen::Home => Some(Item::Home),
             Space::Games => None,
             Space::Watch => Some(Item::Space(Space::Watch)),
         };
@@ -288,11 +293,16 @@ impl CollectionView {
         }
         if pad == Pad::A {
             self.console.sidebar = None;
+            self.forget_way_home(&items[cur]);
             match items[cur].clone() {
+                Item::Home => {
+                    self.open_home(window, cx);
+                    self.navigate(Page::Collection, window, cx);
+                }
                 Item::Go(Page::Collection) => {
                     self.set_space(Space::Games, cx);
                     self.navigate(Page::Collection, window, cx);
-                    if matches!(self.console.screen, Screen::Game(_)) {
+                    if self.console.screen != Screen::Tabs {
                         self.console.screen = Screen::Tabs;
                     }
                 }
@@ -306,6 +316,7 @@ impl CollectionView {
                     self.navigate(page, window, cx);
                 }
                 Item::AddGame => self.console_add_game(window, cx),
+                Item::Customize if self.on_home() => self.open_home_options(cx),
                 Item::Customize => self.open_console_customize(),
                 Item::Desktop => self.set_console(false, window, cx),
                 Item::Power => self.console_power_menu(cx),
@@ -659,7 +670,7 @@ mod tests {
         let items = items(&Default::default(), false);
         let add = items.iter().position(|i| *i == Item::AddGame).unwrap();
         let last = items.len() - 1;
-        assert_eq!(items[0], Item::Go(crate::pages::Page::Collection));
+        assert_eq!(items[..2], [Item::Home, Item::Go(crate::pages::Page::Collection)]);
         assert_eq!(items[last], Item::Power);
         assert_eq!(step(&items, add - 2, true), add);
         assert_eq!(step(&items, add, false), add - 2);

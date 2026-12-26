@@ -19,6 +19,7 @@ pub mod library;
 pub mod loopback;
 pub mod mal_sign_in;
 pub mod metadata;
+pub mod next_up;
 pub mod personal;
 pub mod playback;
 pub mod progress;

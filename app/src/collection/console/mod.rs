@@ -10,6 +10,7 @@ mod ext;
 mod filters;
 mod game;
 mod hero;
+mod home;
 pub(super) mod launch_screen;
 mod layouts;
 pub(super) mod now_playing;
@@ -51,6 +52,8 @@ pub(super) enum Screen {
     #[default]
     Tabs,
     Game(SharedString),
+    /// F-035: the start screen, over both spaces.
+    Home,
 }
 
 #[derive(Default)]
@@ -74,6 +77,7 @@ pub(super) struct ConsoleUi {
     pub overlay: Option<Overlay>,
     overlay_sub: Option<Subscription>,
     game: game::GameNav,
+    home: home::HomeUi,
     /// Search typed on the on-screen keyboard (the Grid filters by it).
     pub search: String,
     pub kept_filters: KeptFilters,
@@ -309,6 +313,7 @@ impl CollectionView {
         self.start_console_status(window, cx);
         self.show_console_hints(cx);
         self.console_controls_started(window, cx);
+        self.start_on_home(window, cx);
         cx.notify();
     }
 
@@ -591,6 +596,11 @@ impl CollectionView {
             self.sidebar_pad(pad, window, cx);
             return;
         }
+        // F-035: Home's own panel takes ☰ before the menu does.
+        if self.home_takes(pad, cx) {
+            self.home_pad(pad, cx);
+            return;
+        }
         if pad == Pad::Start {
             // An overlay of the page (the keyboard's Done) gets it first.
             if self.page != Page::Collection && self.pages.hook(self.page).is_some_and(|h| h.pad(pad, window, cx)) {
@@ -615,6 +625,13 @@ impl CollectionView {
         if let Screen::Game(key) = self.console.screen.clone() {
             if !self.game_pad(&key, pad, window, cx) && pad == Pad::B {
                 self.close_game_page();
+                self.back_to_home(window, cx);
+            }
+            return;
+        }
+        if self.console.screen == Screen::Home {
+            if !self.home_pad(pad, cx) && pad == Pad::B {
+                self.open_sidebar(cx);
             }
             return;
         }
@@ -819,6 +836,7 @@ impl CollectionView {
         }
         match &self.console.screen {
             Screen::Game(key) => self.game_hints(key),
+            Screen::Home => self.home_hints(cx),
             Screen::Tabs if self.watch_home_empty() => {
                 vec![hint(Btn::A, tr!("Choose rows")), hint(Btn::Bumpers, tr!("Tabs")), hint(Btn::Start, tr!("Menu"))]
             }
@@ -956,6 +974,7 @@ impl CollectionView {
         };
         // The Achievements screen of a game, full screen over the rest.
         let ach = !on_page && self.console.achievements.is_some();
+        let home = !on_page && !ach && self.console.screen == Screen::Home;
         let body: AnyElement = if on_page {
             match self.render_page_view() {
                 // Pages rise in.
@@ -972,6 +991,8 @@ impl CollectionView {
             self.render_console_achievements(window, cx)
         } else if let Some(key) = &game_key {
             self.render_console_game(key, window, cx)
+        } else if home {
+            self.render_home(window, cx)
         } else {
             let dir = std::mem::take(&mut self.console.tab_dir);
             // A catalogue tab in a layout that does not page (Series X, Cinema,
@@ -998,7 +1019,7 @@ impl CollectionView {
             )
         };
         self.sync_console_colour();
-        let keeps_tabs = !on_page && !ach && (game_key.is_none() || self.game_page_keeps_tabs());
+        let keeps_tabs = !on_page && !ach && !home && (game_key.is_none() || self.game_page_keeps_tabs());
         // The tabs take clicks only while LB / RB switch them.
         let tabs_input = self.tabs_in_focus() && !self.console.results;
         let blocked = |d: Div| if tabs_input { d } else { d.child(div().absolute().inset_0().occlude()) };
@@ -1016,7 +1037,8 @@ impl CollectionView {
         };
         let backdrop = self.render_console_backdrop(scrim, window, cx);
         let hints_on = self.hints_visible();
-        let float = ach || (!on_page && game_key.is_none() && layouts::hints_float(spec.layout));
+        // Home keeps its own room for them, so they never move it.
+        let float = ach || home || (!on_page && game_key.is_none() && layouts::hints_float(spec.layout));
         let hint_side = if !on_page && game_key.is_none() && !ach { self.layout_hint_side(window).unwrap_or(46.) } else { 46. };
         let hints = if hints_on || float { self.console_hints(cx) } else { Vec::new() };
         // The bar takes its room at the bottom; the panel sits over the corner.
@@ -1047,7 +1069,7 @@ impl CollectionView {
             .font_family(body_font)
             .text_color(theme::text_primary())
             .child(pointer::layer(self.wheel_axis()))
-            .child(backdrop)
+            .when(!home, |d| d.child(backdrop))
             .child(
                 div()
                     .absolute()

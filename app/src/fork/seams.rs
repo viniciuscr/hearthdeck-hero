@@ -52,8 +52,10 @@ const SEAMS: &[Seam] = &[
     },
     Seam {
         file: "app/src/collection/console/mod.rs",
-        register: &["F-012", "F-010", "F-016"],
+        register: &["F-012", "F-010", "F-016", "F-035"],
         sites: &[
+            "self.render_home(window, cx)",
+            "self.back_to_home(window, cx)",
             "mod watch_page;",
             "mod watch_panel;",
             "console_trailer_hint",

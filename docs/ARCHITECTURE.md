@@ -70,6 +70,7 @@ The Watch space's back end; [WATCH-CRATES.md](WATCH-CRATES.md) is the reference.
 | Crate | Role |
 |---|---|
 | `heronite-watch` | The facade: builds the provider, metadata and catalog registries, assembles the space's `Library` (last good on a provider failure), orchestrates playback and performs the single progress write after a session. |
+| `heronite-home` | Home, the start screen over both spaces ([HOME.md](HOME.md)): its options, the tile plan and the weather. |
 | `heronite-watch-core` | Item and stream types, the `WatchProvider` (browse, streams, resolve, progress), `WatchCatalogSource` (what there is to browse) and `WatchMetadataSource` (what a title is) contracts, with `Transport` and `Credentials` as injected ports, and the progress policy. |
 | `heronite-watch-addon` | The Stremio addon protocol (manifest, catalog, meta, stream) for every provider that is an addon. |
 | `heronite-watch-metadata` | The metadata sources (Cinemeta first) and their ordered registry. |

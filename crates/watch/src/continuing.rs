@@ -136,14 +136,14 @@ pub(crate) fn tell_accounts(app: &AppPaths) {
 /// When the title was last watched on this machine, on the account, or in another
 /// app a tracker hears from: one that files it as being watched again says so.
 /// A history filled in later is not watching, and moves nothing.
-fn last_watched(title: &Title, record: Option<&MovieProgress>) -> Option<DateTime<Utc>> {
+pub(crate) fn last_watched(title: &Title, record: Option<&MovieProgress>) -> Option<DateTime<Utc>> {
     let account = title.watched.as_ref().filter(|seen| account_later(record, seen)).and_then(|seen| seen.at);
     let elsewhere = record.and_then(MovieProgress::standing).filter(|fact| fact.standing == Standing::Watching).map(|fact| fact.since);
     record.and_then(MovieProgress::last_here).max(account).max(elsewhere)
 }
 
 /// How many seasons one pass asks the sources about.
-const ASKED_AT_ONCE: usize = 6;
+pub(crate) const ASKED_AT_ONCE: usize = 6;
 
 /// How long an answer that brought nothing (no source knows it, or none could be
 /// reached) stands before the season is asked about again.
@@ -208,7 +208,7 @@ pub fn bring_next_seasons(app: &AppPaths) -> Result<bool> {
 }
 
 /// Whether a season may be asked about, and that it is.
-fn ask_now(id: &str) -> bool {
+pub(crate) fn ask_now(id: &str) -> bool {
     let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
     if asked.get(id).is_some_and(|at| at.elapsed() < ASK_AGAIN) {
         return false;
@@ -256,7 +256,7 @@ fn details_of_card(app: &AppPaths, card: &Related) -> Option<TitleDetails> {
     crate::metadata::kept(app, &reference_of(card)?).map(|(details, _)| details)
 }
 
-fn details_of(app: &AppPaths, provider: &str, id: &str, kind: &str) -> Option<TitleDetails> {
+pub(crate) fn details_of(app: &AppPaths, provider: &str, id: &str, kind: &str) -> Option<TitleDetails> {
     crate::metadata::kept(app, &TitleRef::new(provider, id, kind)).map(|(details, _)| details)
 }
 
@@ -321,7 +321,7 @@ fn set_aside(record: Option<&MovieProgress>, seen: &Watched) -> bool {
 }
 
 /// The episode a series was left part-way through.
-fn stopped_in(record: &MovieProgress) -> Option<&str> {
+pub(crate) fn stopped_in(record: &MovieProgress) -> Option<&str> {
     let video = record.video_id.as_deref()?;
     let episode = record.episodes.get(video)?;
     record.spot(Some(video), episode.season, episode.number)?.resume_ms().map(|_| video)

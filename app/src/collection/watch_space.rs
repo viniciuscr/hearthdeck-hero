@@ -100,10 +100,12 @@ impl CollectionView {
         if self.lib.as_ref().is_some_and(|lib| self.watch.jobs.new_load(lib)) {
             self.watch_leave_games_fill(cx);
         }
-        if !matches!(self.space, Space::Watch) {
+        // Home shows what was watched too: the services are heard from there, and the
+        // sources' rails wait for the space that draws them.
+        if !matches!(self.space, Space::Watch) && !self.on_home() {
             return;
         }
-        if self.watch.jobs.rails_wanted() {
+        if matches!(self.space, Space::Watch) && self.watch.jobs.rails_wanted() {
             self.watch_refresh_rails(cx);
         }
         if self.watch.jobs.import_wanted() {
