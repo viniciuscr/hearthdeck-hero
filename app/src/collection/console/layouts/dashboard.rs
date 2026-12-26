@@ -220,7 +220,7 @@ fn in_backlog(lib: &Library, g: &CollectionGame) -> bool {
 }
 
 /// A number per game that changes every day, for the daily pick.
-fn daily_rank(key: &str, day: u64) -> u64 {
+pub(in crate::collection::console) fn daily_rank(key: &str, day: u64) -> u64 {
     key.bytes()
         .fold(0xcbf2_9ce4_8422_2325 ^ day.wrapping_mul(0x9e37_79b9_7f4a_7c15), |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }

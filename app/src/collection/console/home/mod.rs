@@ -69,6 +69,10 @@ impl CollectionView {
         cx.notify();
     }
 
+    pub(super) fn came_from_home(&self) -> bool {
+        self.console.home.back
+    }
+
     /// The page opened from Home was left.
     pub(super) fn back_to_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.console.home.back {
@@ -106,6 +110,7 @@ impl CollectionView {
             return hints;
         }
         let mut hints = match view.focused_card() {
+            Some(_) if view.on_pick() => vec![hint(Btn::A, tr!("Open")), hint(Btn::R3, tr!("Pick another"))],
             Some(card) if matches!(card.what, What::Game) => {
                 let play = self.primary_hint(&card.key).filter(|_| self.space == Space::Games);
                 let details_first = look::theme().nav.a_button == AButton::Details;
@@ -191,6 +196,10 @@ impl CollectionView {
             HomeEvent::Space(space) => {
                 self.set_space(*space, cx);
                 self.console.screen = Screen::Tabs;
+            }
+            HomeEvent::Youtube => {
+                self.open_youtube(window, cx);
+                self.console.home.back = true;
             }
             HomeEvent::Statistics => self.navigate(Page::Statistics, window, cx),
             HomeEvent::AskPlace(current) => self.home_ask_place(current, cx),

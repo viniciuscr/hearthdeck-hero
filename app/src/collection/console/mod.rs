@@ -644,7 +644,11 @@ impl CollectionView {
         }
         if self.console.screen == Screen::Youtube {
             if !self.youtube_pad(pad, cx) && pad == Pad::B {
-                self.open_sidebar(cx);
+                if self.came_from_home() {
+                    self.back_to_home(window, cx);
+                } else {
+                    self.open_sidebar(cx);
+                }
             }
             return;
         }

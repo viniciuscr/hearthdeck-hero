@@ -8,23 +8,31 @@ tab; it wears the Games theme's colours, corners and focus.
 
 A mosaic of 6 by 3 cells with no hole in it (`heronite_home::tiles::plan`):
 
-- **Continue** — the last games played and what Continue watching lists, mixed, the
-  last one first and big. A card says when a game was played, the episode a series goes
-  on with, or what is left of a film.
+- **The last thing done**, big: a game, or a film or series whether or not it is over
+  ("Last watched"). What is over is here only while nothing was done since.
+- **Continue** — beside it, the last games played and what Continue watching lists,
+  mixed, the last first. Two games at the most when there is anything else, so that they
+  do not fill the page. A card says when a game was played, the episode a series goes on
+  with, or what is left of a film.
+- **Your week** — the time played and watched on each of the last seven days, games and
+  titles side by side, each with what most of it went to.
+- **Weather** — of the city the person names. Nothing is asked, and nothing leaves the
+  machine, until there is one.
+- **Coming up** — the next episode of each series followed (watched in the last six
+  months, not dropped), up to thirty days ahead.
 - **New episodes** — of the series being watched, those whose next episode came out in
   the last two weeks and was not started. The title leaves Continue while it is here:
   nothing is on Home twice.
-- **New YouTube videos** — of the last week, one of each channel the account follows
-  ([YOUTUBE.md](YOUTUBE.md)). They share the new episodes' row. A video left half-way is
-  in Continue.
-- **Weather** — of the city the person names. Nothing is asked, and nothing leaves the
-  machine, until there is one.
-- **Your week** — the time played and watched on each of the last seven days.
+- **YouTube** — the new videos of the last week, one of each channel the account follows
+  ([YOUTUBE.md](YOUTUBE.md)); with none, the way into its page. They share the new
+  episodes' row. A video left half-way is in Continue.
+- **From your watchlist** — one title of it not started, another each day; R3 picks
+  another now.
 - **Games** and **Watch** — the ways in, always there.
 
-The first five turn off one by one (Y, or ☰ → Customize while on Home); their cells go
-to the tiles beside them. "Start on Home" is there too. The choices are in
-`home.json`.
+All but the last turn off one by one (Y, or ☰ → Customize while on Home); their cells go
+to the tiles beside them, as those of a tile with nothing to say do. "Start on Home" is
+there too. The choices are in `home.json`.
 
 ## Rules
 

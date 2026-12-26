@@ -18,7 +18,7 @@ use heronite_data::CollectionGame;
 use heronite_i18n::{tr, trn};
 
 // F-035: Home counts the week as the Dashboard does.
-pub(super) use dashboard::week_secs;
+pub(super) use dashboard::{daily_rank, week_secs};
 pub(super) use grid::{category_options, status_options, Filters, SHOW, SORT, WATCH_SORT};
 pub(super) use spotlight::{Host as SpotHost, Nav as SpotNav};
 

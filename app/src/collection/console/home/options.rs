@@ -34,7 +34,9 @@ fn part_label(part: Part) -> &'static str {
     match part {
         Part::Continue => tr!("Continue playing and watching"),
         Part::NewEpisodes => tr!("New episodes"),
-        Part::Videos => tr!("New YouTube videos"),
+        Part::Videos => tr!("YouTube"),
+        Part::Pick => tr!("From your watchlist"),
+        Part::Soon => tr!("Coming up"),
         Part::Week => tr!("Your week"),
         Part::Weather => tr!("Weather"),
     }

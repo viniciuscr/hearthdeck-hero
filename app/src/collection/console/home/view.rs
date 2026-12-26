@@ -1,5 +1,5 @@
-//! Home's picture: the clock, and a mosaic of what to go on with, the new episodes,
-//! the weather, the week and the two spaces.
+//! Home's picture: the clock, and a mosaic of the last thing done, what to go on with,
+//! what is new and to come, the week, the weather and the ways in.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -10,9 +10,10 @@ use gpui_kit::*;
 use heronite_data::paths::AppPaths;
 use heronite_data::{CollectionGame, DataPaths, Library};
 use heronite_home::settings::{self, Part, Settings};
-use heronite_home::tiles::{plan, Contents, Placed, Tile, COLS, ROWS};
+use heronite_home::tiles::{plan, Contents, Placed, Tile, BOTTOM as NEW, COLS, ROWS};
 use heronite_home::weather::{self, degrees, Place, Report, Sky};
 use heronite_i18n::tr;
+use heronite_watch::next_up::Coming;
 use heronite_watch::types::Title;
 use heronite_watch::youtube::{self, Video};
 
@@ -35,11 +36,8 @@ pub(super) const TOP: f32 = 92.;
 pub(super) const SIDE: f32 = 46.;
 const BOTTOM: f32 = 66.;
 const GAP: f32 = 14.;
-/// The most new episodes and videos shown; the other episodes wait among what to go on
-/// with, the other videos on the YouTube page.
-const NEW: usize = 4;
-/// The room kept for videos when there are as many new episodes.
-const NEW_VIDEOS: usize = 2;
+/// The most games beside the big tile, when there is something else to go on with.
+const GAMES_BESIDE: usize = 2;
 /// How often the clock is drawn, and what is due looked at.
 const TICK: Duration = Duration::from_secs(15);
 /// How long until the sources are asked about the followed series again, and the
@@ -57,6 +55,7 @@ pub(super) enum HomeEvent {
     /// Off Continue watching.
     Remove(Box<Title>),
     Space(Space),
+    Youtube,
     Statistics,
     /// The city to start the keyboard with.
     AskPlace(String),
@@ -84,6 +83,8 @@ pub(super) struct HomeView {
     /// The last art behind the tiles: it stays while the next one loads.
     behind: Option<ImageSource>,
     focus: Tile,
+    /// How many of the day's picks were passed over.
+    passed: usize,
     pub(super) options: Option<Options>,
 }
 
@@ -116,6 +117,7 @@ impl HomeView {
             covers,
             behind: None,
             focus: Tile::Continue(0),
+            passed: 0,
             options: None,
         };
         this.read_weather();
@@ -234,7 +236,7 @@ impl HomeView {
     /// Sorts the cards into tiles. The focus stays on the card called `on`.
     fn arrange(&mut self, on: Option<String>) {
         let cards = self.shown.as_ref().map_or(&[][..], |shown| shown.cards.as_slice());
-        (self.going, self.new) = sorted(cards, &self.settings);
+        (self.going, self.new) = sorted(cards, &self.settings, self.door(), self.picked().is_some());
         let place = |list: &[usize]| list.iter().position(|at| Some(cards[*at].id()) == on);
         let followed = place(&self.going).map(Tile::Continue).or_else(|| place(&self.new).map(Tile::New));
         if let Some(tile) = followed.filter(|_| on.is_some()) {
@@ -246,20 +248,40 @@ impl HomeView {
         }
     }
 
+    /// Whether YouTube has a tile even without a new video.
+    fn door(&self) -> bool {
+        self.settings.on(Part::Videos) && self.shown.as_ref().is_some_and(|shown| shown.youtube)
+    }
+
+    fn picked(&self) -> Option<&Card> {
+        let picks = &self.shown.as_ref().filter(|_| self.settings.on(Part::Pick))?.picks;
+        picks.get(self.passed % picks.len().max(1))
+    }
+
     fn tiles(&self) -> Vec<Placed> {
+        let cards = self.shown.as_ref().map_or(&[][..], |shown| shown.cards.as_slice());
         plan(Contents {
             going: self.going.len(),
             new: self.new.len(),
-            weather: self.settings.on(Part::Weather),
             week: self.settings.on(Part::Week),
+            weather: self.settings.on(Part::Weather),
+            soon: self.settings.on(Part::Soon) && self.shown.as_ref().is_some_and(|shown| !shown.soon.is_empty()),
+            youtube: self.door() && !self.new.iter().any(|at| matches!(cards[*at].what, What::Video(_))),
+            pick: self.picked().is_some(),
             watch: heronite_watch::available(),
         })
+    }
+
+    /// The day's pick has the focus: R3 passes it over.
+    pub(super) fn on_pick(&self) -> bool {
+        self.focus == Tile::Pick
     }
 
     fn card(&self, tile: Tile) -> Option<&Card> {
         let at = match tile {
             Tile::Continue(i) => self.going.get(i),
             Tile::New(i) => self.new.get(i),
+            Tile::Pick => return self.picked(),
             _ => None,
         };
         self.shown.as_ref()?.cards.get(*at?)
@@ -286,6 +308,7 @@ impl HomeView {
         match pad {
             Pad::A | Pad::X => self.press(pad, cx),
             Pad::Y => self.open_options(cx),
+            Pad::R3 if self.on_pick() => self.passed += 1,
             Pad::R3 => match self.focused_card().map(|card| card.what.clone()) {
                 Some(What::Title(title)) => cx.emit(HomeEvent::Remove(title)),
                 Some(What::Video(video)) => {
@@ -316,6 +339,11 @@ impl HomeView {
             (Tile::Weather, _) if self.settings.place.is_none() => return self.ask_place(cx),
             (Tile::Weather, _) => return self.open_options(cx),
             (Tile::Week, _) => HomeEvent::Statistics,
+            (Tile::Soon, _) => match self.shown.as_ref().and_then(|shown| shown.soon.first()) {
+                Some(next) => HomeEvent::Title(next.id.clone()),
+                None => return,
+            },
+            (Tile::Youtube, _) => HomeEvent::Youtube,
             (Tile::Watch, _) => HomeEvent::Space(Space::Watch),
             _ => HomeEvent::Space(Space::Games),
         };
@@ -328,6 +356,8 @@ impl HomeView {
             let word = match placed.tile {
                 Tile::New(_) if matches!(card.what, What::Video(_)) => tr!("New video"),
                 Tile::New(_) => tr!("New episode"),
+                Tile::Pick => tr!("From your watchlist"),
+                _ if card.done => tr!("Last watched"),
                 _ if card.space == Space::Watch => tr!("Continue watching"),
                 _ => tr!("Continue playing"),
             };
@@ -335,7 +365,16 @@ impl HomeView {
         }
         match placed.tile {
             Tile::Weather => weather_face(self.settings.place.as_ref(), self.weather.as_ref(), self.settings.fahrenheit, big),
-            Tile::Week => week_face(self.shown.as_ref().map(|shown| shown.week).unwrap_or_default(), big),
+            Tile::Week => {
+                let week = self.shown.as_ref().map(|shown| shown.week.clone()).unwrap_or_default();
+                if placed.cols > 1 {
+                    week_wide(&week)
+                } else {
+                    week_face(&week, big)
+                }
+            }
+            Tile::Soon => soon_face(self.shown.as_ref().map_or(&[][..], |shown| shown.soon.as_slice()), placed.cols > 1, big),
+            Tile::Youtube => door(Icon::BrandYouTube, "YouTube"),
             Tile::Games => door(Icon::SportsEsports, tr!("Games")),
             Tile::Watch => door(Icon::Videocam, tr!("Watch")),
             _ => panel().items_center().justify_center().child(kit::empty(
@@ -351,21 +390,34 @@ fn due(last: Option<Instant>) -> bool {
     last.is_none_or(|at| at.elapsed() >= FOLLOW_AGAIN)
 }
 
-/// What to go on with and the new episodes, of `cards`, by place: each card once.
-fn sorted(cards: &[Card], settings: &Settings) -> (Vec<usize>, Vec<usize>) {
+/// What to go on with and what is new, of `cards`, by place: each card once. The last
+/// thing done leads, a new episode of it or not. `youtube` has a tile when it has no new
+/// video, and `pick` is there: both take from the room for what is new.
+fn sorted(cards: &[Card], settings: &Settings, youtube: bool, pick: bool) -> (Vec<usize>, Vec<usize>) {
     let new_video = |at: usize| cards[at].new.is_some() && matches!(cards[at].what, What::Video(_));
+    let leads = |at: usize| at == 0 && cards[at].when.is_some() && settings.on(Part::Continue);
     let newest = |part: Part, videos: bool| {
-        let mut new: Vec<usize> =
-            (0..cards.len()).filter(|at| settings.on(part) && cards[*at].new.is_some() && new_video(*at) == videos).collect();
+        let mut new: Vec<usize> = (0..cards.len())
+            .filter(|at| settings.on(part) && cards[*at].new.is_some() && new_video(*at) == videos && !leads(*at))
+            .collect();
         new.sort_by(|a, b| cards[*b].new.cmp(&cards[*a].new));
         new
     };
     let (mut new, mut videos) = (newest(Part::NewEpisodes, false), newest(Part::Videos, true));
-    new.truncate(NEW - videos.len().min(NEW_VIDEOS));
-    videos.truncate(NEW - new.len());
+    let room = NEW - usize::from(pick) - usize::from(youtube && videos.is_empty());
+    new.truncate(room - videos.len().min(room / 2));
+    videos.truncate(room - new.len());
     new.append(&mut videos);
     // A video is gone on with only once it was started.
-    let going = (0..cards.len()).filter(|at| settings.on(Part::Continue) && !new.contains(at) && !new_video(*at)).collect();
+    let mut going: Vec<usize> = (0..cards.len()).filter(|at| settings.on(Part::Continue) && !new.contains(at) && !new_video(*at)).collect();
+    let game = |at: usize| matches!(cards[at].what, What::Game);
+    if let Some(lead) = going.first().copied().filter(|_| going.iter().any(|at| !game(*at))) {
+        let mut games = 0;
+        going.retain(|at| {
+            games += usize::from(*at != lead && game(*at));
+            *at == lead || !game(*at) || games <= GAMES_BESIDE
+        });
+    }
     (going, new)
 }
 
@@ -507,13 +559,19 @@ fn weather_face(place: Option<&Place>, report: Option<&Report>, fahrenheit: bool
         .child(div().text_size(u(10.)).text_color(theme::text_dim()).child("Open-Meteo.com"))
 }
 
-fn week_face(week: Week, big: bool) -> Div {
-    let days: Vec<f64> = week.played.iter().zip(&week.watched).map(|(played, watched)| played + watched).collect();
-    let most = days.iter().copied().fold(1., f64::max);
-    let room = if big { 230. } else { 40. };
-    let games = Hsla::from(theme::console_focus());
-    let titles = kit::ink(0.38);
-    let bars = div().flex().items_end().gap(u(6.)).h(u(room)).children((0..7).map(|i| {
+fn week_colours() -> (Hsla, Hsla) {
+    (theme::console_focus().into(), kit::ink(0.38))
+}
+
+fn total(days: &[f64]) -> f64 {
+    days.iter().sum()
+}
+
+/// A bar for each day, `room` high, the games' part under the titles'.
+fn week_bars(week: &Week, room: f32) -> Div {
+    let most = week.played.iter().zip(&week.watched).map(|(played, watched)| played + watched).fold(1., f64::max);
+    let (games, titles) = week_colours();
+    div().flex().items_end().gap(u(6.)).h(u(room)).children((0..7).map(|i| {
         let part = |secs: f64| u((room * (secs / most) as f32).max(0.));
         div()
             .flex_1()
@@ -525,25 +583,97 @@ fn week_face(week: Week, big: bool) -> Div {
             .bg(kit::ink(0.12))
             .child(div().h(part(week.watched[i])).bg(titles))
             .child(div().h(part(week.played[i])).bg(games))
-    }));
-    let sum = |days: &[f64]| days.iter().sum::<f64>();
+    }))
+}
+
+fn week_dot(colour: Hsla) -> Div {
+    div().size(u(9.)).rounded_full().flex_none().bg(colour)
+}
+
+fn week_empty() -> Div {
+    muted(tr!("Nothing played or watched yet"), 14.).whitespace_normal()
+}
+
+/// The week over two cells: the games and the titles side by side, each with its time
+/// and what most of it went to, then the days.
+fn week_wide(week: &Week) -> Div {
+    let tile = panel().child(kit::kicker(tr!("Your week")));
+    if total(&week.played) + total(&week.watched) < 60. {
+        return tile.child(div().flex_1()).child(week_empty());
+    }
+    let (games, titles) = week_colours();
+    let of = |colour: Hsla, name: &'static str, days: &[f64], most: &Option<String>| {
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(u(3.))
+            .child(div().flex().items_center().gap(u(8.)).child(week_dot(colour)).child(muted(name, 14.)))
+            .child(kit::title(heronite_data::stats::fmt_secs(total(days)), 26.))
+            .children(most.clone().map(|most| muted(most, 13.)))
+    };
+    tile.child(div().flex_1()).child(
+        div()
+            .flex()
+            .items_end()
+            .gap(u(14.))
+            .child(of(games, tr!("Games"), &week.played, &week.game))
+            .child(of(titles, tr!("Watch"), &week.watched, &week.title))
+            .child(week_bars(week, 74.).flex_1()),
+    )
+}
+
+/// The next episodes of the series followed.
+fn soon_face(soon: &[Coming], wide: bool, big: bool) -> Div {
+    let today = Local::now().date_naive();
+    let day = |day: NaiveDate| match (day - today).num_days() {
+        ..=0 => tr!("Today").to_owned(),
+        1 => tr!("Tomorrow").to_owned(),
+        2..=6 => day.format("%A").to_string(),
+        _ => day.format("%-d %b").to_string(),
+    };
+    let name = |next: &Coming| div().truncate().text_size(u(15.)).font_weight(theme::W_BOLD).child(next.name.clone());
+    let lines = soon
+        .iter()
+        .take(if big {
+            6
+        } else if wide {
+            3
+        } else {
+            2
+        })
+        .map(|next| {
+            let when = format!("{} \u{b7} {}", day(next.day), next.episode.code());
+            if wide {
+                div().flex().items_center().gap(u(12.)).child(name(next).flex_1().min_w_0()).child(muted(when, 14.).flex_none())
+            } else {
+                div().flex().flex_col().child(name(next)).child(muted(when, 13.))
+            }
+        });
+    panel().child(kit::kicker(tr!("Coming up"))).child(div().flex_1()).children(lines)
+}
+
+fn week_face(week: &Week, big: bool) -> Div {
+    let (games, titles) = week_colours();
     let of = |colour: Hsla, name: &'static str, days: &[f64]| {
         div()
             .flex()
             .items_center()
             .gap(u(8.))
-            .child(div().size(u(9.)).rounded_full().flex_none().bg(colour))
-            .child(muted(format!("{name} {}", heronite_data::stats::fmt_secs(sum(days))), 14.))
+            .child(week_dot(colour))
+            .child(muted(format!("{name} {}", heronite_data::stats::fmt_secs(total(days))), 14.))
     };
     let tile = panel().when(!big, |d| d.gap(u(2.))).child(kit::kicker(tr!("Your week")));
-    if sum(&days) < 60. {
-        return tile.child(div().flex_1()).child(muted(tr!("Nothing played or watched yet"), 14.).whitespace_normal());
+    let all = total(&week.played) + total(&week.watched);
+    if all < 60. {
+        return tile.child(div().flex_1()).child(week_empty());
     }
-    tile.child(kit::title(heronite_data::stats::fmt_secs(sum(&days)), 28.))
+    tile.child(kit::title(heronite_data::stats::fmt_secs(all), 28.))
         .child(of(games, tr!("Games"), &week.played))
         .child(of(titles, tr!("Watch"), &week.watched))
         .child(div().flex_1())
-        .child(bars)
+        .child(week_bars(week, if big { 230. } else { 40. }))
 }
 
 fn clock() -> Div {
@@ -638,6 +768,7 @@ mod tests {
             when: None,
             new: new.map(str::to_owned),
             seen: None,
+            done: false,
             art: Vec::new(),
             what: What::Game,
         }
@@ -664,31 +795,40 @@ mod tests {
         cards.extend(["a", "b", "c", "d"].map(|name| card(name, day)));
         cards.extend(["v", "w", "x"].map(|name| video(name, day)));
         let mut settings = Settings::default();
-        assert_eq!(sorted(&cards, &settings), (vec![0, 3, 4], vec![1, 2, 5, 6]));
+        assert_eq!(sorted(&cards, &settings, true, false), (vec![0, 3, 4], vec![1, 2, 5, 6]));
+        assert_eq!(sorted(&cards, &settings, true, true).1, [1, 2, 5], "the day's pick takes a place");
         settings.turn(Part::Videos, false);
-        assert_eq!(sorted(&cards, &settings), (vec![0], vec![1, 2, 3, 4]));
+        assert_eq!(sorted(&cards, &settings, false, false), (vec![0], vec![1, 2, 3, 4]));
         settings.turn(Part::Videos, true);
         settings.turn(Part::NewEpisodes, false);
-        assert_eq!(sorted(&cards, &settings), (vec![0, 1, 2, 3, 4], vec![5, 6, 7]));
+        assert_eq!(sorted(&cards, &settings, true, false), (vec![0, 1, 2], vec![5, 6, 7]), "two games beside the video");
     }
 
     #[test]
     fn a_title_is_on_home_once_and_the_newest_episode_leads() {
         let cards = [card("a", Some("2026-12-20")), card("b", None), card("c", Some("2026-12-24"))];
         let mut settings = Settings::default();
-        assert_eq!(sorted(&cards, &settings), (vec![1], vec![2, 0]));
+        assert_eq!(sorted(&cards, &settings, false, false), (vec![1], vec![2, 0]));
         settings.turn(Part::NewEpisodes, false);
-        assert_eq!(sorted(&cards, &settings), (vec![0, 1, 2], vec![]), "still something to go on with");
+        assert_eq!(sorted(&cards, &settings, false, false), (vec![0, 1, 2], vec![]), "still something to go on with");
         settings.turn(Part::NewEpisodes, true);
         settings.turn(Part::Continue, false);
-        assert_eq!(sorted(&cards, &settings), (vec![], vec![2, 0]));
+        assert_eq!(sorted(&cards, &settings, false, false), (vec![], vec![2, 0]));
     }
 
     #[test]
     fn the_new_episodes_there_is_no_room_for_are_not_lost() {
         let cards: Vec<Card> = (10..17).map(|day| card(&day.to_string(), Some(&format!("2026-12-{day}")))).collect();
-        let (going, new) = sorted(&cards, &Settings::default());
+        let (going, new) = sorted(&cards, &Settings::default(), false, false);
         assert_eq!((going.len(), new.len()), (cards.len() - NEW, NEW));
+        assert_eq!(sorted(&cards, &Settings::default(), true, true).1.len(), NEW - 2, "YouTube and the day's pick have theirs");
+    }
+
+    #[test]
+    fn the_last_thing_done_leads_though_its_next_episode_is_new() {
+        let mut cards = [card("a", Some("2026-12-24")), card("b", None)];
+        cards[0].when = Some(chrono::Utc::now());
+        assert_eq!(sorted(&cards, &Settings::default(), false, false), (vec![0, 1], vec![]));
     }
 
     #[test]

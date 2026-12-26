@@ -76,7 +76,12 @@ pub fn finished(app: &AppPaths, titles: &[Title]) -> HashSet<String> {
     titles.iter().filter(over).map(|title| title.key.id.as_str().to_owned()).collect()
 }
 
-fn is_over(title: &Title, record: Option<&MovieProgress>, details: impl FnOnce() -> Option<TitleDetails>, now: DateTime<Utc>) -> bool {
+pub(crate) fn is_over(
+    title: &Title,
+    record: Option<&MovieProgress>,
+    details: impl FnOnce() -> Option<TitleDetails>,
+    now: DateTime<Utc>,
+) -> bool {
     let account = title.watched.as_ref().filter(|seen| account_later(record, seen) && seen.position_ms > 0);
     if account.is_some_and(|seen| !ended(seen.position_ms, seen.duration_ms)) {
         return false;
