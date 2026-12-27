@@ -85,7 +85,7 @@ impl CollectionView {
     pub(super) fn filters_target(&self) -> (usize, TabSpec) {
         let (tab, spec) = self.console_tab_spec();
         // Fork-Seam: F-008 — and My list's carousel, which its grid's filters rule.
-        if filters_own_list(spec.layout) || (spec.layout == Layout::Carousel && self.is_my_list(&spec)) {
+        if filters_own_list(spec.layout) || (spec.layout == Layout::Carousel && self.is_my_list(&spec)) || self.on_video_search() {
             return (tab, spec);
         }
         let theme = look::theme();
@@ -96,7 +96,8 @@ impl CollectionView {
             let (after, source) = crate::fork::watch::pages::results_grid(&spec.source);
             return (theme.tabs.len() + after, TabSpec::new("", Layout::Grid, source));
         }
-        match theme.tabs.iter().position(|t| t.layout == Layout::Grid) {
+        // F-035: a search of YouTube is asked for on its own page.
+        match theme.tabs.iter().position(|t| t.layout == Layout::Grid && t.source != crate::fork::watch::videos::SEARCH) {
             Some(i) => (i, theme.tabs[i].clone()),
             // The tab's games, in a grid.
             None => (theme.tabs.len(), TabSpec { layout: Layout::Grid, ..spec }),
@@ -132,6 +133,9 @@ impl CollectionView {
 
     pub(super) fn filter_items(&self) -> Vec<Item> {
         // F-035: videos have the fields of Watch that say something of a video.
+        if self.on_video_search() {
+            return self.video_search_items();
+        }
         if self.space == Space::Youtube {
             let (target, spec) = self.filters_target();
             let mut items = vec![Item::Search];
@@ -211,6 +215,15 @@ impl CollectionView {
             _ => {}
         }
         let (target, spec) = self.filters_target();
+        // F-035: the rows of YouTube's search.
+        if let (Pad::A | Pad::Left | Pad::Right, Some((_, values, at))) = (pad, self.video_search_row(items[i])) {
+            if pad == Pad::A {
+                self.open_watch_pick(items[i], window, cx);
+            } else {
+                self.video_search_pick(items[i], layouts::step(at, values.len(), pad.dir(), false));
+            }
+            return true;
+        }
         // Fork-Seam: F-008 — a catalogue tab changes the feed, not the local
         // filter indices: the provider decides which catalogs, orders and
         // filters exist.
@@ -286,6 +299,7 @@ impl CollectionView {
         let before = (self.tab_nav(target).grid.filters.clone(), self.console.search.clone());
         if pad == Pad::X {
             self.console.search.clear();
+            self.video_search_reset_all();
         }
         let mut f = before.0.clone();
         // ◀ ▶ stop at the ends; A goes round.

@@ -24,10 +24,12 @@ pub use heronite_watch_youtube::auth::{DeviceCode, Step, SLOW_DOWN};
 pub use heronite_watch_youtube::{Channel, Video};
 pub use library::{library, video, ROOT};
 pub use picture::{other_pictures, picture};
+pub use search::{forget_recent, found, only_found, search, Found, Length, Order, Query, Uploaded};
 pub use seen::{mark, play, seen, started, Seen};
 
 mod library;
 mod picture;
+mod search;
 mod seen;
 
 /// How long a list stands before the account is asked again.
@@ -134,17 +136,17 @@ pub fn unseen<'a>(feed: &'a Feed, seen: &'a BTreeMap<String, Seen>) -> impl Iter
     feed.videos.iter().filter(|video| !seen.get(&video.id).is_some_and(|seen| seen.finished || seen.is_started()))
 }
 
-/// Which version of the list, and of what was watched, is on the disk.
+/// Which version of the list, of what was watched and of the last search is on the disk.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Version([Option<(SystemTime, u64)>; 2]);
+pub struct Version([Option<(SystemTime, u64)>; 3]);
 
-/// Their version now, by two `stat`s.
+/// Their version now, by three `stat`s.
 pub fn version(app: &AppPaths) -> Version {
     let of = |path: PathBuf| {
         let meta = std::fs::metadata(path).ok()?;
         Some((meta.modified().ok()?, meta.len()))
     };
-    Version([of(feed_path(app)), of(seen::path(app))])
+    Version([of(feed_path(app)), of(seen::path(app)), of(search::path(app))])
 }
 
 /// One question at a time: whoever waited finds the answer kept.

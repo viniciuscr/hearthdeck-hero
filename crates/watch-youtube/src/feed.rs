@@ -48,6 +48,9 @@ pub struct Video {
     pub seconds: Option<u64>,
     #[serde(default)]
     pub live: bool,
+    /// What is said of it, when a search found it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
 }
 
 impl Video {
@@ -196,6 +199,7 @@ fn video(entry: roxmltree::Node, channel: &Channel) -> Option<Video> {
         published,
         seconds: None,
         live: false,
+        about: String::new(),
     })
 }
 

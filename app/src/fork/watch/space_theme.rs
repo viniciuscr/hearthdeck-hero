@@ -151,7 +151,7 @@ fn watch_menu(theme: &mut ConsoleTheme) {
     }
 }
 
-/// What makes a theme YouTube's: a grid of everything to search and filter, its rows,
+/// What makes a theme YouTube's: a grid of everything to filter, a search of all of YouTube, its rows,
 /// and covers as wide as a video's picture.
 fn present_videos(theme: &mut ConsoleTheme) {
     if !theme.tabs.iter().any(|tab| tab.layout == Layout::Grid) {
@@ -162,6 +162,9 @@ fn present_videos(theme: &mut ConsoleTheme) {
         if tab.layout == Layout::Grid && tab.name == "Library" {
             tab.name = tr!("Videos").to_string();
         }
+    }
+    if theme.tabs.len() < MAX_TABS && !theme.tabs.iter().any(|tab| tab.source == videos::SEARCH) {
+        theme.tabs.push(TabSpec::new(tr!("Search"), Layout::Grid, videos::SEARCH));
     }
     // A theme made here has its own; one of games brings at most "Continue watching".
     if !theme.shelves.iter().any(|shelf| videos::is_own(&shelf.kind)) {

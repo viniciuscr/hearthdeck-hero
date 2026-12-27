@@ -110,6 +110,9 @@ impl CollectionView {
     /// A Watch grid with nothing in it: an empty list says how it fills, a
     /// filtered one that nothing matched.
     pub(super) fn watch_grid_empty(&self, tab: usize, spec: &TabSpec) -> AnyElement {
+        if self.on_video_search() {
+            return self.render_no_videos_found();
+        }
         if self.space == Space::Youtube {
             let empty = self.watch_tab_games(tab, spec).is_empty();
             let title = if empty { tr!("Nothing here yet") } else { tr!("No videos match") };
@@ -164,6 +167,21 @@ impl CollectionView {
         };
         let mut children: Vec<AnyElement> = vec![field];
         let mut places: Vec<(Item, usize)> = vec![(Item::Search, 0)];
+        // F-035: YouTube's search has rows of its own, and none of the others.
+        for item in items.iter().copied() {
+            let Some((name, values, at)) = self.video_search_row(item) else { continue };
+            let value = kit::choice_clickable(
+                values.get(at).cloned().unwrap_or_default(),
+                focus == item,
+                at > 0,
+                at + 1 < values.len(),
+                140.,
+                to(item, &[Pad::Left]),
+                to(item, &[Pad::Right]),
+            );
+            places.push((item, children.len()));
+            children.push(row(item, name.to_string(), Icon::GridView, value.into_any_element()).into_any_element());
+        }
         // Every row below is one `filter_items()` entry, so the panel draws what
         // the chip bar over the covers draws, in the same order.
         if items.contains(&Item::List) {
@@ -353,7 +371,9 @@ impl CollectionView {
         let f = self.tab_nav(target).grid.filters.clone();
         let catalog_kind = crate::collection::watch_catalog::feed_kind(&spec.source);
         let mut counts: Option<Vec<usize>> = None;
+        let own = self.video_search_row(item);
         let (title, values, current): (SharedString, Vec<SharedString>, usize) = match item {
+            _ if own.is_some() => own.unwrap_or_default(),
             Item::Genre => {
                 let genres = watch_sources::genres(&games);
                 let mut values: Vec<SharedString> = vec![any_genre().into()];
@@ -441,6 +461,9 @@ impl CollectionView {
     /// The value `index` of the list [`open_watch_pick`](Self::open_watch_pick)
     /// showed for `item`: applied to the tab at once.
     pub(super) fn pick_watch_value(&mut self, item: Item, index: usize, cx: &mut Context<Self>) {
+        if self.video_search_pick(item, index) {
+            return;
+        }
         let (target, spec) = self.filters_target();
         let catalog_kind = crate::collection::watch_catalog::feed_kind(&spec.source);
         match item {
@@ -546,6 +569,9 @@ impl CollectionView {
                     (tr!("Catalog").into(), value.unwrap_or_default())
                 }
                 Item::Filter(index) => {
+                    if let Some((name, values, at)) = self.video_search_row(item) {
+                        return (name, values.get(at).cloned().unwrap_or_default());
+                    }
                     let chosen = catalog_kind.and_then(|kind| {
                         let (_, descriptor) = self.watch_descriptor(kind)?;
                         let filter = descriptor.filters.get(index)?.clone();
@@ -566,6 +592,9 @@ impl CollectionView {
 
     /// X on a Watch chip: that row back to its "any", the rest untouched.
     pub(super) fn watch_chip_reset(&mut self, item: Item, cx: &mut Context<Self>) {
+        if self.video_search_reset(item) {
+            return;
+        }
         let (target, spec) = self.filters_target();
         let catalog_kind = crate::collection::watch_catalog::feed_kind(&spec.source);
         let before = self.tab_nav(target).grid.filters.clone();

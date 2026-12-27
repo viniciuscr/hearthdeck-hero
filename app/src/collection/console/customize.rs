@@ -119,6 +119,10 @@ impl CollectionView {
         if let Some(lib) = self.lib.as_ref() {
             let org = self.organize();
             state.data.facts = Facts::build(lib, &self.categories, &self.smart_groups, |g| org.platform(g));
+            // F-035: the channels followed, not the ones a search found.
+            if self.is_youtube() {
+                state.data.facts.genres = crate::fork::watch::sources::genres(&self.console_games("all"));
+            }
         }
         // Fork-Seam: F-008 — the panel opens on the Watch page behind it.
         if self.space == crate::collection::Space::Watch {

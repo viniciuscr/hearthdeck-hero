@@ -729,6 +729,7 @@ mod tests {
             picture: String::new(),
             seconds: None,
             live: false,
+            about: String::new(),
         };
         Card { what: What::Video(Box::new(video)), ..card(name, new) }
     }

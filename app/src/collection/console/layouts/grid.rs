@@ -364,6 +364,10 @@ impl CollectionView {
     /// The keys the Grid of a tab shows now (also for the layouts that reuse its filters).
     pub(crate) fn grid_keys(&mut self, tab: usize, spec: &TabSpec) -> Vec<SharedString> {
         let Some(lib) = self.lib.clone() else { return Vec::new() };
+        // F-035: YouTube searched, filtered and ordered these itself.
+        if self.is_youtube() && spec.source == crate::fork::watch::videos::SEARCH {
+            return self.videos_found().iter().map(|game| game.key.clone().into()).collect();
+        }
         // Every copy, so a filter that only one copy of a game passes
         // ("Installed", a store's smart category) still shows that copy.
         // Fork-Seam: F-008 — My list shows the list its filter names.

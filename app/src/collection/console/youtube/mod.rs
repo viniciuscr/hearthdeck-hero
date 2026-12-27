@@ -27,8 +27,11 @@ use crate::pages::Page;
 const LOOK: Duration = Duration::from_secs(60);
 const LOOK_FOR_ACCOUNT: Duration = Duration::from_secs(5);
 
+mod search;
+
 #[derive(Default)]
 pub(super) struct YoutubeUi {
+    search: search::SearchUi,
     /// The menu has it: this machine can sign in, or someone did.
     there: bool,
     signed_in: bool,
@@ -69,11 +72,13 @@ impl CollectionView {
         self.console.youtube.looked = None;
         self.console.youtube.problem = None;
         self.console.youtube.shown = youtube::version(&self.app_paths);
+        self.video_search_opened();
     }
 
     /// Asked at each draw of the space: a clock read, but once a minute. Not while a
     /// video plays, which writes where it is as it goes.
     pub(in crate::collection) fn youtube_tick(&mut self, cx: &mut Context<Self>) {
+        self.video_search_tick(cx);
         let ui = &self.console.youtube;
         let every = if ui.signed_in { LOOK } else { LOOK_FOR_ACCOUNT };
         if ui.asking || ui.playing.is_some() || ui.looked.is_some_and(|at| at.elapsed() < every) {
@@ -131,6 +136,7 @@ impl CollectionView {
         let version = youtube::version(&self.app_paths);
         if self.is_youtube() && self.console.youtube.shown != version {
             self.console.youtube.shown = version;
+            self.video_search_read();
             self.reload(cx);
         }
     }
@@ -185,6 +191,14 @@ impl CollectionView {
 
     /// The presses that are not about a video. `false`: the layout's.
     pub(super) fn youtube_takes(&mut self, pad: Pad, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.on_video_search() {
+            match pad {
+                Pad::L3 => self.video_search_again(),
+                Pad::A if self.video_search_waits() => self.console_search(window, cx),
+                _ => return false,
+            }
+            return true;
+        }
         match pad {
             Pad::L3 => self.youtube_ask(true, cx),
             Pad::A if self.youtube_is_empty() && !self.console.youtube.signed_in => self.navigate(Page::Settings, window, cx),
@@ -200,16 +214,18 @@ impl CollectionView {
         if let Some(key) = &self.selected {
             hints.push(hint(Btn::A, tr!("Play")));
             hints.push(hint(Btn::X, if self.console_watched(key) { tr!("Mark as not watched") } else { tr!("Mark as watched") }));
+        } else if self.on_video_search() {
+            hints.push(hint(Btn::A, tr!("Type")));
         }
         hints.push(hint(Btn::Y, tr!("Search")));
-        hints.push(hint(Btn::L3, tr!("Look for new videos")));
+        hints.push(hint(Btn::L3, if self.on_video_search() { tr!("Search again") } else { tr!("Look for new videos") }));
         hints.extend(self.console_tab_hints());
         hints
     }
 
-    /// Whether the space has no video at all: every screen says the same then.
+    /// Whether the space has no video at all: every screen but the search says the same then.
     pub(super) fn youtube_is_empty(&self) -> bool {
-        self.is_youtube() && self.lib.as_ref().is_some_and(|lib| lib.games.is_empty())
+        self.is_youtube() && !self.on_video_search() && self.lib.is_some() && self.console_games("all").is_empty()
     }
 
     pub(super) fn youtube_empty_hints(&self) -> Vec<Hint> {

@@ -4364,6 +4364,7 @@ name = "heronite-watch"
 version = "2.5.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "heronite-data",
  "heronite-watch-addon",

@@ -13,6 +13,8 @@ use super::sources::{self, has_genre, watch_state, WatchState};
 pub const NEW: &str = "new";
 pub const STARTED: &str = "started";
 pub const WATCHED: &str = "watched";
+/// What was searched for in all of YouTube: a page of its own.
+pub const SEARCH: &str = "search";
 /// Stands for a shelf of each channel, as `systems` does for the emulated systems.
 pub const CHANNELS: &str = "channels";
 const RECENT: &str = "recent";
@@ -24,7 +26,7 @@ pub const SORT: [&str; 4] = [n_!("Newest"), n_!("A\u{2013}Z"), n_!("Oldest"), n_
 
 /// Whether this space can show a tab of `source`.
 pub fn has_source(source: &str) -> bool {
-    matches!(source, "all" | NEW | STARTED | WATCHED) || source.starts_with(CHANNEL)
+    matches!(source, "all" | NEW | STARTED | WATCHED | SEARCH) || source.starts_with(CHANNEL)
 }
 
 /// Whether this space can draw the shelf `kind`.
@@ -34,7 +36,7 @@ pub fn has_shelf(kind: &str) -> bool {
 
 /// Whether only this space knows the tab source or shelf `name`.
 pub fn is_own(name: &str) -> bool {
-    matches!(name, NEW | STARTED | WATCHED | CHANNELS)
+    matches!(name, NEW | STARTED | WATCHED | CHANNELS | SEARCH)
 }
 
 fn is_started(game: &CollectionGame) -> bool {
@@ -57,6 +59,8 @@ pub fn in_source(game: &CollectionGame, source: &str) -> Option<bool> {
         NEW => is_unseen(game),
         STARTED => is_started(game),
         WATCHED => is_watched(game),
+        // Which ones they are is the search's to say.
+        SEARCH => false,
         _ => has_genre(game, source.strip_prefix(CHANNEL)?),
     })
 }
@@ -138,7 +142,9 @@ fn ago(at: DateTime<Utc>) -> String {
         (..1, _) => tr!("Just now").into(),
         (1.., ..1) => tr!("Today").into(),
         (_, 1) => tr!("Yesterday").into(),
-        (_, days) => tr!("{days} days ago", days = days),
+        (_, days @ ..30) => tr!("{days} days ago", days = days),
+        (_, days @ ..365) => trn!(days as usize / 30, "{n} month ago", "{n} months ago"),
+        (_, days) => trn!(days as usize / 365, "{n} year ago", "{n} years ago"),
     }
 }
 
@@ -190,6 +196,12 @@ mod tests {
         assert_eq!(filters_of("genre:Some Channel"), (0, Some("Some Channel".to_owned())));
         assert_eq!(filters_of(NEW), (1, None));
         assert_eq!(filters_of(RECENT), (0, None));
+    }
+
+    #[test]
+    fn an_old_video_is_counted_in_months_and_years() {
+        let before = |days: i64| ago(Utc::now() - chrono::Duration::days(days));
+        assert_eq!([12, 45, 340, 400, 2200].map(before), ["12 days ago", "1 month ago", "11 months ago", "1 year ago", "6 years ago"]);
     }
 
     #[test]

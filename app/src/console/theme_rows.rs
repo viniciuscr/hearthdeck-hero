@@ -449,6 +449,7 @@ pub fn source_options(facts: &Facts, space: Space, current: &str) -> Vec<(String
             (videos::NEW.into(), tr!("New").into()),
             (videos::STARTED.into(), tr!("Started").into()),
             (videos::WATCHED.into(), tr!("Watched").into()),
+            (videos::SEARCH.into(), tr!("Search all of YouTube").into()),
         ],
     };
     match space {

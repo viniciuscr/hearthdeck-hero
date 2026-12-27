@@ -1024,6 +1024,9 @@ impl CollectionView {
             self.render_home(window, cx)
         } else if self.youtube_is_empty() {
             self.render_youtube_empty(cx)
+        } else if self.on_video_search() && spec.layout != heronite_data::console_theme::Layout::Grid && self.videos_found().is_empty() {
+            // The grid says it under its chips; the other layouts have no place for it.
+            self.render_no_videos_found()
         } else {
             let dir = std::mem::take(&mut self.console.tab_dir);
             // A catalogue tab in a layout that does not page (Series X, Cinema,

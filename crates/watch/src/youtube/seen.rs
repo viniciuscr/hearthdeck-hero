@@ -153,6 +153,7 @@ mod tests {
             picture: String::new(),
             seconds: Some(600),
             live: false,
+            about: String::new(),
         }
     }
 

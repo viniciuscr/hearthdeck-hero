@@ -72,6 +72,8 @@ mod tests {
         std::fs::create_dir_all(&app.config).unwrap();
         let mut prefs = load(&app);
         assert_eq!(prefs.based_on, OWN);
+        let sources: Vec<&str> = prefs.theme.tabs.iter().map(|tab| tab.source.as_str()).collect();
+        assert_eq!(sources, ["all", "all", crate::fork::watch::videos::SEARCH]);
         prefs.theme.tabs[0].source = "genre:Some Channel".into();
         prefs.theme.shelves.retain(|shelf| shelf.kind != "recent");
         save(&app, &prefs).unwrap();

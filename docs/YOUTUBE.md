@@ -34,7 +34,11 @@ tracker hears of it. Its time counts in Statistics and in Home's week.
 - **Home** — Continue watching, New videos, and a row for each channel, the one with the
   newest video first. Customize moves them, turns them off, or adds one channel's row.
 - **Videos** — the grid: all, new or watched; by channel; the newest, A–Z, the oldest or
-  the last watched first; and the search.
+  the last seen first; and by words.
+- **Search** — all of YouTube, by relevance or the most viewed, by length and by how
+  long ago it came out, with the last ten searches a press away (X on them forgets them).
+  yt-dlp asks, without the account or the Google client. What is found is on this page
+  alone, and stays until the next search; a video played or marked joins the others.
 - A tab can show everything, what is new, started or watched, or one channel.
 - A plays from where it was left, X marks it as watched or not, L3 asks the channels now.
 
@@ -52,7 +56,8 @@ words; the limit itself is in its console, under the YouTube Data API's **Quotas
 |---|---|
 | `crates/watch-youtube` | the sign-in and the lists, over the Data API and the public feeds |
 | `crates/watch/src/youtube.rs`, `youtube/seen.rs` | what is kept, what was watched, playing |
+| `crates/watch/src/youtube/search.rs` | the search, through yt-dlp, and what it found last |
 | `crates/watch/src/youtube/library.rs`, `youtube/picture.rs` | the videos as a library, and where their pictures are |
-| `app/src/collection/console/youtube/` | what a press does, when the channels are asked, and what plays a video |
+| `app/src/collection/console/youtube/` | the Search tab's rows, what a press does, when the channels are asked, and what plays a video |
 | `app/src/fork/watch/videos.rs`, `youtube_prefs.rs` | what tabs, shelves and filters hold; the space's theme |
 | `app/src/fork/watch/settings/youtube.rs` | the account's card |

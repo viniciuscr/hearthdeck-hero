@@ -13,7 +13,7 @@ use heronite_data::Library;
 use heronite_watch_core::title::{Art, ProviderId, Title, TitleKey, Watched};
 use heronite_watch_youtube::PROVIDER;
 
-use super::{kept, picture, seen, version, Feed, Seen, Version, Video};
+use super::{found, kept, picture, seen, version, Feed, Seen, Version, Video};
 
 /// Its folder in the cache.
 pub const ROOT: &str = "youtube-library";
@@ -29,20 +29,23 @@ pub fn library(app: &AppPaths, include_hidden: bool) -> Result<Library> {
     // Before the files are read: one that changes meanwhile is read the next time.
     let now = version(app);
     if written.get(&root) != Some(&now) {
-        heronite_watch_state::collection::write_root(&root, &titles(&kept(app), &seen(app))).context("writing the videos")?;
+        heronite_watch_state::collection::write_root(&root, &titles(&kept(app), &seen(app), &found(app).videos))
+            .context("writing the videos")?;
         written.insert(root.clone(), now);
     }
     Library::load_with(&DataPaths::at(root), include_hidden)
 }
 
-/// The video `id` names, in the list or among the ones watched here.
+/// The video `id` names: in the list, among the ones watched here, or in the last search.
 pub fn video(app: &AppPaths, id: &str) -> Option<Video> {
-    kept(app).videos.into_iter().find(|video| video.id == id).or_else(|| seen(app).remove(id).map(|seen| seen.video))
+    let named = |videos: Vec<Video>| videos.into_iter().find(|video| video.id == id);
+    named(kept(app).videos).or_else(|| seen(app).remove(id).map(|seen| seen.video)).or_else(|| named(found(app).videos))
 }
 
 /// Every video known here once, the newest first.
-fn titles(feed: &Feed, seen: &BTreeMap<String, Seen>) -> Vec<Title> {
-    let mut videos: BTreeMap<&str, &Video> = seen.values().map(|seen| (seen.video.id.as_str(), &seen.video)).collect();
+fn titles(feed: &Feed, seen: &BTreeMap<String, Seen>, found: &[Video]) -> Vec<Title> {
+    let mut videos: BTreeMap<&str, &Video> = found.iter().map(|video| (video.id.as_str(), video)).collect();
+    videos.extend(seen.values().map(|seen| (seen.video.id.as_str(), &seen.video)));
     videos.extend(feed.videos.iter().map(|video| (video.id.as_str(), video)));
     let mut videos: Vec<&Video> = videos.into_values().collect();
     videos.sort_by_key(|video| std::cmp::Reverse(video.published));
@@ -58,6 +61,7 @@ fn title(video: &Video, seen: Option<&Seen>) -> Title {
     title.released = Some(out.to_rfc3339());
     title.runtime = video.seconds.map(|seconds| format!("{} min", seconds.div_ceil(60)));
     title.genres = vec![video.by.trim().to_owned()].into_iter().filter(|by| !by.is_empty()).collect();
+    title.description = Some(video.about.clone()).filter(|about| !about.is_empty());
     let picture = Some(picture(video));
     title.art = Art { poster: picture.clone(), background: picture, logo: None };
     title.watched = seen.map(|seen| Watched {
@@ -88,6 +92,7 @@ mod tests {
             picture: String::new(),
             seconds: Some(601),
             live: false,
+            about: String::new(),
         }
     }
 

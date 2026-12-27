@@ -211,7 +211,7 @@ impl CollectionView {
     pub(super) fn console_in_source(&self, lib: &Library, g: &CollectionGame, source: &str) -> bool {
         // F-035: what the YouTube space's tabs show.
         if let Some(here) = self.is_youtube().then(|| videos::in_source(g, source)).flatten() {
-            return here;
+            return here && !self.only_video_found(g);
         }
         let (kind, value) = source.split_once(':').unwrap_or((source, ""));
         match kind {
@@ -245,6 +245,10 @@ impl CollectionView {
 
     fn cached_games(&self, source: &str) -> Arc<Vec<Arc<CollectionGame>>> {
         let Some(lib) = self.lib.as_ref() else { return Arc::default() };
+        // F-035: a search is not kept: it changes without the library.
+        if self.is_youtube() && source == videos::SEARCH {
+            return Arc::new(self.videos_found());
+        }
         {
             let mut cache = self.console.sources.borrow_mut();
             cache.check(self, lib);
@@ -262,6 +266,9 @@ impl CollectionView {
     }
 
     fn source_copies(&self, lib: &Arc<Library>, source: &str) -> Vec<Arc<CollectionGame>> {
+        if self.is_youtube() && source == videos::SEARCH {
+            return self.videos_found();
+        }
         let view = {
             let mut cache = self.console.sources.borrow_mut();
             cache.check(self, lib);
@@ -341,6 +348,9 @@ impl CollectionView {
 
     fn cached_shelves(&self, source: &str) -> Arc<Vec<Shelf>> {
         let Some(lib) = self.lib.as_ref() else { return Arc::default() };
+        if self.is_youtube() && source == videos::SEARCH {
+            return Arc::new(self.build_shelves(lib, source));
+        }
         let cached = {
             let mut cache = self.console.sources.borrow_mut();
             cache.check(self, lib);
