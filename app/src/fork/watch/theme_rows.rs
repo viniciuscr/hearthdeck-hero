@@ -21,7 +21,12 @@ use crate::console::theme_rows::{Card, Ctx, PANEL};
 
 /// The space the editor is in, and whether `card` is game-only.
 pub fn locked_in(space: Space, card: Card) -> bool {
-    space == Space::Watch && matches!(card, Card::Menu | Card::GamePage | Card::Shelves | Card::Tabs)
+    match space {
+        Space::Games => false,
+        Space::Watch => matches!(card, Card::Menu | Card::GamePage | Card::Shelves | Card::Tabs),
+        // Its tabs and shelves are the theme's, as the games' are.
+        Space::Youtube => matches!(card, Card::Menu | Card::GamePage),
+    }
 }
 
 /// The groups the space puts before the theme's.
@@ -39,7 +44,7 @@ fn own_groups(space: Space) -> usize {
 pub fn groups(space: Space) -> Vec<&'static str> {
     let theirs = PANEL.iter().map(|(name, _)| tr(name));
     match space {
-        Space::Games => theirs.collect(),
+        Space::Games | Space::Youtube => theirs.collect(),
         // What is left of "Screens" without the tabs and shelves is the theme.
         Space::Watch => [tr!("This page"), tr!("Pages"), tr!("Theme")].into_iter().chain(theirs.skip(1)).collect(),
     }
@@ -58,7 +63,7 @@ pub fn group_rows(group: usize, cx: &Ctx) -> Vec<Row> {
 /// so a change does not read as another theme.
 pub fn changed_name(space: Space, base: Option<&ConsoleTheme>) -> String {
     match base {
-        Some(base) if space == Space::Watch => tr!("{name} (changed)", name = tr(&base.name)),
+        Some(base) if space.watches() => tr!("{name} (changed)", name = tr(&base.name)),
         _ => tr!("Customised").into(),
     }
 }

@@ -82,7 +82,7 @@ impl CollectionView {
 
     /// The menu went to a space itself: B there no longer leads to Home.
     pub(super) fn forget_way_home(&mut self, to: &Item) {
-        if matches!(to, Item::Home | Item::Youtube | Item::Space(_) | Item::Go(Page::Collection)) {
+        if matches!(to, Item::Home | Item::Space(_) | Item::Go(Page::Collection)) {
             self.console.home.back = false;
         }
     }
@@ -198,7 +198,8 @@ impl CollectionView {
                 self.console.screen = Screen::Tabs;
             }
             HomeEvent::Youtube => {
-                self.open_youtube(window, cx);
+                self.set_space(Space::Youtube, cx);
+                self.console.screen = Screen::Tabs;
                 self.console.home.back = true;
             }
             HomeEvent::Statistics => self.navigate(Page::Statistics, window, cx),

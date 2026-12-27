@@ -300,7 +300,7 @@ impl CollectionView {
                 })
             });
         }
-        let watch = (self.space == Space::Watch).then(|| self.app_paths.clone());
+        let watch = self.space.watches().then(|| self.app_paths.clone());
         let log = watch.as_ref().map(heronite_watch::stats::version);
         let nav = &mut self.tab_nav(tab).dashboard;
         let fresh = nav.digest.as_ref().is_some_and(|d| d.lib == id && d.day == today && d.log == log);
@@ -596,7 +596,7 @@ impl CollectionView {
         // HowLongToBeat knows games; a film's line is its own length, a show's
         // is the whole run, and when neither is known, what the person last
         // watched.
-        let line = if self.space == crate::collection::Space::Watch {
+        let line = if self.space.watches() {
             if let Some(binge) = self.watch_card_binge(&game) {
                 format!("{} · {binge}", tr!("Time to binge"))
             } else if let Some(time) = self.watch_card_runtime(&game) {
@@ -766,7 +766,7 @@ fn dash_week(week: Option<[f64; 7]>, space: Space, h: f32) -> Div {
     let total: f64 = days.iter().sum();
     let most = days.iter().copied().fold(1., f64::max);
     let bars_h = (h - 104.).max(24.);
-    let nothing = if space == Space::Watch { tr!("Nothing watched this week") } else { tr!("Nothing played this week") };
+    let nothing = if space.watches() { tr!("Nothing watched this week") } else { tr!("Nothing played this week") };
     let bars = div().flex().items_end().gap(u(5.)).h(u(bars_h)).children(days.iter().enumerate().map(|(i, secs)| {
         let today = i == days.len() - 1;
         div().flex_1().h(u((bars_h * (*secs / most) as f32).max(5.))).rounded(u(3.)).bg(if today {

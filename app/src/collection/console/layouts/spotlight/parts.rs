@@ -184,7 +184,7 @@ impl CollectionView {
     pub(super) fn spotlight_facts(&self, g: &CollectionGame) -> Div {
         let dash = || "\u{2014}".to_string();
         // Fork-Seam: F-008 — a film has its own facts.
-        if self.space == crate::collection::Space::Watch {
+        if self.space.watches() {
             let facts = self.watch_fact_list(g).into_iter().enumerate();
             let facts = facts.map(|(i, (label, value))| (i > 0, fact(label, div().child(value))));
             let row = div().flex().items_center().h(u(FACTS_H));
@@ -211,7 +211,7 @@ impl CollectionView {
     }
 
     pub(super) fn spotlight_cards(&self, g: &CollectionGame) -> Vec<Card> {
-        let watch = self.space == crate::collection::Space::Watch;
+        let watch = self.space.watches();
         let last = match self.console_last_played(g).as_deref().and_then(played_ago) {
             Some(when) if watch => tr!("Last watched: {when}", when = when),
             Some(when) => tr!("Last played: {when}", when = when),

@@ -15,8 +15,8 @@ use heronite_data::paths::AppPaths;
 use heronite_i18n::n_;
 use serde_json::Value;
 
-use super::pages;
 use super::space_theme::{add_anime_tab, present, renew_tabs, validate};
+use super::{pages, youtube_prefs};
 use crate::collection::Space;
 
 /// The space's own theme: what a fresh Watch and every reset use, and the first
@@ -70,12 +70,12 @@ fn name_as_own(theme: &mut ConsoleTheme) {
 
 /// The built-in theme `id` names: upstream's, or the space's own.
 pub fn preset(id: &str) -> Option<ConsoleTheme> {
-    presets::by_id(id).or_else(|| (id == OWN).then(own_theme))
+    presets::by_id(id).or_else(|| (id == OWN).then(own_theme)).or_else(|| (id == youtube_prefs::OWN).then(youtube_prefs::own_theme))
 }
 
 /// The built-in themes `space` offers, the one its reset goes back to first.
 pub fn built_in(space: Space) -> Vec<ConsoleTheme> {
-    let own = (space == Space::Watch).then(own_theme);
+    let own = space.watches().then(|| reset_theme(space));
     own.into_iter().chain(presets::all()).collect()
 }
 
@@ -84,6 +84,7 @@ pub fn reset_theme(space: Space) -> ConsoleTheme {
     match space {
         Space::Games => presets::default_theme(),
         Space::Watch => own_theme(),
+        Space::Youtube => youtube_prefs::own_theme(),
     }
 }
 

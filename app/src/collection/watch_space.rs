@@ -102,6 +102,10 @@ impl CollectionView {
         }
         // Home shows what was watched too: the services are heard from there, and the
         // sources' rails wait for the space that draws them.
+        if self.space == Space::Youtube {
+            self.youtube_tick(cx);
+            return;
+        }
         if !matches!(self.space, Space::Watch) && !self.on_home() {
             return;
         }
@@ -136,10 +140,10 @@ impl CollectionView {
     /// Whether "Update metadata" is refused because Watch is on screen; says
     /// where a title's details come from instead.
     pub(super) fn watch_refuses_game_metadata(&mut self, cx: &mut Context<Self>) -> bool {
-        let refused = self.space == Space::Watch;
+        let refused = self.space.watches();
         if refused {
             self.show_toast(
-                tr!("Films and series get their details from Settings → Watch → Sources, not from the game sources."),
+                tr!("Films, series and videos get their details from Settings → Watch → Sources, not from the game sources."),
                 false,
                 cx,
             );

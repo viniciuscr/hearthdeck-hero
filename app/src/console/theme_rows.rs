@@ -28,6 +28,7 @@ pub use heronite_themes::console::InstalledLook;
 use super::list::{Row, Value};
 use super::look::ACCENTS;
 use crate::collection::Space;
+use crate::fork::watch::videos;
 use crate::icons::Icon;
 use labels::*;
 pub use labels::{a_button_name, confirm_name, console_button_name, glyphs_name, layout_name};
@@ -443,6 +444,12 @@ pub fn source_options(facts: &Facts, space: Space, current: &str) -> Vec<(String
             ("type:anime".into(), tr!("Anime").into()),
             ("shelf".into(), tr!("My list").into()),
         ],
+        Space::Youtube => vec![
+            ("all".into(), tr!("All videos").into()),
+            (videos::NEW.into(), tr!("New").into()),
+            (videos::STARTED.into(), tr!("Started").into()),
+            (videos::WATCHED.into(), tr!("Watched").into()),
+        ],
     };
     match space {
         Space::Games => {
@@ -457,6 +464,7 @@ pub fn source_options(facts: &Facts, space: Space, current: &str) -> Vec<(String
             v.extend(facts.genres.iter().map(|g| (format!("genre:{g}"), tr!("Genre: {name}", name = g))));
             v.extend(facts.stores.iter().map(|s| (format!("store:{s}"), tr!("Provider: {name}", name = s))));
         }
+        Space::Youtube => v.extend(facts.genres.iter().map(|g| (format!("genre:{g}"), tr!("Channel: {name}", name = g)))),
     }
     if !v.iter().any(|(k, _)| k == current) {
         v.push((current.to_string(), current.to_string()));
@@ -469,6 +477,7 @@ fn source_row_label(space: Space) -> &'static str {
     match space {
         Space::Games => tr!("Games"),
         Space::Watch => tr!("Media type"),
+        Space::Youtube => tr!("Videos"),
     }
 }
 
@@ -485,6 +494,8 @@ pub fn kind_label(kind: &str, status_name: impl Fn(&str) -> String) -> String {
         "forgotten" => tr!("Installed and forgotten").into(),
         "statuses" => tr!("One per status").into(),
         "systems" => tr!("One per system").into(),
+        videos::NEW => tr!("New videos").into(),
+        videos::CHANNELS => tr!("One per channel").into(),
         "status" => status_name(value),
         "category" if value == UNCATEGORIZED => tr!("Uncategorized").into(),
         "smart" => status_name(kind),
@@ -503,6 +514,8 @@ pub fn kind_group(kind: &str) -> &'static str {
         "forgotten" => tr!("Installed, not played for 3 months"),
         "statuses" => tr!("A shelf for each status of the library"),
         "systems" => tr!("A shelf for each emulated system"),
+        videos::NEW => tr!("The newest you have not watched"),
+        videos::CHANNELS => tr!("A shelf for each channel you follow"),
         "status" => tr!("Status"),
         "platform" => tr!("System"),
         "store" => tr!("Store"),
@@ -519,7 +532,7 @@ pub fn shelf_title(space: Space, s: &ShelfSpec, status_name: impl Fn(&str) -> St
     if !s.title.trim().is_empty() {
         return s.title.clone();
     }
-    if space == Space::Watch && s.kind == "recent" {
+    if space.watches() && s.kind == "recent" {
         return tr!("Continue watching").into();
     }
     kind_label(&s.kind, status_name)
@@ -563,6 +576,13 @@ pub fn addable_kinds(cx: &Ctx) -> Vec<(&'static str, String, String)> {
             out.push((tr!("Watch"), "recent".to_string(), tr!("Continue watching").into()));
             out.extend(f.genres.iter().map(|n| (tr!("Genre"), format!("genre:{n}"), n.clone())));
             out.extend(f.stores.iter().map(|n| (tr!("Provider"), format!("store:{n}"), n.clone())));
+        }
+        Space::Youtube => {
+            out.push((tr!("Shelves"), "recent".to_string(), tr!("Continue watching").into()));
+            for k in [videos::NEW, videos::CHANNELS] {
+                out.push((tr!("Shelves"), k.to_string(), kind_label(k, |k| k.to_string())));
+            }
+            out.extend(f.genres.iter().map(|n| (tr!("Channel"), format!("genre:{n}"), n.clone())));
         }
     }
     out.retain(|(_, k, _)| !have.contains(k.as_str()));

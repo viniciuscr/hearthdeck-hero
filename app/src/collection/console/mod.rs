@@ -55,8 +55,6 @@ pub(super) enum Screen {
     Game(SharedString),
     /// F-035: the start screen, over both spaces.
     Home,
-    /// F-035: the account's YouTube channels.
-    Youtube,
 }
 
 #[derive(Default)]
@@ -193,6 +191,10 @@ impl CollectionView {
     pub(in crate::collection) fn switch_console(&mut self, on: bool, go_fullscreen: bool, window: &mut Window, cx: &mut Context<Self>) {
         if on == console::active() {
             return;
+        }
+        // F-035: the desktop has no page of videos.
+        if !on && self.space == Space::Youtube {
+            self.set_space(Space::Games, cx);
         }
         self.ui.console_mode = on;
         self.save_ui();
@@ -642,14 +644,8 @@ impl CollectionView {
             }
             return;
         }
-        if self.console.screen == Screen::Youtube {
-            if !self.youtube_pad(pad, cx) && pad == Pad::B {
-                if self.came_from_home() {
-                    self.back_to_home(window, cx);
-                } else {
-                    self.open_sidebar(cx);
-                }
-            }
+        // F-035: L3 asks for the new videos, and an empty space says where to sign in.
+        if self.space == Space::Youtube && self.youtube_takes(pad, window, cx) {
             return;
         }
         // L3 plays the focused title's trailer from any layout: the covers keep
@@ -672,6 +668,7 @@ impl CollectionView {
                 Pad::LB => self.switch_tab(-1),
                 Pad::RB => self.switch_tab(1),
                 Pad::B if self.console.results => self.console.results = false,
+                Pad::B if self.space == Space::Youtube && self.came_from_home() => self.back_to_home(window, cx),
                 Pad::B => self.open_sidebar(cx),
                 Pad::A if self.watch_home_empty() => self.open_console_customize(),
                 _ => {}
@@ -734,6 +731,10 @@ impl CollectionView {
     }
 
     pub(super) fn open_game_page(&mut self, key: SharedString, cx: &mut Context<Self>) {
+        // F-035: a video has no page; it plays.
+        if self.space == Space::Youtube {
+            return self.youtube_play_key(&key, cx);
+        }
         self.console.game = game::GameNav::default();
         self.console.screen = Screen::Game(key.clone());
         if self.space == Space::Watch {
@@ -752,6 +753,9 @@ impl CollectionView {
     }
 
     pub(super) fn console_activate(&mut self, key: SharedString, pad: Pad, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.space == Space::Youtube {
+            return self.youtube_press(&key, pad, cx);
+        }
         let details = (pad == Pad::A) == (look::theme().nav.a_button == AButton::Details);
         if details {
             self.open_game_page(key, cx);
@@ -788,6 +792,9 @@ impl CollectionView {
     /// A / X on a cover (as the theme's `nav.aButton` says), Y search, the
     /// trailer, tabs, menu.
     pub(super) fn console_cover_hints(&self) -> Vec<Hint> {
+        if self.space == Space::Youtube {
+            return self.youtube_hints();
+        }
         // Fork-Seam: F-008 — a Watch page with no title has nothing to play.
         if self.space == Space::Watch && self.selected.is_none() {
             let mut h = vec![hint(Btn::Y, tr!("Search"))];
@@ -858,7 +865,7 @@ impl CollectionView {
         match &self.console.screen {
             Screen::Game(key) => self.game_hints(key),
             Screen::Home => self.home_hints(cx),
-            Screen::Youtube => self.youtube_hints(cx),
+            Screen::Tabs if self.youtube_is_empty() => self.youtube_empty_hints(),
             Screen::Tabs if self.watch_home_empty() => {
                 vec![hint(Btn::A, tr!("Choose rows")), hint(Btn::Bumpers, tr!("Tabs")), hint(Btn::Start, tr!("Menu"))]
             }
@@ -996,8 +1003,7 @@ impl CollectionView {
         };
         // The Achievements screen of a game, full screen over the rest.
         let ach = !on_page && self.console.achievements.is_some();
-        let youtube = !on_page && !ach && self.console.screen == Screen::Youtube;
-        let home = youtube || (!on_page && !ach && self.console.screen == Screen::Home);
+        let home = !on_page && !ach && self.console.screen == Screen::Home;
         let body: AnyElement = if on_page {
             match self.render_page_view() {
                 // Pages rise in.
@@ -1014,10 +1020,10 @@ impl CollectionView {
             self.render_console_achievements(window, cx)
         } else if let Some(key) = &game_key {
             self.render_console_game(key, window, cx)
-        } else if youtube {
-            self.render_youtube()
         } else if home {
             self.render_home(window, cx)
+        } else if self.youtube_is_empty() {
+            self.render_youtube_empty(cx)
         } else {
             let dir = std::mem::take(&mut self.console.tab_dir);
             // A catalogue tab in a layout that does not page (Series X, Cinema,

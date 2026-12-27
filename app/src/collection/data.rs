@@ -124,7 +124,7 @@ fn caption(g: &CollectionGame, sort: SortMode, o: &Organize, locale: DateLocale)
 }
 
 fn chosen_caption(g: &CollectionGame, lib: &Library, ui: &UiState, o: &Organize, space: crate::collection::Space) -> Option<Caption> {
-    let watch = space == crate::collection::Space::Watch;
+    let watch = space.watches();
     match theme::appearance().cover_label {
         CoverLabel::Auto => caption(g, ui.sort, o, DateLocale::current()),
         CoverLabel::Playtime | CoverLabel::Title | CoverLabel::Nothing => None,

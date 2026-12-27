@@ -1,34 +1,44 @@
-//! YouTube: the newest videos of the channels the account follows. The page is
-//! [`view`]'s; this is where it meets the console, and what plays a video, which Home
-//! uses too. The list, the sign-in and what was watched are `heronite_watch::youtube`'s.
+//! YouTube's part of the console: its space (`Space::Youtube`) is drawn by the screens
+//! Games and Watch have, and this is what they ask it — what a press does, what an empty
+//! one says, when the channels are asked again — and what plays a video, which Home uses
+//! too. What a tab or a shelf holds is `fork::watch::videos`'; the list, the sign-in and
+//! what was watched are `heronite_watch::youtube`'s.
 
-mod view;
-
-pub(super) use view::picture;
-
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use heronite_i18n::tr;
+use heronite_i18n::{tr, trn};
 use heronite_watch::youtube::{self, Video};
 
-use super::Screen;
+use super::sources::keys;
 use crate::collection::{CollectionView, Space};
 use crate::console::kit;
 use crate::console::{hint, Btn, Hint, Pad};
+use crate::fork::watch::videos;
 use crate::icons::Icon;
 use crate::pages::Page;
-use view::{YoutubeEvent, YoutubeView};
+
+/// How often the space looks whether the list is old, or was changed by Home; and
+/// whether someone signed in, while nobody is.
+const LOOK: Duration = Duration::from_secs(60);
+const LOOK_FOR_ACCOUNT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub(super) struct YoutubeUi {
-    view: Option<Entity<YoutubeView>>,
-    events: Option<Subscription>,
     /// The menu has it: this machine can sign in, or someone did.
     there: bool,
+    signed_in: bool,
     playing: Option<Playing>,
+    looked: Option<Instant>,
+    asking: bool,
+    /// The list on the disk when the library was last read from it.
+    shown: youtube::Version,
+    /// Why the channels could not be asked, for an empty space to say.
+    problem: Option<String>,
 }
 
 struct Playing {
@@ -38,48 +48,189 @@ struct Playing {
 }
 
 impl CollectionView {
+    pub(in crate::collection) fn is_youtube(&self) -> bool {
+        self.space == Space::Youtube
+    }
+
     /// Looked at when the menu opens, not at every draw: it reads two files.
     pub(super) fn youtube_look(&mut self) {
+        self.console.youtube.signed_in = youtube::signed_in(&self.app_paths);
         self.console.youtube.there =
-            heronite_watch::available() && (youtube::signed_in(&self.app_paths) || youtube::configured(&self.app_paths));
+            heronite_watch::available() && (self.console.youtube.signed_in || youtube::configured(&self.app_paths));
     }
 
     pub(super) fn youtube_there(&self) -> bool {
         self.console.youtube.there
     }
 
-    pub(super) fn open_youtube(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_space(Space::Games, cx);
-        if self.console.youtube.view.is_none() {
-            let (data, app) = (self.data_paths.clone(), self.app_paths.clone());
-            let view = cx.new(|cx| YoutubeView::new(data, app, cx));
-            self.console.youtube.events = Some(cx.subscribe_in(&view, window, |this, _, event: &YoutubeEvent, window, cx| match event {
-                YoutubeEvent::Play(video) => this.youtube_play(video.clone(), cx),
-                YoutubeEvent::Accounts => this.navigate(Page::Settings, window, cx),
-                YoutubeEvent::Failed(error) => this.watch_notify(error.clone(), true, cx),
-            }));
-            self.console.youtube.view = Some(view);
+    /// The space was just opened: the channels are asked at the next draw, if it is time.
+    pub(in crate::collection) fn youtube_opened(&mut self) {
+        self.youtube_look();
+        self.console.youtube.looked = None;
+        self.console.youtube.problem = None;
+        self.console.youtube.shown = youtube::version(&self.app_paths);
+    }
+
+    /// Asked at each draw of the space: a clock read, but once a minute. Not while a
+    /// video plays, which writes where it is as it goes.
+    pub(in crate::collection) fn youtube_tick(&mut self, cx: &mut Context<Self>) {
+        let ui = &self.console.youtube;
+        let every = if ui.signed_in { LOOK } else { LOOK_FOR_ACCOUNT };
+        if ui.asking || ui.playing.is_some() || ui.looked.is_some_and(|at| at.elapsed() < every) {
+            return;
         }
-        self.console.results = false;
-        self.console.screen = Screen::Youtube;
+        self.youtube_ask(false, cx);
+    }
+
+    /// Asks the channels when the list is old, or `now`, which answers the person.
+    fn youtube_ask(&mut self, now: bool, cx: &mut Context<Self>) {
+        if self.console.youtube.asking {
+            return;
+        }
+        self.console.youtube.asking = true;
+        self.console.youtube.looked = Some(Instant::now());
+        let app = self.app_paths.clone();
+        cx.spawn(async move |this, cx| {
+            let asked = cx
+                .background_spawn(async move {
+                    let known: HashSet<String> = youtube::kept(&app).videos.into_iter().map(|video| video.id).collect();
+                    let asked = youtube::refresh(&app, now);
+                    asked.map(|feed| feed.map_or(0, |feed| feed.videos.iter().filter(|video| !known.contains(&video.id)).count()))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.console.youtube.asking = false;
+                this.youtube_look();
+                this.youtube_changed(cx);
+                match asked {
+                    Ok(new) => {
+                        this.console.youtube.problem = None;
+                        if now {
+                            let said = if new > 0 { trn!(new, "{n} new video", "{n} new videos") } else { tr!("No new videos").to_owned() };
+                            this.watch_notify(said, false, cx);
+                        }
+                    }
+                    Err(error) => {
+                        log::warn!("youtube: {error:#}");
+                        this.console.youtube.problem = Some(format!("{error:#}"));
+                        if now {
+                            this.watch_notify(format!("{error:#}"), true, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Reads the library again when the list, or what was watched, is another one than it
+    /// was read from.
+    fn youtube_changed(&mut self, cx: &mut Context<Self>) {
+        let version = youtube::version(&self.app_paths);
+        if self.is_youtube() && self.console.youtube.shown != version {
+            self.console.youtube.shown = version;
+            self.reload(cx);
+        }
+    }
+
+    /// The videos of `source`, the newest first; or only the ones left part-way, the last
+    /// one first.
+    pub(super) fn video_keys(&self, source: &str, started: bool) -> Vec<SharedString> {
+        let games = self.console_games(source);
+        let games: Vec<_> = games.iter().map(|game| game.as_ref()).collect();
+        let started = started.then(|| videos::of_shelf(&games, "recent")).flatten();
+        keys(started.unwrap_or(games))
+    }
+
+    /// The last tile of a shelf: the grid, on the shelf's videos. `false` in another space.
+    pub(super) fn open_video_shelf(&mut self, kind: &str) -> bool {
+        if !self.is_youtube() {
+            return false;
+        }
+        let (target, _) = self.filters_target();
+        self.console.search.clear();
+        let (state, channel) = videos::filters_of(kind);
+        let filters = &mut self.tab_nav(target).grid.filters;
+        *filters = super::layouts::Filters { sort: 0, kind: state, genre: channel, ..Default::default() };
+        self.console_show_filtered();
+        true
+    }
+
+    fn video_of(&self, key: &str) -> Option<Video> {
+        let game = self.lib.as_ref()?.get(key)?;
+        youtube::video(&self.app_paths, crate::fork::watch::sources::id(game))
+    }
+
+    pub(in crate::collection) fn youtube_play_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(video) = self.video_of(key) {
+            self.youtube_play(video, cx);
+        }
+    }
+
+    /// A and X on a video: play it, and say that it was watched or was not.
+    pub(super) fn youtube_press(&mut self, key: &str, pad: Pad, cx: &mut Context<Self>) {
+        if pad != Pad::X {
+            return self.youtube_play_key(key, cx);
+        }
+        let Some(video) = self.video_of(key) else { return };
+        let watched = !self.console_watched(key);
+        match youtube::mark(&self.app_paths, &video, watched) {
+            Ok(()) => self.youtube_changed(cx),
+            Err(error) => self.watch_notify(format!("{error:#}"), true, cx),
+        }
         cx.notify();
     }
 
-    /// `false`: the menu's.
-    pub(super) fn youtube_pad(&mut self, pad: Pad, cx: &mut Context<Self>) -> bool {
-        let Some(view) = self.console.youtube.view.clone() else { return false };
-        view.update(cx, |view, cx| view.pad(pad, cx))
+    /// The presses that are not about a video. `false`: the layout's.
+    pub(super) fn youtube_takes(&mut self, pad: Pad, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match pad {
+            Pad::L3 => self.youtube_ask(true, cx),
+            Pad::A if self.youtube_is_empty() && !self.console.youtube.signed_in => self.navigate(Page::Settings, window, cx),
+            // There is nothing for a layout to move over.
+            _ if self.youtube_is_empty() => return !matches!(pad, Pad::B | Pad::LB | Pad::RB),
+            _ => return false,
+        }
+        true
     }
 
-    pub(super) fn youtube_hints(&self, cx: &App) -> Vec<Hint> {
-        let mut hints = self.console.youtube.view.as_ref().map(|view| view.read(cx).hints()).unwrap_or_default();
+    pub(super) fn youtube_hints(&self) -> Vec<Hint> {
+        let mut hints = Vec::new();
+        if let Some(key) = &self.selected {
+            hints.push(hint(Btn::A, tr!("Play")));
+            hints.push(hint(Btn::X, if self.console_watched(key) { tr!("Mark as not watched") } else { tr!("Mark as watched") }));
+        }
+        hints.push(hint(Btn::Y, tr!("Search")));
+        hints.push(hint(Btn::L3, tr!("Look for new videos")));
+        hints.extend(self.console_tab_hints());
+        hints
+    }
+
+    /// Whether the space has no video at all: every screen says the same then.
+    pub(super) fn youtube_is_empty(&self) -> bool {
+        self.is_youtube() && self.lib.as_ref().is_some_and(|lib| lib.games.is_empty())
+    }
+
+    pub(super) fn youtube_empty_hints(&self) -> Vec<Hint> {
+        let mut hints = vec![if self.console.youtube.signed_in {
+            hint(Btn::L3, tr!("Look for new videos"))
+        } else {
+            hint(Btn::A, tr!("Open Settings"))
+        }];
         hints.push(hint(Btn::Start, tr!("Menu")));
         hints
     }
 
-    pub(super) fn render_youtube(&mut self) -> AnyElement {
-        let Some(view) = self.console.youtube.view.clone() else { return div().into_any_element() };
-        div().relative().size_full().child(view).child(self.console_bar_over(view::TOP, view::SIDE)).into_any_element()
+    pub(super) fn render_youtube_empty(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.watch_clear_art(cx);
+        let ui = &self.console.youtube;
+        let (title, about) = if ui.signed_in && ui.asking {
+            (tr!("Asking your channels\u{2026}").into(), SharedString::default())
+        } else {
+            videos::nothing_here(ui.signed_in, ui.problem.as_deref())
+        };
+        kit::empty(Icon::BrandYouTube, title, about).into_any_element()
     }
 
     /// Plays a video over whatever is on screen. One at a time.
@@ -126,9 +277,7 @@ impl CollectionView {
                     log::warn!("youtube: {error:#}");
                     this.watch_notify(tr!("Could not play the video: {error}", error = format!("{error:#}")), true, cx);
                 }
-                if let Some(view) = &this.console.youtube.view {
-                    view.update(cx, |_, cx| cx.notify());
-                }
+                this.youtube_changed(cx);
                 cx.notify();
             })
             .ok();
@@ -156,10 +305,5 @@ impl CollectionView {
             .child(kit::body_text(name))
             .child(crate::services::widgets::busy_bar("youtube-opening", 4.));
         Some(kit::window_layer(window, kit::modal(tr!("Opening the video\u{2026}"), 560., body)))
-    }
-
-    /// What the menu calls it by.
-    pub(super) fn youtube_icon() -> Icon {
-        Icon::BrandYouTube
     }
 }

@@ -2,9 +2,9 @@
 //! starting, its Settings section shown), changed in memory, and written off
 //! the UI thread (the latest version wins; writes never overlap).
 //!
-//! Games and Watch keep separate prefs: `console.json` for games,
-//! `console-watch.json` for the Watch space, so the two can be customized
-//! independently. A theme is *presented* through a space when it is taken
+//! Each space keeps its own prefs, so they can be customized independently:
+//! `console.json` for games, `console-watch.json` for the Watch space and
+//! `console-youtube.json` for YouTube. A theme is *presented* through a space when it is taken
 //! (`present`: its look and layouts, plus the tabs and rails the space needs)
 //! and only *validated* on every load (`validate`: what the space cannot show
 //! removed). That is what lets a person's tab edits survive a restart.
@@ -25,9 +25,10 @@ use crate::fork::watch::space_theme::{present, validate};
 
 const GAMES: u8 = 0;
 const WATCH: u8 = 1;
+const YOUTUBE: u8 = 2;
 
 static SPACE: AtomicU8 = AtomicU8::new(GAMES);
-static PREFS: Mutex<[Option<ConsolePrefs>; 2]> = Mutex::new([None, None]);
+static PREFS: Mutex<[Option<ConsolePrefs>; 3]> = Mutex::new([None, None, None]);
 static PENDING: Mutex<Option<(AppPaths, ConsolePrefs, Space)>> = Mutex::new(None);
 static WRITING: AtomicBool = AtomicBool::new(false);
 
@@ -35,6 +36,7 @@ fn index(space: Space) -> usize {
     match space {
         Space::Games => GAMES as usize,
         Space::Watch => WATCH as usize,
+        Space::Youtube => YOUTUBE as usize,
     }
 }
 
@@ -45,10 +47,10 @@ pub fn set_space(space: Space) {
 }
 
 fn current_space() -> Space {
-    if SPACE.load(Ordering::Relaxed) == WATCH {
-        Space::Watch
-    } else {
-        Space::Games
+    match SPACE.load(Ordering::Relaxed) {
+        WATCH => Space::Watch,
+        YOUTUBE => Space::Youtube,
+        _ => Space::Games,
     }
 }
 
@@ -67,6 +69,7 @@ fn load(app: &AppPaths, space: Space) -> ConsolePrefs {
             prefs
         }
         Space::Watch => crate::fork::watch::prefs::load(app),
+        Space::Youtube => crate::fork::watch::youtube_prefs::load(app),
     }
 }
 
@@ -195,7 +198,7 @@ pub fn forget() {
     // Desktop Settings after console mode must edit the Games theme; the
     // Watch page selects its space explicitly with `prefs_for`.
     SPACE.store(GAMES, Ordering::Relaxed);
-    *PREFS.lock().unwrap_or_else(|e| e.into_inner()) = [None, None];
+    *PREFS.lock().unwrap_or_else(|e| e.into_inner()) = [None, None, None];
 }
 
 fn save(app: &AppPaths, prefs: ConsolePrefs, space: Space) {
@@ -223,5 +226,6 @@ fn write(app: &AppPaths, prefs: &ConsolePrefs, space: Space) -> anyhow::Result<(
     match space {
         Space::Games => prefs.save(app),
         Space::Watch => crate::fork::watch::prefs::save(app, prefs),
+        Space::Youtube => crate::fork::watch::youtube_prefs::save(app, prefs),
     }
 }

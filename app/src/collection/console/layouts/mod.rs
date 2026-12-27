@@ -341,6 +341,9 @@ fn shelf_click(si: usize, cols: &[usize], i: usize, c: usize) -> Vec<Pad> {
 
 /// How many a row holds, in the space's word.
 fn count_label(n: usize) -> String {
+    if crate::console::themes::active_space() == Space::Youtube {
+        return crate::fork::watch::videos::count(n);
+    }
     // Fork-Seam: F-008 — Watch counts titles.
     if crate::console::themes::active_space() == Space::Watch {
         crate::fork::watch::my_list::count(n)
@@ -351,6 +354,10 @@ fn count_label(n: usize) -> String {
 
 /// What a layout shows when the tab has no games.
 fn no_games() -> AnyElement {
+    if crate::console::themes::active_space() == Space::Youtube {
+        let body = tr!("No video of your channels belongs here now.");
+        return kit::empty(Icon::GridView, tr!("Nothing here yet"), body).into_any_element();
+    }
     // Fork-Seam: F-008 — a Watch page is rows of titles, chosen in its settings.
     if crate::console::themes::active_space() == Space::Watch {
         let body = tr!("Its rows are chosen in \u{2630} \u{2192} Customize.");
@@ -550,6 +557,9 @@ impl CollectionView {
         }
         // Fork-Seam: F-008 — a row of the person's list opens it.
         if self.open_my_list(&shelf.kind) || self.watch_open_catalogue() {
+            return;
+        }
+        if self.open_video_shelf(&shelf.kind) {
             return;
         }
         let status = shelf.kind.strip_prefix("status:").and_then(|id| self.lib.as_ref()?.statuses.iter().position(|s| s.id == id));

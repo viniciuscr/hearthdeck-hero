@@ -24,7 +24,7 @@ A mosaic of 6 by 3 cells with no hole in it (`heronite_home::tiles::plan`):
   the last two weeks and was not started. The title leaves Continue while it is here:
   nothing is on Home twice.
 - **YouTube** — the new videos of the last week, one of each channel the account follows
-  ([YOUTUBE.md](YOUTUBE.md)); with none, the way into its page. They share the new
+  ([YOUTUBE.md](YOUTUBE.md)); with none, the way into its space. They share the new
   episodes' row. A video left half-way is in Continue.
 - **From your watchlist** — one title of it not started, another each day; R3 picks
   another now.

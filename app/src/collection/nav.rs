@@ -289,7 +289,7 @@ impl CollectionView {
             // Each space has its own Statistics page: the games' chart of
             // playtime, or the recap of what was watched.
             Page::Statistics => {
-                if self.space == crate::collection::Space::Watch {
+                if self.space.watches() {
                     self.pages.watch_stats.is_none()
                 } else {
                     self.pages.stats.is_none()
@@ -399,7 +399,7 @@ impl CollectionView {
                 self.pages.hooks.insert(Page::Recomps, crate::console::PadHook::new(&v));
                 self.pages.recomps = Some(v.into());
             }
-            Page::Statistics if self.space == crate::collection::Space::Watch => {
+            Page::Statistics if self.space.watches() => {
                 // The recap reads a file and draws it, and loads its art from
                 // the Watch projection; the close button navigates back here.
                 let v = cx.new(|cx| crate::fork::watch::stats_page::WatchStatsPage::new(&ctx, cx));
@@ -799,7 +799,7 @@ impl CollectionView {
     /// The Statistics page's view: the games' in the Games space, the recap in
     /// the Watch one. Both are created lazily by `ensure_page`.
     fn statistics_view(&self) -> Option<AnyView> {
-        if self.space == crate::collection::Space::Watch {
+        if self.space.watches() {
             self.pages.watch_stats.clone()
         } else {
             self.pages.stats.clone()

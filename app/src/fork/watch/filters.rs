@@ -9,13 +9,17 @@ use super::sources;
 
 pub fn retain_and_sort(
     games: &mut Vec<&CollectionGame>,
+    videos: bool,
     kind: usize,
     genre: Option<&str>,
     provider: Option<&str>,
     sort: usize,
     fixed_kind: Option<&str>,
 ) {
-    if fixed_kind.is_none() {
+    // A video is no film or series: what there is to ask of it is whether it was seen.
+    if videos {
+        super::videos::retain_state(games, kind);
+    } else if fixed_kind.is_none() {
         games.retain(|g| match kind {
             1 => sources::kind(g) == "movie",
             2 => sources::kind(g) == "series",
@@ -40,6 +44,8 @@ pub fn retain_and_sort(
     // one kept from another grid does not touch it.
     match if fixed_kind.is_some() { 0 } else { sort } {
         1 => games.sort_by(|a, b| title_order(a, b)),
+        // They come the newest first.
+        2 if videos => games.reverse(),
         2 => games.sort_by(|a, b| release_key(b).cmp(release_key(a)).then_with(|| title_order(a, b))),
         3 => games.sort_by(|a, b| b.last_played.cmp(&a.last_played).then_with(|| title_order(a, b))),
         _ => {}

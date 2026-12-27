@@ -15,7 +15,6 @@ use heronite_watch::types::Title;
 use heronite_watch::youtube::{self, Video};
 
 use super::super::layouts::{daily_rank, week_secs};
-use super::super::youtube::picture;
 use crate::collection::data::played_ago;
 use crate::collection::Space;
 use crate::fork::watch::{my_list, sources};
@@ -228,7 +227,7 @@ fn of_videos(app: &AppPaths) -> Vec<Card> {
         new: None,
         seen: None,
         done: false,
-        art: picture(video),
+        art: picture_of(video),
         what: What::Video(Box::new(video.clone())),
     };
     let going = youtube::started(&seen).into_iter().map(|seen| Card { when: Some(seen.at), seen: seen.part(), ..card(&seen.video) });
@@ -238,6 +237,13 @@ fn of_videos(app: &AppPaths) -> Vec<Card> {
         .filter(|video| video.published > oldest && channels.insert(video.channel.as_str()))
         .map(|video| Card { new: Some(video.published.to_rfc3339()), ..card(video) });
     going.chain(new).collect()
+}
+
+/// Where a video's picture is, every place it can be.
+fn picture_of(video: &Video) -> Vec<ImageRef> {
+    let first = youtube::picture(video);
+    let others = youtube::other_pictures(&first);
+    std::iter::once(first).chain(others).map(ImageRef::Url).collect()
 }
 
 /// The episode a series goes on with, or what is left of a film.

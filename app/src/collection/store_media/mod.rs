@@ -46,7 +46,7 @@ use heronite_metadata::store_media::{self, cache, MediaGame, SteamTarget, StoreM
 use heronite_metadata::{Endpoints, Http, Lookup};
 use smallvec::smallvec;
 
-use super::{CollectionView, Space};
+use super::CollectionView;
 use crate::dialogs::metadata_wizard::{hub, HubGlobal};
 
 impl StoreMediaUi {
@@ -256,7 +256,7 @@ impl CollectionView {
         }
         // Films have no store page: nothing to read, and no Steam lookup by
         // title for a film's name.
-        if !self.media_wanted() || self.space == Space::Watch {
+        if !self.media_wanted() || self.space.watches() {
             if self.media.game.is_some() {
                 self.media.reset();
             }

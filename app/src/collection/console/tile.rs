@@ -75,8 +75,10 @@ impl CollectionView {
     /// lists would be "added" on the first load — so there it is a recent release
     /// instead (`sources::is_new_release`, a week).
     fn tile_is_new(&self, g: &CollectionGame) -> bool {
-        if self.space == crate::collection::Space::Watch {
-            return crate::fork::watch::sources::is_new_release(g);
+        if self.space.watches() {
+            // F-035: a video that was seen is no longer news.
+            let news = !self.is_youtube() || crate::fork::watch::videos::is_unseen(g);
+            return news && crate::fork::watch::sources::is_new_release(g);
         }
         self.game_extras.added.get(&g.key).is_some_and(|day| is_new(day))
     }
@@ -84,7 +86,7 @@ impl CollectionView {
     /// What [`seen_bar`] shows on `key`, in Watch: where the person is, not a badge,
     /// so a theme without badges has it too.
     pub(super) fn console_seen_part(&self, key: &str) -> Option<f32> {
-        if self.space != crate::collection::Space::Watch {
+        if !self.space.watches() {
             return None;
         }
         let game = self.lib.as_ref()?.get(key)?;
@@ -230,6 +232,7 @@ impl CollectionView {
                 crate::collection::Space::Watch => {
                     crate::fork::watch::sources::origins(g).first().copied().unwrap_or_default().to_uppercase()
                 }
+                crate::collection::Space::Youtube => crate::fork::watch::videos::channel(g).to_uppercase(),
                 crate::collection::Space::Games => self.console_origin(g).to_uppercase(),
             })
         });

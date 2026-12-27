@@ -24,10 +24,8 @@ use std::collections::BTreeMap;
 pub(super) enum Item {
     /// F-035: the start screen, over both spaces.
     Home,
-    /// F-035: its own page, for whoever has a Google client here.
-    Youtube,
     Go(Page),
-    /// Switches the Collection between games and movies.
+    /// Switches the Collection between games, movies and videos.
     Space(Space),
     /// Epic Games, GOG and Amazon Games: the store page shown last.
     Stores,
@@ -55,10 +53,10 @@ impl Item {
     fn label(&self) -> SharedString {
         match self {
             Item::Home => tr!("Home").into(),
-            Item::Youtube => "YouTube".into(),
             Item::Go(p) => p.title().into(),
             Item::Space(Space::Games) => tr!("Games").into(),
             Item::Space(Space::Watch) => tr!("Watch").into(),
+            Item::Space(Space::Youtube) => "YouTube".into(),
             Item::Stores => crate::pages::stores::title().into(),
             Item::AddGame => tr!("Add game").into(),
             Item::Customize => tr!("Customize").into(),
@@ -73,10 +71,10 @@ impl Item {
     fn icon(&self) -> Icon {
         match self {
             Item::Home => Icon::Home,
-            Item::Youtube => CollectionView::youtube_icon(),
             Item::Go(p) => p.icon(),
             Item::Space(Space::Games) => Icon::SportsEsports,
             Item::Space(Space::Watch) => Icon::Videocam,
+            Item::Space(Space::Youtube) => Icon::BrandYouTube,
             Item::Stores => Icon::Storefront,
             Item::AddGame => Icon::Add,
             Item::Customize => Icon::Tune,
@@ -269,9 +267,9 @@ impl CollectionView {
         });
         let mut items = items(&self.ui.ext_slots, show);
         if self.youtube_there() {
-            // F-035: under the spaces, which lead every theme's menu.
+            // F-035: with the other spaces, which lead every theme's menu.
             let spaces = items.iter().take_while(|item| matches!(item, Item::Home | Item::Space(_) | Item::Go(Page::Collection))).count();
-            items.insert(spaces, Item::Youtube);
+            items.insert(spaces, Item::Space(Space::Youtube));
         }
         items
     }
@@ -281,9 +279,8 @@ impl CollectionView {
         let items = self.menu_items(cx);
         let wanted = match self.space {
             _ if self.page == Page::Collection && self.console.screen == Screen::Home => Some(Item::Home),
-            _ if self.page == Page::Collection && self.console.screen == Screen::Youtube => Some(Item::Youtube),
             Space::Games => None,
-            Space::Watch => Some(Item::Space(Space::Watch)),
+            space => Some(Item::Space(space)),
         };
         wanted
             .and_then(|wanted| items.iter().position(|item| *item == wanted))
@@ -308,10 +305,6 @@ impl CollectionView {
             match items[cur].clone() {
                 Item::Home => {
                     self.open_home(window, cx);
-                    self.navigate(Page::Collection, window, cx);
-                }
-                Item::Youtube => {
-                    self.open_youtube(window, cx);
                     self.navigate(Page::Collection, window, cx);
                 }
                 Item::Go(Page::Collection) => {

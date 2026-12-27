@@ -14,7 +14,7 @@ use super::super::CollectionView;
 use super::layouts::DrawnOrder;
 use crate::console::ext_surface::{ext_shelf_game_keys, ext_shelf_surface};
 use crate::console::theme_rows;
-use crate::fork::watch::my_list;
+use crate::fork::watch::{my_list, videos};
 use crate::ui::hui::cached_snapshot;
 
 /// One row of covers.
@@ -209,6 +209,10 @@ impl CollectionView {
 
     /// Whether `g` belongs to a tab's `source` (see `TabSpec::source`).
     pub(super) fn console_in_source(&self, lib: &Library, g: &CollectionGame, source: &str) -> bool {
+        // F-035: what the YouTube space's tabs show.
+        if let Some(here) = self.is_youtube().then(|| videos::in_source(g, source)).flatten() {
+            return here;
+        }
         let (kind, value) = source.split_once(':').unwrap_or((source, ""));
         match kind {
             "installed" => g.installed,
@@ -373,6 +377,8 @@ impl CollectionView {
                     lib.statuses.iter().map(|st| ShelfSpec::new(&format!("status:{}", st.id), true)).collect()
                 } else if s.kind == "systems" {
                     system_shelves(org.systems_of(&games), &theme.shelves)
+                } else if s.kind == videos::CHANNELS {
+                    videos::channel_shelves(&games, &theme.shelves)
                 } else {
                     vec![s.clone()]
                 }
@@ -465,6 +471,10 @@ impl CollectionView {
     /// main row is the layout's: the last played, which here would be a history of
     /// what was finished.
     pub(super) fn home_lead(&self, source: &str) -> Option<Vec<SharedString>> {
+        // F-035: a tab of videos other than the first goes the newest first.
+        if self.is_youtube() && !leads(self.space, source) {
+            return Some(self.video_keys(source, false));
+        }
         leads(self.space, source).then(|| self.cached_shelves(source).first().map(|shelf| shelf.keys.clone()).unwrap_or_default())
     }
 
@@ -569,6 +579,9 @@ impl CollectionView {
     /// series that is out.
     pub(super) fn watch_finished_title(&self, game: &CollectionGame) -> bool {
         use crate::fork::watch::sources::{id, is_series, kind, watch_state, WatchState};
+        if self.is_youtube() {
+            return videos::is_watched(game);
+        }
         let Some(lib) = self.lib.as_ref().filter(|_| self.space == crate::collection::Space::Watch) else { return false };
         let name = |kind: &str, id: &str| format!("{kind}:{id}");
         let known = {
@@ -665,6 +678,10 @@ impl CollectionView {
 
     fn shelf_games<'a>(&self, lib: &Library, games: &[&'a CollectionGame], kind: &str) -> Vec<&'a CollectionGame> {
         let (k, value) = kind.split_once(':').unwrap_or((kind, ""));
+        // F-035: the YouTube space's shelves.
+        if let Some(videos) = self.is_youtube().then(|| videos::of_shelf(games, kind)).flatten() {
+            return videos;
+        }
         // A game with copies once, whichever of its copies the shelf picks.
         let pick = |f: &dyn Fn(&CollectionGame) -> bool| self.collapse_copies(lib, games.iter().copied().filter(|g| f(g)).collect());
         match k {
@@ -754,7 +771,11 @@ const EVERY: &str = "shelf:every";
 /// and the pages of one type have the rows Settings lists, My list the lists the
 /// person left on.
 fn leads(space: crate::collection::Space, source: &str) -> bool {
-    space == crate::collection::Space::Watch && (source == "all" || source == my_list::SOURCE || source.starts_with("type:"))
+    match space {
+        crate::collection::Space::Games => false,
+        crate::collection::Space::Watch => source == "all" || source == my_list::SOURCE || source.starts_with("type:"),
+        crate::collection::Space::Youtube => source == "all",
+    }
 }
 
 /// The Continue watching rail of `started` (each title with when), in its order;

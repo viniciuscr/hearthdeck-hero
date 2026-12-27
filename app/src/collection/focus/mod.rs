@@ -710,7 +710,7 @@ fn body(lay: &Layout, s: Sections) -> Div {
     } = s;
     // Films have no screenshots, store media, links, HLTB, timeline,
     // DLC or achievements in v1: their page carries the streams instead.
-    let (screenshots, timeline, related, achievements, dlc, media, links, hltb) = if space == Space::Watch {
+    let (screenshots, timeline, related, achievements, dlc, media, links, hltb) = if space.watches() {
         (None, None, None, None, None, None, None, None)
     } else {
         (screenshots, timeline, related, achievements, dlc, media, links, hltb)

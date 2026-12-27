@@ -231,12 +231,26 @@ impl Nav {
 
     /// Fork-Seam: F-008 — the keys of a Watch grid, in the order
     /// `fork/watch/filters.rs` applies (best search matches first).
-    fn watch_keys(&self, games: &[std::sync::Arc<CollectionGame>], search: &str, fixed_kind: Option<&str>) -> Vec<SharedString> {
+    fn watch_keys(
+        &self,
+        games: &[std::sync::Arc<CollectionGame>],
+        videos: bool,
+        search: &str,
+        fixed_kind: Option<&str>,
+    ) -> Vec<SharedString> {
         let f = &self.filters;
         let folded = heronite_data::fuzzy::fold(search.trim());
         let tokens = heronite_data::fuzzy::tokens(&folded);
         let mut games: Vec<&CollectionGame> = games.iter().map(|g| g.as_ref()).collect();
-        crate::fork::watch::filters::retain_and_sort(&mut games, f.kind, f.genre.as_deref(), f.provider.as_deref(), f.sort, fixed_kind);
+        crate::fork::watch::filters::retain_and_sort(
+            &mut games,
+            videos,
+            f.kind,
+            f.genre.as_deref(),
+            f.provider.as_deref(),
+            f.sort,
+            fixed_kind,
+        );
         if !tokens.is_empty() {
             // Same search as the desktop Collection; stable, so the sort orders ties.
             let mut scored: Vec<(i32, &CollectionGame)> =
@@ -360,9 +374,10 @@ impl CollectionView {
         let search = self.console.search.clone();
         // Fork-Seam: F-008 — a Watch grid is filtered and ordered by the fork's
         // own rules (`fork/watch/filters.rs`); a game grid by the upstream ones.
-        let fresh = if self.space == Space::Watch {
+        let fresh = if self.space.watches() {
+            let videos = self.space == Space::Youtube;
             let fixed_kind = spec.source.strip_prefix("type:");
-            let keys = self.tab_nav(tab).grid.watch_keys(&games, &search, fixed_kind);
+            let keys = self.tab_nav(tab).grid.watch_keys(&games, videos, &search, fixed_kind);
             self.collapse_keys(&lib, keys)
         } else {
             let keys = self.filtered_keys(&filters, &games, &lib);
@@ -387,7 +402,7 @@ impl CollectionView {
         look::theme().layouts.jump_letters
             && self.console.search.is_empty()
             // Fork-Seam: F-008 — A–Z is Watch's second order (`WATCH_SORT`).
-            && self.console.tab_navs.get(tab).is_none_or(|n| n.grid.filters.sort == usize::from(self.space == Space::Watch))
+            && self.console.tab_navs.get(tab).is_none_or(|n| n.grid.filters.sort == usize::from(self.space.watches()))
     }
 
     fn grid_cols(&self, window: &Window, panel: bool, rail: bool) -> usize {
@@ -430,11 +445,8 @@ impl CollectionView {
         // Fork-Seam: F-008 — a Watch grid's chips are the Filters panel's own
         // rows, so a catalogue tab shows its source's catalogs, orders and filters
         // rather than the games' set.
-        let chips = if self.space == Space::Watch {
-            self.watch_chips()
-        } else {
-            self.tab_nav(tab).grid.chips(&lib, &cats, &search, group.as_deref())
-        };
+        let chips =
+            if self.space.watches() { self.watch_chips() } else { self.tab_nav(tab).grid.chips(&lib, &cats, &search, group.as_deref()) };
         self.categories = cats;
         let nav = &mut self.tab_nav(tab).grid;
         nav.cols = cols;
@@ -527,7 +539,7 @@ impl CollectionView {
         let body = if keys.is_empty() {
             match crate::collection::watch_catalog::feed_kind(&spec.source) {
                 Some(kind) => self.watch_catalog_empty(kind),
-                None if self.space == Space::Watch => self.watch_grid_empty(tab, spec),
+                None if self.space.watches() => self.watch_grid_empty(tab, spec),
                 None => {
                     kit::empty(Icon::FaSearch, tr!("No games match"), tr!("Change the filters above or the search (Y).")).into_any_element()
                 }
@@ -610,7 +622,7 @@ impl CollectionView {
 
     fn grid_panel(&mut self, g: &CollectionGame, w: f32, window: &Window) -> AnyElement {
         let theme = look::theme();
-        let watch = self.space == crate::collection::Space::Watch;
+        let watch = self.space.watches();
         let dash = || "\u{2014}".to_string();
         let key = SharedString::from(g.key.clone());
         let h = (w * 9. / 16.).round();
@@ -701,7 +713,7 @@ impl CollectionView {
         // Fork-Seam: F-008 — a Watch grid's bar is the Filters panel's own list:
         // A opens the row's values (the search its keyboard), X resets the row,
         // ◀ ▶ move along the bar, and Y opens the panel.
-        if self.space == Space::Watch {
+        if self.space.watches() {
             if let Some(at) = self.tab_nav(tab).grid.toolbar {
                 let items = self.filter_items();
                 let at = at.min(items.len().saturating_sub(1));
@@ -843,7 +855,7 @@ impl CollectionView {
 
     pub(super) fn grid_hints(&self, tab: usize, _spec: &TabSpec) -> Vec<Hint> {
         if let Some(at) = self.console.tab_navs.get(tab).and_then(|n| n.grid.toolbar) {
-            let a = if self.space == Space::Watch {
+            let a = if self.space.watches() {
                 // Fork-Seam: F-008 — a Watch chip opens its values' list; the
                 // search chip opens the keyboard.
                 let items = self.filter_items();

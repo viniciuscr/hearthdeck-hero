@@ -182,6 +182,8 @@ pub enum Space {
     #[default]
     Games,
     Watch,
+    /// The videos of the channels a YouTube account follows (F-035).
+    Youtube,
 }
 
 /// What a space offers in a game page and its action menus. The theme decides
@@ -198,12 +200,17 @@ pub struct SpaceCapabilities {
 }
 
 impl Space {
+    /// Whether what it holds is watched, not played.
+    pub fn watches(self) -> bool {
+        self != Space::Games
+    }
+
     pub fn capabilities(self) -> SpaceCapabilities {
         match self {
             Space::Games => {
                 SpaceCapabilities { install: true, status: true, offers: true, rating: true, facts: true, copies: true, manage: true }
             }
-            Space::Watch => SpaceCapabilities {
+            Space::Watch | Space::Youtube => SpaceCapabilities {
                 install: false,
                 status: false,
                 offers: false,
@@ -398,6 +405,7 @@ impl CollectionView {
         match self.space {
             Space::Games => heronite_i18n::tr!("Games"),
             Space::Watch => heronite_i18n::tr!("Watch"),
+            Space::Youtube => "YouTube",
         }
     }
 
@@ -427,20 +435,24 @@ impl CollectionView {
         // cheaper than asking which view a stale one is.
         self.forget_statistics();
         self.reset_space_state();
+        if space == Space::Youtube {
+            self.youtube_opened();
+        }
         self.images.clear_failed();
         self.reload(cx);
         cx.notify();
     }
 
-    pub(super) fn watch_ui_state_path(&self) -> std::path::PathBuf {
-        self.app_paths.config.join("watch-ui-state.json")
+    /// Where a space that is not the games' keeps its view.
+    pub(super) fn space_ui_state_path(&self, space: Space) -> std::path::PathBuf {
+        self.app_paths.config.join(if space == Space::Youtube { "youtube-ui-state.json" } else { "watch-ui-state.json" })
     }
 
     fn load_ui_for(&self, space: Space) -> UiState {
         match space {
             Space::Games => UiState::load(&self.app_paths),
-            Space::Watch => {
-                let path = self.watch_ui_state_path();
+            Space::Watch | Space::Youtube => {
+                let path = self.space_ui_state_path(space);
                 let saved = heronite_data::json_store::read_value(&path)
                     .ok()
                     .filter(|value| value.is_object())
@@ -467,6 +479,7 @@ impl CollectionView {
         match self.space {
             Space::Games => self.data_paths.clone(),
             Space::Watch => DataPaths::at(self.app_paths.cache.join(heronite_watch::library::ROOT)),
+            Space::Youtube => DataPaths::at(self.app_paths.cache.join(heronite_watch::youtube::ROOT)),
         }
     }
 

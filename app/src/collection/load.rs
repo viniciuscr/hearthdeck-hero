@@ -32,6 +32,7 @@ fn load_all(data_paths: &DataPaths, app: &AppPaths, cache: &std::path::Path, inc
     let mut lib = match space {
         Space::Games => Library::load_with(data_paths, include_hidden)?,
         Space::Watch => heronite_watch::library::library(app, include_hidden)?,
+        Space::Youtube => heronite_watch::youtube::library(app, include_hidden)?,
     };
     let paths = &lib.paths;
     let wiki = WikiCache::load(paths);
@@ -49,7 +50,7 @@ fn load_all(data_paths: &DataPaths, app: &AppPaths, cache: &std::path::Path, inc
     let play_setups = heronite_data::game_actions::load_play(paths);
     let collections = match space {
         Space::Watch => heronite_watch::collections::enabled(app),
-        Space::Games => Vec::new(),
+        Space::Games | Space::Youtube => Vec::new(),
     };
     log::info!("library: {} games loaded in {:?}", lib.games.len(), t.elapsed());
     Ok(Loaded { lib, wiki, categories, smart_groups, extras, actions, ask_on_play, play_setups, collections })

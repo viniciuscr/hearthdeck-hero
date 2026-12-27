@@ -211,7 +211,7 @@ impl CollectionView {
     /// The game's status: its name and colour. A film has none: "Not Played" is the
     /// games' word, and its own facts say how much of it was watched.
     pub(super) fn console_status(&self, g: &CollectionGame) -> Option<(String, Rgba)> {
-        if self.space == crate::collection::Space::Watch {
+        if self.space.watches() {
             return None;
         }
         let s = self.lib.as_ref()?.statuses.iter().find(|s| s.id == g.status_id)?;
@@ -237,9 +237,14 @@ impl CollectionView {
 
     pub(super) fn console_chips(&self, g: &CollectionGame) -> Div {
         // F-021: a film's chips say what its line does, and what its details know.
-        if self.space == crate::collection::Space::Watch {
-            let origin = crate::fork::watch::sources::origins(g).join(" \u{b7} ");
-            let known = [crate::collection::watch_facts::year_label(g), self.watch_card_runtime(g), self.watch_card_rating(g)];
+        if self.space.watches() {
+            let origin = crate::collection::watch_facts::store_line(self.space, g, "", true);
+            let known = if self.is_youtube() {
+                crate::fork::watch::videos::facts(g)
+            } else {
+                let known = [crate::collection::watch_facts::year_label(g), self.watch_card_runtime(g), self.watch_card_rating(g)];
+                known.into_iter().flatten().collect()
+            };
             return div()
                 .flex()
                 .flex_wrap()
@@ -247,8 +252,12 @@ impl CollectionView {
                 .gap(u(10.))
                 .text_size(u(16.))
                 .child(div().font_weight(theme::W_BOLD).text_color(theme::text_primary()).child(origin))
-                .children(known.into_iter().flatten().map(|fact| outlined(fact, 14.)))
-                .children(played_time(g).map(|t| div().text_color(theme::text_muted()).child(watched_or_played(self.space, &t))));
+                .children(known.into_iter().map(|fact| outlined(fact, 14.)))
+                .children(
+                    played_time(g)
+                        .filter(|_| !self.is_youtube())
+                        .map(|t| div().text_color(theme::text_muted()).child(watched_or_played(self.space, &t))),
+                );
         }
         let score = g.critic_score().filter(|s| *s > 0.);
         div()
@@ -281,13 +290,15 @@ impl CollectionView {
         let genres = match self.space {
             crate::collection::Space::Games => g.genres().into_iter().map(str::to_owned).collect(),
             crate::collection::Space::Watch => self.watch_card_genres(g),
+            // The channel is said already.
+            crate::collection::Space::Youtube => Vec::new(),
         };
         (!genres.is_empty()).then(|| div().flex().flex_wrap().gap(u(8.)).children(genres.into_iter().take(4).map(|t| outlined(t, 13.))))
     }
 
     /// F-021: whether a Watch grid, whose facts are upstream's one line, shows chips.
     pub(super) fn watch_chip_facts(&self) -> bool {
-        self.space == crate::collection::Space::Watch && look::theme().hero.fact_style == FactStyle::Chips
+        self.space.watches() && look::theme().hero.fact_style == FactStyle::Chips
     }
 
     pub(super) fn console_stats(&self, g: &CollectionGame, max: usize) -> AnyElement {
@@ -307,7 +318,7 @@ impl CollectionView {
                     lines.push((Icon::Star, format!("{s:.0}"), Some(score_color(s))));
                 }
             }
-            crate::collection::Space::Watch => {
+            crate::collection::Space::Watch | crate::collection::Space::Youtube => {
                 if let Some(time) = played_time(g) {
                     lines.push((Icon::AccessTime, watched_or_played(crate::collection::Space::Watch, &time), None));
                 }
@@ -380,7 +391,7 @@ impl CollectionView {
         if let Some(ago) = self.console_last_played(&g).as_deref().and_then(played_ago).filter(|_| how.last_played) {
             let when = match self.space {
                 crate::collection::Space::Games => tr!("Last played {when}", when = ago.to_lowercase()),
-                crate::collection::Space::Watch => tr!("Last watched {at}", at = ago.to_lowercase()),
+                _ => tr!("Last watched {at}", at = ago.to_lowercase()),
             };
             line = format!("{line} \u{b7} {when}");
         }

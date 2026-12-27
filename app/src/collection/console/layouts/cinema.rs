@@ -221,7 +221,7 @@ impl CollectionView {
     }
 
     fn cinema_facts(&self, g: &CollectionGame) -> Div {
-        if self.space == crate::collection::Space::Watch {
+        if self.space.watches() {
             return self.cinema_watch_facts(g);
         }
         let dash = || "\u{2014}".to_string();

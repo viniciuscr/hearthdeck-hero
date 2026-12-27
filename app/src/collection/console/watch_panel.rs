@@ -20,6 +20,7 @@ use crate::console::pointer::{self, Clickable};
 use crate::console::{look, Pad};
 use crate::fork::watch::my_list::{self, List};
 use crate::fork::watch::sources as watch_sources;
+use crate::fork::watch::videos;
 use crate::icons::Icon;
 use crate::theme;
 use crate::ui::icon;
@@ -109,6 +110,12 @@ impl CollectionView {
     /// A Watch grid with nothing in it: an empty list says how it fills, a
     /// filtered one that nothing matched.
     pub(super) fn watch_grid_empty(&self, tab: usize, spec: &TabSpec) -> AnyElement {
+        if self.space == Space::Youtube {
+            let empty = self.watch_tab_games(tab, spec).is_empty();
+            let title = if empty { tr!("Nothing here yet") } else { tr!("No videos match") };
+            let about = if empty { "" } else { tr!("Change the filters above or the search (Y).") };
+            return kit::empty(Icon::FaSearch, title, about).into_any_element();
+        }
         if self.watch_tab_games(tab, spec).is_empty() {
             return kit::empty(Icon::GridView, tr!("Nothing here yet"), tr!("Titles are added from their own page.")).into_any_element();
         }
@@ -144,7 +151,7 @@ impl CollectionView {
         let kinds: Vec<(SharedString, Option<usize>)> = (0..3).map(|kind| (watch_kind_label(kind), None)).collect();
         let sorts: Vec<(SharedString, Option<usize>)> =
             (0..WATCH_SORT.len()).map(|sort| (watch_sort_label(&spec.source, sort), None)).collect();
-        let genre = f.genre.clone().unwrap_or_else(|| tr!("Any genre").to_string());
+        let genre = f.genre.clone().unwrap_or_else(|| any_genre().to_string());
         let provider = f.provider.clone().unwrap_or_else(|| tr!("Any provider").to_string());
         let row = |item: Item, label: String, ic: Icon, value: AnyElement| {
             let on = focus == item;
@@ -171,7 +178,7 @@ impl CollectionView {
         }
         if items.contains(&Item::Kind) {
             places.push((Item::Kind, children.len()));
-            children.push(kit::caption(tr!("Media type")).into_any_element());
+            children.push(kit::caption(kind_name()).into_any_element());
             children.push(
                 segments(&kinds, f.kind, focus == Item::Kind, |k| to(Item::Kind, &pointer::along(f.kind, k, Pad::Left, Pad::Right)))
                     .into_any_element(),
@@ -270,7 +277,7 @@ impl CollectionView {
                 let on = focus == Item::Genre;
                 let element = row(
                     Item::Genre,
-                    tr!("Genre").to_string(),
+                    genre_name().to_string(),
                     Icon::GridView,
                     kit::choice_clickable(
                         genre,
@@ -310,7 +317,11 @@ impl CollectionView {
                 children.push(element);
             }
         }
-        let count = tr!("{shown} of {total} titles", shown, total = games.len()).into();
+        let count = if self.space == Space::Youtube {
+            tr!("{shown} of {total} videos", shown, total = games.len()).into()
+        } else {
+            tr!("{shown} of {total} titles", shown, total = games.len()).into()
+        };
         FilterBody { children, places, count }
     }
 
@@ -345,7 +356,7 @@ impl CollectionView {
         let (title, values, current): (SharedString, Vec<SharedString>, usize) = match item {
             Item::Genre => {
                 let genres = watch_sources::genres(&games);
-                let mut values: Vec<SharedString> = vec![tr!("Any genre").into()];
+                let mut values: Vec<SharedString> = vec![any_genre().into()];
                 values.extend(genres.iter().map(|genre| SharedString::from(genre.clone())));
                 counts = Some(
                     std::iter::once(games.len())
@@ -353,7 +364,7 @@ impl CollectionView {
                         .collect(),
                 );
                 let current = choice_index(f.genre.as_deref(), &genres);
-                (tr!("Genre").into(), values, current)
+                (genre_name().into(), values, current)
             }
             Item::Provider => {
                 let providers = watch_sources::providers(&games);
@@ -372,7 +383,7 @@ impl CollectionView {
                 counts = Some(lists.iter().map(|list| self.console_games(list.source()).len()).collect());
                 (tr!("List").into(), lists.iter().map(|list| list.label().into()).collect(), f.list.min(lists.len() - 1))
             }
-            Item::Kind => (tr!("Media type").into(), (0..3).map(watch_kind_label).collect(), f.kind.min(2)),
+            Item::Kind => (kind_name().into(), (0..3).map(watch_kind_label).collect(), f.kind.min(2)),
             Item::Sort => match catalog_kind {
                 Some(kind) => {
                     let sorts = self.watch_descriptor(kind).map(|(_, descriptor)| descriptor.sorts).unwrap_or_default();
@@ -518,12 +529,12 @@ impl CollectionView {
                     (tr!("Search").into(), value)
                 }
                 Item::List => (tr!("List").into(), self.watch_list_at(f.list).label().into()),
-                Item::Kind => (tr!("Media type").into(), watch_kind_label(f.kind)),
+                Item::Kind => (kind_name().into(), watch_kind_label(f.kind)),
                 Item::Sort => match catalog_kind {
                     Some(kind) => (tr!("Sort").into(), sort_name(self.watch_feed_sort(kind))),
                     None => (tr!("Sort").into(), watch_sort_label(&spec.source, f.sort)),
                 },
-                Item::Genre => (tr!("Genre").into(), f.genre.clone().unwrap_or_else(|| tr!("Any genre").to_string()).into()),
+                Item::Genre => (genre_name().into(), f.genre.clone().unwrap_or_else(|| any_genre().to_string()).into()),
                 Item::Provider => (tr!("Provider").into(), f.provider.clone().unwrap_or_else(|| tr!("Any provider").to_string()).into()),
                 Item::Catalog => {
                     let value = catalog_kind.and_then(|kind| {
@@ -609,9 +620,44 @@ impl CollectionView {
     }
 }
 
+/// Whether the rows are about videos (F-035): asked by the names below, which have no
+/// view at hand.
+fn on_videos() -> bool {
+    crate::console::themes::active_space() == Space::Youtube
+}
+
+/// What the row of [`watch_kind_label`]'s values is called.
+fn kind_name() -> &'static str {
+    if on_videos() {
+        tr!("Show")
+    } else {
+        tr!("Media type")
+    }
+}
+
+/// What the row of genres is called: a video's genre is its channel.
+fn genre_name() -> &'static str {
+    if on_videos() {
+        tr!("Channel")
+    } else {
+        tr!("Genre")
+    }
+}
+
+fn any_genre() -> &'static str {
+    if on_videos() {
+        tr!("Any channel")
+    } else {
+        tr!("Any genre")
+    }
+}
+
 /// A local Watch order's name. The first keeps the order the titles came in: a
 /// feed's own, which is its popularity; My list's, the last added first.
 fn watch_sort_label(source: &str, sort: usize) -> SharedString {
+    if on_videos() {
+        return tr(videos::SORT[sort.min(videos::SORT.len() - 1)]).into();
+    }
     match WATCH_SORT.get(sort) {
         Some(label) if sort > 0 => tr(label).into(),
         _ if source == my_list::SOURCE => tr!("Recently added").into(),
@@ -621,6 +667,9 @@ fn watch_sort_label(source: &str, sort: usize) -> SharedString {
 
 /// A Watch tab's media type: all, films or series.
 fn watch_kind_label(kind: usize) -> SharedString {
+    if on_videos() {
+        return videos::state_label(kind).into();
+    }
     match kind {
         1 => tr!("Movies").into(),
         2 => tr!("Series").into(),

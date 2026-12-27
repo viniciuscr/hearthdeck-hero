@@ -27,7 +27,7 @@ impl CollectionView {
     pub(super) fn ensure_hltb_for_focus(&mut self, cx: &mut Context<Self>) {
         // Fork-Seam: F-012 — HowLongToBeat knows games, not films: asking it
         // about a title in the Watch space would put a game's times on a film.
-        if self.space == super::Space::Watch {
+        if self.space.watches() {
             return;
         }
         let Some(key) = self.focus.as_ref().map(|vm| vm.key.to_string()) else { return };

@@ -443,7 +443,7 @@ impl CollectionView {
     pub(super) fn nav_tabs(&self) -> Vec<Tab> {
         let mut tabs = current(&self.ui.pinned_tabs, self.pages.stores_page());
         // Fork-Seam: F-022 — the first tab is the space on screen, so it names Watch there.
-        if let Some(tab) = tabs.first_mut().filter(|t| t.page == Page::Collection && self.space == super::Space::Watch) {
+        if let Some(tab) = tabs.first_mut().filter(|t| t.page == Page::Collection && self.space.watches()) {
             tab.label = self.space_title().to_owned();
             tab.icon = Icon::Videocam;
         }

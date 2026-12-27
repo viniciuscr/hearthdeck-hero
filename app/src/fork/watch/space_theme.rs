@@ -19,10 +19,11 @@
 //!   library grid under another name, where `Movies` and `Series` are what a
 //!   person pages.
 
-use heronite_data::console_theme::{ConsoleTheme, Layout, MenuItemSpec, TabSpec, MAX_TABS};
+use heronite_data::console_theme::{ConsoleTheme, Layout, MenuItemSpec, ShelfSpec, TabSpec, TileShape, MAX_TABS};
 use heronite_i18n::tr;
 
 use super::my_list::SOURCE;
+use super::videos;
 use crate::collection::Space;
 
 /// The words the upstream presets use for a home of games. A space of films
@@ -79,24 +80,14 @@ pub fn validate(mut theme: ConsoleTheme, space: Space) -> ConsoleTheme {
             // skips a theme's copy), and upstream's presets carry it.
             theme.menu.items.retain(|item| !matches!(item.item.as_str(), "watch" | "games"));
             // A Watch theme's tabs and rails are not games'.
-            theme.tabs.retain(|tab| !tab.source.starts_with("type:") && tab.source != "shelf");
-            theme.shelves.retain(|shelf| !shelf.kind.starts_with("provider:"));
+            theme.tabs.retain(|tab| !tab.source.starts_with("type:") && tab.source != "shelf" && !videos::is_own(&tab.source));
+            theme.shelves.retain(|shelf| !shelf.kind.starts_with("provider:") && !videos::is_own(&shelf.kind));
             // A Watch hint does not belong in the games' copy.
             super::page_config::strip_hint(&mut theme);
             theme
         }
         Space::Watch => {
-            // Statistics is the Watch recap here, so the menu keeps its entry.
-            theme
-                .menu
-                .items
-                .retain(|item| matches!(item.item.as_str(), "statistics" | "customize" | "settings" | "desktop" | "power" | "separator"));
-            // Inserted at the top in reverse, so the menu reads statistics, customize.
-            for needed in ["customize", "statistics"] {
-                if !theme.menu.items.iter().any(|item| item.item == needed) {
-                    theme.menu.items.insert(0, MenuItemSpec::new(needed));
-                }
-            }
+            watch_menu(&mut theme);
             theme.tabs = theme.tabs.iter().filter_map(watch_tab).collect();
             // Two `favourites` tabs become one My list.
             let mut shelf = false;
@@ -125,15 +116,74 @@ pub fn validate(mut theme: ConsoleTheme, space: Space) -> ConsoleTheme {
             theme.shelves.retain(|shelf| heronite_data::console_theme::parse_ext_ref(&shelf.kind).is_some());
             theme
         }
+        Space::Youtube => {
+            watch_menu(&mut theme);
+            theme.tabs.retain(|tab| videos::has_source(&tab.source));
+            for tab in &mut theme.tabs {
+                if tab.source == "all" && GAME_WORDS.contains(&tab.name.as_str()) {
+                    tab.name = tr!("Home").to_string();
+                }
+            }
+            if theme.tabs.is_empty() {
+                theme.tabs.push(watch_home());
+            }
+            theme
+                .shelves
+                .retain(|shelf| videos::has_shelf(&shelf.kind) || heronite_data::console_theme::parse_ext_ref(&shelf.kind).is_some());
+            super::page_config::strip_hint(&mut theme);
+            theme
+        }
     }
+}
+
+/// The menu of a space of things to watch.
+fn watch_menu(theme: &mut ConsoleTheme) {
+    // Statistics is the Watch recap here, so the menu keeps its entry.
+    theme
+        .menu
+        .items
+        .retain(|item| matches!(item.item.as_str(), "statistics" | "customize" | "settings" | "desktop" | "power" | "separator"));
+    // Inserted at the top in reverse, so the menu reads statistics, customize.
+    for needed in ["customize", "statistics"] {
+        if !theme.menu.items.iter().any(|item| item.item == needed) {
+            theme.menu.items.insert(0, MenuItemSpec::new(needed));
+        }
+    }
+}
+
+/// What makes a theme YouTube's: a grid of everything to search and filter, its rows,
+/// and covers as wide as a video's picture.
+fn present_videos(theme: &mut ConsoleTheme) {
+    if !theme.tabs.iter().any(|tab| tab.layout == Layout::Grid) {
+        theme.tabs.truncate(MAX_TABS - 1);
+        theme.tabs.push(TabSpec::new(tr!("Videos"), Layout::Grid, "all"));
+    }
+    for tab in &mut theme.tabs {
+        if tab.layout == Layout::Grid && tab.name == "Library" {
+            tab.name = tr!("Videos").to_string();
+        }
+    }
+    // A theme made here has its own; one of games brings at most "Continue watching".
+    if !theme.shelves.iter().any(|shelf| videos::is_own(&shelf.kind)) {
+        let mut shelves: Vec<ShelfSpec> =
+            ["recent", videos::NEW, videos::CHANNELS].into_iter().map(|kind| ShelfSpec::new(kind, true)).collect();
+        shelves.extend(theme.shelves.drain(..).filter(|shelf| shelf.kind != "recent"));
+        theme.shelves = shelves;
+    }
+    theme.tiles.shape = TileShape::Landscape;
 }
 
 /// The theme ready for `space`: [`validate`], then the structure the space
 /// needs to be usable. Applied when a theme is taken, never on load.
 pub fn present(theme: ConsoleTheme, space: Space) -> ConsoleTheme {
     let mut theme = validate(theme, space);
-    if space != Space::Watch {
-        return theme;
+    match space {
+        Space::Games => return theme,
+        Space::Youtube => {
+            present_videos(&mut theme);
+            return theme;
+        }
+        Space::Watch => {}
     }
     renew_tabs(&mut theme);
     // The presets carry two tabs of everything — `Home` and `Library`, the
@@ -212,7 +262,26 @@ fn watch_tab(tab: &TabSpec) -> Option<TabSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heronite_data::console_theme::{presets, ShelfSpec};
+    use heronite_data::console_theme::presets;
+
+    #[test]
+    fn every_theme_is_usable_for_videos_and_a_load_changes_nothing() {
+        let own = super::super::youtube_prefs::own_theme();
+        for preset in presets::all().into_iter().chain([own]) {
+            let theme = present(preset.clone().normalized(), Space::Youtube);
+            assert!(theme.tabs.iter().any(|tab| tab.layout == Layout::Grid), "{} has no grid to filter", preset.id);
+            assert!(theme.tabs.iter().all(|tab| videos::has_source(&tab.source)) && theme.tabs.len() <= MAX_TABS, "{}", preset.id);
+            let kinds: Vec<&str> = theme.shelves.iter().map(|shelf| shelf.kind.as_str()).collect();
+            assert_eq!(kinds, ["recent", "new", "channels"], "{}", preset.id);
+            assert_eq!(validate(theme.clone().normalized(), Space::Youtube), theme, "{}", preset.id);
+        }
+    }
+
+    #[test]
+    fn the_videos_shelves_do_not_reach_the_games() {
+        let games = validate(present(presets::classic(), Space::Youtube), Space::Games);
+        assert!(games.shelves.iter().all(|shelf| !videos::is_own(&shelf.kind)));
+    }
 
     #[test]
     fn a_preset_gets_one_tab_per_watch_source() {

@@ -5,36 +5,29 @@ use heronite_i18n::{n_, tr};
 
 use crate::collection::Space;
 
-/// Whether the console shows Watch now, for the drawing that has no view at hand.
-fn watching() -> bool {
-    crate::console::themes::active_space() == Space::Watch
+/// `games`, `titles` or `videos`, for the space the console shows now: the drawing here
+/// has no view at hand.
+fn of_space(games: &'static str, titles: &'static str, videos: &'static str) -> &'static str {
+    match crate::console::themes::active_space() {
+        Space::Games => games,
+        Space::Watch => titles,
+        Space::Youtube => videos,
+    }
 }
 
 /// Everything a tab holds.
 pub fn all() -> &'static str {
-    if watching() {
-        tr!("All titles")
-    } else {
-        tr!("All games")
-    }
+    of_space(tr!("All games"), tr!("All titles"), tr!("All videos"))
 }
 
 /// The head of a synopsis.
 pub fn about() -> &'static str {
-    if watching() {
-        tr!("About")
-    } else {
-        tr!("About this game")
-    }
+    of_space(tr!("About this game"), tr!("About"), tr!("About"))
 }
 
 /// The on-screen keyboard's head.
 pub fn search() -> &'static str {
-    if watching() {
-        tr!("Search titles")
-    } else {
-        tr!("Search games")
-    }
+    of_space(tr!("Search games"), tr!("Search titles"), tr!("Search videos"))
 }
 
 /// What the theme picker says of `theme`: the presets are described by their games.

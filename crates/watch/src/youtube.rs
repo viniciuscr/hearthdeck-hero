@@ -22,8 +22,12 @@ use serde::{Deserialize, Serialize};
 
 pub use heronite_watch_youtube::auth::{DeviceCode, Step, SLOW_DOWN};
 pub use heronite_watch_youtube::{Channel, Video};
+pub use library::{library, video, ROOT};
+pub use picture::{other_pictures, picture};
 pub use seen::{mark, play, seen, started, Seen};
 
+mod library;
+mod picture;
 mod seen;
 
 /// How long a list stands before the account is asked again.

@@ -15,12 +15,24 @@ use crate::collection::Space;
 /// downloaded here, and have no journal.
 pub fn widgets(space: Space, theme: &DashboardWidgets) -> DashboardWidgets {
     let games = space == Space::Games;
-    DashboardWidgets { downloads: theme.downloads && games, journal: theme.journal && games, ..theme.clone() }
+    // A video has no list to pick from, and no other page to go to.
+    let listed = space != Space::Youtube;
+    DashboardWidgets {
+        downloads: theme.downloads && games,
+        journal: theme.journal && games,
+        random: theme.random && listed,
+        shortcuts: theme.shortcuts && listed,
+        ..theme.clone()
+    }
 }
 
 /// Whether the option `id` of the Customize panel is only the games'.
 pub fn option_hidden(space: Space, id: &str) -> bool {
-    space == Space::Watch && matches!(id, "layouts.dashboard.downloads" | "layouts.dashboard.journal")
+    match id {
+        "layouts.dashboard.downloads" | "layouts.dashboard.journal" => space.watches(),
+        "layouts.dashboard.random" | "layouts.dashboard.shortcuts" => space == Space::Youtube,
+        _ => false,
+    }
 }
 
 /// The name and the line of the options that read differently in Watch.

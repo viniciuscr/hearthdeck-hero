@@ -456,7 +456,11 @@ impl CollectionView {
         }
         // A catalogue lists a title; it does not install one (`watch_facts`).
         let store = crate::collection::watch_facts::store_line(self.space, g, &f.library, f.installed);
-        let label = if self.space == crate::collection::Space::Watch { tr!("Source") } else { tr!("Store") };
+        let label = match self.space {
+            crate::collection::Space::Games => tr!("Store"),
+            crate::collection::Space::Watch => tr!("Source"),
+            crate::collection::Space::Youtube => tr!("Channel"),
+        };
         rows.push((Icon::Folder, label.into(), store));
         if let Some(system) = &f.system {
             rows.push((Icon::SportsEsports, tr!("System").into(), system.to_string()));

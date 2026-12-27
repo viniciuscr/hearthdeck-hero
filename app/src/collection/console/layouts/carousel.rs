@@ -29,19 +29,22 @@ use crate::theme;
 const FILTERS: [&str; 4] = [n_!("All"), n_!("Installed"), n_!("Favourites"), n_!("Playing")];
 const ORDER: [usize; 4] = [CAROUSEL_INSTALLED, 0, 2, 3];
 const WATCH_ORDER: [usize; 3] = [CAROUSEL_INSTALLED, 0, 2];
+/// F-035: videos have no favourites.
+const VIDEO_ORDER: [usize; 2] = [CAROUSEL_INSTALLED, 0];
 
 /// The pills of the space. Fork-Seam: F-008 — nothing is installed or has a
 /// status in Watch: the first pill is what the person is watching.
 fn order() -> &'static [usize] {
     match active_space() {
         Space::Watch => &WATCH_ORDER,
+        Space::Youtube => &VIDEO_ORDER,
         Space::Games => &ORDER,
     }
 }
 
 /// The pill's name in the space.
 fn pill_name(id: usize) -> &'static str {
-    if id == CAROUSEL_INSTALLED && active_space() == Space::Watch {
+    if id == CAROUSEL_INSTALLED && active_space().watches() {
         tr!("Continue watching")
     } else {
         tr(FILTERS[id])
@@ -490,7 +493,7 @@ impl CollectionView {
     fn carousel_facts(&self, g: &CollectionGame) -> Div {
         let dash = || "\u{2014}".to_string();
         // Fork-Seam: F-008 — a film has its own facts.
-        if self.space == Space::Watch {
+        if self.space.watches() {
             let facts = self.watch_fact_list(g).into_iter().enumerate();
             let facts = facts.map(|(i, (label, value))| (i > 0, fact(label, div().child(value))));
             return facts.fold(div().flex().items_center(), |row, (next, fact)| row.children(next.then(divider)).child(fact));
@@ -515,8 +518,8 @@ impl CollectionView {
     /// The empty carousel: what the pill has none of, and LB / RB for the others.
     fn carousel_empty(&self, filter: usize) -> Div {
         let title = match filter {
-            0 if self.space == Space::Watch => tr!("Nothing here yet"),
-            CAROUSEL_INSTALLED if self.space == Space::Watch => tr!("Nothing to continue"),
+            0 if self.space.watches() => tr!("Nothing here yet"),
+            CAROUSEL_INSTALLED if self.space.watches() => tr!("Nothing to continue"),
             0 => tr!("No games yet"),
             CAROUSEL_INSTALLED => tr!("No installed games"),
             2 => tr!("No favourites yet"),
@@ -589,6 +592,10 @@ impl CollectionView {
         // order and the filters picked there.
         if self.is_my_list(spec) {
             return self.grid_keys(tab, spec);
+        }
+        // F-035: the videos in the order the space has them.
+        if self.space == Space::Youtube {
+            return self.video_keys(&spec.source, filter == CAROUSEL_INSTALLED);
         }
         if self.space == Space::Watch && filter != 0 {
             return self.watch_carousel(&spec.source, filter == CAROUSEL_INSTALLED);

@@ -12,14 +12,21 @@ pub type Loaded = (SharedString, u64, Result<Arc<Decoded>, ImageError>);
 
 /// Converts the data layer's chain (which ends with the bundled placeholder marker) to the loader's.
 pub fn to_chain(chain: &[heronite_data::ImageRef]) -> Vec<heronite_images::ImageRef> {
-    chain
+    let mut sources: Vec<heronite_images::ImageRef> = chain
         .iter()
         .filter_map(|r| match r {
             heronite_data::ImageRef::File(p) => Some(heronite_images::ImageRef::File(p.clone())),
             heronite_data::ImageRef::Url(u) => Some(heronite_images::ImageRef::Url(u.clone())),
             heronite_data::ImageRef::Fallback => None,
         })
-        .collect()
+        .collect();
+    // F-023: a video's picture is at several addresses, after everything else named one.
+    let videos = chain.iter().find_map(|r| match r {
+        heronite_data::ImageRef::Url(url) => Some(heronite_watch::youtube::other_pictures(url)).filter(|others| !others.is_empty()),
+        _ => None,
+    });
+    sources.extend(videos.into_iter().flatten().map(heronite_images::ImageRef::Url));
+    sources
 }
 
 /// Computes a game's cover, stage and cover-family image chains on demand from

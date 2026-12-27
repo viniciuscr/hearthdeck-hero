@@ -319,7 +319,7 @@ impl CollectionView {
         let status = self.console_status(g);
         let value = |text: String| div().truncate().text_size(u(15.)).text_color(theme::text_primary()).child(text);
         let row = || div().flex().gap(u(18.));
-        let watch = self.space == crate::collection::Space::Watch;
+        let watch = self.space.watches();
         let year = release_year(g).map_or_else(dash, |y| y.to_string());
         let genre = if watch {
             self.watch_card_genres(g).first().cloned().unwrap_or_else(dash)

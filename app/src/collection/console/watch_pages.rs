@@ -71,6 +71,9 @@ impl CollectionView {
     /// A title's facts under its name, without the games' words and without the
     /// ones there is nothing to say about.
     pub(super) fn watch_fact_list(&self, g: &CollectionGame) -> Vec<(&'static str, String)> {
+        if self.is_youtube() {
+            return crate::fork::watch::videos::named_facts(g);
+        }
         let last = self.console_last_played(g).as_deref().and_then(played_ago).map(|ago| (tr!("Last watched"), ago));
         let watched = played_time(g).map(|time| (tr!("Watched"), time));
         let year = release_year(g).map(|year| (tr!("Released"), year.to_string()));
@@ -80,6 +83,10 @@ impl CollectionView {
     /// What a layout's way into the whole library is in Watch, and how many it
     /// holds: My list, or everything when that page is off. `None` in Games.
     pub(super) fn watch_library_tile(&self) -> Option<(&'static str, String)> {
+        if self.is_youtube() {
+            let count = self.lib.as_ref().map_or(0, |lib| lib.games.len());
+            return Some((tr!("All videos"), crate::fork::watch::videos::count(count)));
+        }
         if self.space != Space::Watch {
             return None;
         }

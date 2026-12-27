@@ -325,6 +325,10 @@ impl CollectionView {
 
     pub(super) fn primary_action_on(&mut self, game: &heronite_data::collection::Game, cx: &mut Context<Self>) {
         let key = game.key.as_str();
+        if self.space == Space::Youtube {
+            self.youtube_play_key(key, cx);
+            return;
+        }
         if !self.space.capabilities().install {
             self.watch_primary(game, cx);
             return;
@@ -387,7 +391,7 @@ impl CollectionView {
     pub(super) fn save_ui(&self) {
         let result = match self.space {
             Space::Games => self.ui.save(&self.app_paths),
-            Space::Watch => heronite_data::json_store::write(&self.watch_ui_state_path(), &self.ui.to_value()),
+            Space::Watch | Space::Youtube => heronite_data::json_store::write(&self.space_ui_state_path(self.space), &self.ui.to_value()),
         };
         if let Err(err) = result {
             log::warn!("saving ui state: {err:#}");

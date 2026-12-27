@@ -131,6 +131,16 @@ impl CollectionView {
     }
 
     pub(super) fn filter_items(&self) -> Vec<Item> {
+        // F-035: videos have the fields of Watch that say something of a video.
+        if self.space == Space::Youtube {
+            let (target, spec) = self.filters_target();
+            let mut items = vec![Item::Search];
+            items.extend((spec.source == "all" || spec.source.starts_with("genre:")).then_some(Item::Kind));
+            items.push(Item::Sort);
+            let channels = !spec.source.starts_with("genre:") && !watch_sources::genres(&self.watch_tab_games(target, &spec)).is_empty();
+            items.extend(channels.then_some(Item::Genre));
+            return items;
+        }
         // Fork-Seam: F-008 — a Watch tab lists its own fields.
         if self.space == Space::Watch {
             let (target, spec) = self.filters_target();
@@ -285,10 +295,12 @@ impl CollectionView {
         };
         // The Watch genre and provider lists are the tab's own, the same the
         // grid applies (`fork/watch/filters.rs`).
-        let watch_games = if self.space == Space::Watch { self.watch_tab_games(target, &spec) } else { Vec::new() };
+        let watch_games = if self.space.watches() { self.watch_tab_games(target, &spec) } else { Vec::new() };
         let genres = watch_sources::genres(&watch_games);
         let providers = watch_sources::providers(&watch_games);
         match (pad, items[i]) {
+            // Watch's first order is the one its titles come in.
+            (Pad::X, _) if self.space.watches() => f = Filters { sort: 0, ..Filters::default() },
             (Pad::X, _) => f = Filters::default(),
             (Pad::Left | Pad::Right, Item::Show) => f.show = layouts::step(f.show, SHOW.len(), pad.dir(), false),
             (Pad::A, Item::Show) => f.show = (f.show + 1) % SHOW.len(),
@@ -324,7 +336,7 @@ impl CollectionView {
 
     /// The on-screen keyboard over the panel for the search.
     fn filters_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = if self.space == Space::Watch { tr!("Search titles") } else { tr!("Search games") };
+        let placeholder = crate::fork::watch::words::search();
         let osk = cx.new(|_| Osk::new(placeholder, &self.console.search));
         let sub = cx.subscribe_in(&osk, window, |this, _, ev: &OskEvent, _, cx| {
             if let OskEvent::Done(text) = ev {
@@ -366,7 +378,7 @@ impl CollectionView {
             Some(Item::Favourites) => vec![hint(Btn::A, tr!("Change"))],
             Some(Item::Pick(_)) => vec![hint(Btn::A, tr!("Choose")), hint(Btn::LeftRight, tr!("Change"))],
             // Fork-Seam: F-008 — the Watch rows with a list open the picker on A.
-            Some(Item::Catalog | Item::Sort | Item::Filter(_) | Item::Genre | Item::Provider) if self.space == Space::Watch => {
+            Some(Item::Catalog | Item::Sort | Item::Filter(_) | Item::Genre | Item::Provider) if self.space.watches() => {
                 vec![hint(Btn::A, tr!("Choose")), hint(Btn::LeftRight, tr!("Change"))]
             }
             _ => vec![hint(Btn::LeftRight, tr!("Change"))],
@@ -390,7 +402,7 @@ impl CollectionView {
             }
         };
         let at = items.iter().position(|i| *i == focus).unwrap_or(0);
-        let placeholder = if self.space == Space::Watch { tr!("Search titles") } else { tr!("Search games") };
+        let placeholder = crate::fork::watch::words::search();
         let field = kit::row_base(focus == Item::Search)
             .on_hover_pads(clicks(&items, at, Item::Search, &[]))
             .on_pads(clicks(&items, at, Item::Search, &[Pad::A]))
@@ -407,7 +419,7 @@ impl CollectionView {
                     .child(if search.is_empty() { SharedString::from(placeholder) } else { format!("{search}\u{2502}").into() }),
             );
         // Fork-Seam: F-008 — Watch tabs supply their own rows to the shared panel.
-        let FilterBody { children, places, count } = if self.space == Space::Watch {
+        let FilterBody { children, places, count } = if self.space.watches() {
             self.watch_filters_body(focus, &items, target, &spec, field.into_any_element())
         } else {
             let to = |item: Item, then: &[Pad]| -> Vec<Pad> { clicks(&items, at, item, then) };

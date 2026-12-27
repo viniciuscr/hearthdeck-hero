@@ -219,13 +219,13 @@ const SEAMS: &[Seam] = &[
     Seam {
         file: "app/src/collection/console/layouts/spotlight/parts.rs",
         register: &["F-008", "F-021"],
-        sites: &["Fork-Seam: F-008", "self.space == crate::collection::Space::Watch"],
+        sites: &["Fork-Seam: F-008", "self.space.watches()"],
         why: "the facts panel says watched, and names the length as a film's or a series'",
     },
     Seam {
         file: "app/src/collection/hltb_ui.rs",
         register: &["F-012"],
-        sites: &["Fork-Seam: F-012", "self.space == super::Space::Watch"],
+        sites: &["Fork-Seam: F-012", "self.space.watches()"],
         why: "HowLongToBeat knows games, so it is never asked about a film",
     },
     Seam {

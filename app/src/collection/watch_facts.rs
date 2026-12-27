@@ -14,6 +14,7 @@ use heronite_i18n::tr;
 use super::data::played_ago;
 use super::vm::{DetailField, DetailRow};
 use super::Space;
+use crate::fork::watch::videos;
 
 /// The time `g` was watched ("3h 54m"), `None` when it never was.
 pub(super) fn watched_time(g: &CollectionGame) -> Option<String> {
@@ -24,14 +25,14 @@ pub(super) fn watched_time(g: &CollectionGame) -> Option<String> {
 pub(super) fn time_label(space: Space, time: &str) -> String {
     match space {
         Space::Games => tr!("{time} played", time = time),
-        Space::Watch => tr!("{time} watched", time = time),
+        Space::Watch | Space::Youtube => tr!("{time} watched", time = time),
     }
 }
 
 /// The "when" half of a played line: "Last played 3 days ago" for a game,
 /// "Last watched 3 days ago" for a film, and the never-started wording.
 pub(super) fn when_label(space: Space, ago: Option<&str>, long: bool) -> String {
-    let watch = space == Space::Watch;
+    let watch = space.watches();
     match ago {
         Some(ago) if long && watch => tr!("Last watched {at}", at = ago.to_lowercase()),
         Some(ago) if long => tr!("Last played {when}", when = ago.to_lowercase()),
@@ -64,21 +65,25 @@ pub(super) fn year_label(g: &CollectionGame) -> Option<String> {
 /// "Stremio" once a stream is known) for a film or a series — where it was
 /// listed and what the source knows.
 pub(super) fn facts_line(space: Space, g: &CollectionGame, origin: &str) -> String {
+    if space == Space::Youtube {
+        let mut facts = videos::facts(g);
+        facts.insert(0, videos::channel(g).to_owned());
+        facts.retain(|fact| !fact.is_empty());
+        return facts.join(" \u{b7} ");
+    }
     let mut facts: Vec<String> = match space {
         Space::Games => vec![origin.to_owned()],
         // A catalogue stamps the provider that would resolve a stream, not one
         // that has it: the origin names the catalogue, and the stream source
         // joins it only when a probe found something.
-        Space::Watch => crate::fork::watch::sources::origins(g).into_iter().map(str::to_owned).collect(),
+        _ => crate::fork::watch::sources::origins(g).into_iter().map(str::to_owned).collect(),
     };
     match space {
         Space::Games => {
             facts.push(if g.installed { tr!("Installed").into() } else { tr!("Not installed").into() });
             facts.extend(watched_time(g).map(|time| time_label(Space::Games, &time)));
         }
-        Space::Watch => {
-            facts.extend(year_label(g));
-        }
+        _ => facts.extend(year_label(g)),
     }
     facts.retain(|fact| !fact.trim().is_empty());
     facts.join(" \u{b7} ")
@@ -88,7 +93,7 @@ pub(super) fn facts_line(space: Space, g: &CollectionGame, origin: &str) -> Stri
 /// game, "Last watched" and "Watched" for a film. A layout filters those rows by
 /// field, never by the translated label.
 pub(super) fn relabel(space: Space, rows: &mut [DetailRow]) {
-    if space != Space::Watch {
+    if !space.watches() {
         return;
     }
     for row in rows {
@@ -114,6 +119,7 @@ pub(super) fn store_line(space: Space, g: &CollectionGame, library: &str, instal
     match space {
         Space::Games => library_line(library, installed),
         Space::Watch => crate::fork::watch::sources::origins(g).join(" \u{b7} "),
+        Space::Youtube => videos::channel(g).to_owned(),
     }
 }
 

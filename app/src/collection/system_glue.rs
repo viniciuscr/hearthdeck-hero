@@ -35,7 +35,7 @@ impl CollectionView {
     fn system_launch_now(&mut self, req: LaunchRequest, cx: &mut Context<Self>) {
         // Watch lists films, not games: the game is read from the library itself,
         // and what is on screen stays.
-        if self.space == crate::collection::Space::Watch {
+        if self.space.watches() {
             self.launch_left_out(req, cx);
             return;
         }
