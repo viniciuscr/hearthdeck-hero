@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img alt="From the games to Watch in Hearthdeck Hero: a game on screen, the menu, the Continue watching row, a series that goes on from episode 4, and My list" src="assets/screenshots/hearthdeck/demo.webp" width="100%" />
+  <img alt="Hearthdeck Hero with a controller: Home, the games, the films and series in Watch, the watchlist, and the YouTube channels" src="assets/screenshots/hearthdeck/demo.webp" width="100%" />
 </p>
 
 A TV usually needs a box for games, another for streaming, and a remote for each. Hearthdeck Hero puts all of it in one system: your PC games, the classics you emulate, your films, your series and your anime, side by side and always at hand.
@@ -48,13 +48,21 @@ The two projects want different things:
 
 ## What you get
 
+### 🏠 Home
+
+The TV turns on to one screen with everything on it: the games and episodes to go on with, new episodes of the series you follow, new videos from your YouTube channels, the weather, and the time you played and watched this week. Each part can be turned off.
+
+<p align="center">
+  <a href="assets/screenshots/hearthdeck/home.webp"><img src="assets/screenshots/hearthdeck/home.webp" width="100%" alt="Home: a film to go on with, the last games, a new episode, new videos, the week in games and in films, the weather and what comes out next" /></a>
+</p>
+
 ### 🎮 Games
 
 Your library from Steam, Epic Games, GOG, Amazon Games and itch.io, with Windows games through Wine and Proton. The setup also installs RetroArch with cores for the classic systems, Dolphin for GameCube and Wii, and PCSX2 for PlayStation 2.
 
-### 🏠 Home
-
-The TV turns on to one screen with everything on it: the games and episodes to go on with, new episodes of the series you follow, new videos from your YouTube channels, the weather, and the time you played and watched this week. Each part can be turned off.
+<p align="center">
+  <a href="assets/screenshots/hearthdeck/games.webp"><img src="assets/screenshots/hearthdeck/games.webp" width="100%" alt="The games as large covers, with Veloren picked, its play time and when it was last played" /></a>
+</p>
 
 ### 🎬 Watch
 
@@ -65,6 +73,21 @@ Films, series and anime have their own space beside the games, with the same cov
 - **See how far you are.** Between episodes: how long you have watched, and how much of the series is left. Come back after some days, and it reminds you where you were.
 - **Your lists in one place.** Simkl, AniList and MyAnimeList are merged into one library on your machine.
 - **Your own statistics** for what you watch, as for what you play.
+
+<table>
+  <tr>
+    <td width="50%" align="center"><a href="assets/screenshots/hearthdeck/watch.webp"><img src="assets/screenshots/hearthdeck/watch.webp" width="100%" alt="Watch's Home, with the films and series to go on with and the person's list under them" /></a><br /><sub><b>Go on where you stopped</b></sub></td>
+    <td width="50%" align="center"><a href="assets/screenshots/hearthdeck/movies.webp"><img src="assets/screenshots/hearthdeck/movies.webp" width="100%" alt="The Movies page, a grid of posters where the ones watched have a mark" /></a><br /><sub><b>Find something, and see what you have seen</b></sub></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><a href="assets/screenshots/hearthdeck/series.webp"><img src="assets/screenshots/hearthdeck/series.webp" width="100%" alt="The page of a series, on the sixth episode, with the ones watched marked" /></a><br /><sub><b>Every episode, in its place</b></sub></td>
+    <td width="50%" align="center"><a href="assets/screenshots/hearthdeck/my-list.webp"><img src="assets/screenshots/hearthdeck/my-list.webp" width="100%" alt="The watchlist as large covers over the art of the film picked" /></a><br /><sub><b>Your watchlist</b></sub></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><a href="assets/screenshots/hearthdeck/statistics.webp"><img src="assets/screenshots/hearthdeck/statistics.webp" width="100%" alt="The hours watched in each month of the year, and the titles they went to" /></a><br /><sub><b>Your year</b></sub></td>
+    <td width="50%" align="center"><a href="assets/screenshots/hearthdeck/youtube.webp"><img src="assets/screenshots/hearthdeck/youtube.webp" width="100%" alt="YouTube, with a row of videos for each channel" /></a><br /><sub><b>YouTube, a row for each channel</b></sub></td>
+  </tr>
+</table>
 
 YouTube has a space of its own too: the videos of the channels your account follows, in a row for each channel or a grid to search and filter. It needs [a free Google client of your own](docs/BOOTSTRAP.md#google-client-for-youtube).
 
@@ -77,14 +100,7 @@ Watch plays through Stremio's service and [mpv](https://mpv.io). It comes with n
 - **An overlay over the game** for volume, screenshots and notes.
 - **Save backups** with Ludusavi, emulator saves included.
 
-<table>
-  <tr>
-    <td width="50%" align="center"><a href="assets/screenshots/hearthdeck/home.webp"><img src="assets/screenshots/hearthdeck/home.webp" width="100%" alt="Watch's Home with Pepper & Carrot picked in Continue watching, and a row from the person's list under it" /></a><br /><sub><b>Watch</b></sub></td>
-    <td width="50%" align="center"><a href="assets/screenshots/hearthdeck/games.webp"><img src="assets/screenshots/hearthdeck/games.webp" width="100%" alt="The games as large covers with SuperTuxKart picked, its play time and when it was last played" /></a><br /><sub><b>Games</b></sub></td>
-  </tr>
-</table>
-
-<sub>A demo library, with free films and games. <a href="assets/screenshots/hearthdeck/CREDITS.md">Artwork credits</a></sub>
+<sub>The pictures show a demo library, with public domain films and free games. <a href="assets/screenshots/hearthdeck/CREDITS.md">Artwork credits</a></sub>
 
 ### ⚡ Local first
 
