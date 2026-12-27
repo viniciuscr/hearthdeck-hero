@@ -89,7 +89,7 @@ Films, series and anime have their own space beside the games, with the same cov
   </tr>
 </table>
 
-YouTube has a space of its own too: the videos of the channels your account follows, in a row for each channel or a grid to search and filter. It needs [a free Google client of your own](docs/BOOTSTRAP.md#google-client-for-youtube).
+YouTube has a space of its own too: the videos of the channels your account follows, in a row for each channel or a grid to filter, and a search over all of YouTube. It needs [a free Google client of your own](docs/BOOTSTRAP.md#google-client-for-youtube).
 
 Watch plays through Stremio's service and [mpv](https://mpv.io). It comes with no films and no stream sources: what you can play is what your own account and add-ons give you.
 
