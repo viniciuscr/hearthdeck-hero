@@ -424,6 +424,8 @@ impl CollectionView {
         if crate::console::active() {
             let prefs = crate::console::themes::prefs(&self.app_paths);
             crate::console::look::set(prefs.theme.clone());
+            // Kept with each space: one's order means another thing in the next.
+            self.console.kept_filters = prefs.kept_filters;
             self.console.tab = prefs.last_tab.min(prefs.theme.tabs.len().saturating_sub(1));
         }
         self.lib = None;

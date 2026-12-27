@@ -143,7 +143,7 @@ impl CollectionView {
         let refused = self.space.watches();
         if refused {
             self.show_toast(
-                tr!("Films, series and videos get their details from Settings → Watch → Sources, not from the game sources."),
+                tr!("Films and series get their details from Settings → Watch → Sources, not from the game sources."),
                 false,
                 cx,
             );
