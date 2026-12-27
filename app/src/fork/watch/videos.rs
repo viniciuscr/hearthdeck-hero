@@ -20,7 +20,7 @@ const RECENT: &str = "recent";
 const CHANNEL: &str = "genre:";
 
 /// How a grid of videos can be ordered, by the index a filter keeps.
-pub const SORT: [&str; 4] = [n_!("Newest"), n_!("A\u{2013}Z"), n_!("Oldest"), n_!("Recently watched")];
+pub const SORT: [&str; 4] = [n_!("Newest"), n_!("A\u{2013}Z"), n_!("Oldest"), n_!("Last seen")];
 
 /// Whether this space can show a tab of `source`.
 pub fn has_source(source: &str) -> bool {

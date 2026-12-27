@@ -400,6 +400,9 @@ pub struct CollectionView {
     steam_recheck: Option<Instant>,
 }
 
+/// Height over width of a game's or a film's cover.
+const COVER_ASPECT: f32 = 1.5;
+
 impl CollectionView {
     pub fn space_title(&self) -> &'static str {
         match self.space {
@@ -419,6 +422,8 @@ impl CollectionView {
         self.save_ui();
         self.watch_reset();
         self.space = space;
+        // F-035: a video's picture is wide, in the layouts whose covers are tall too.
+        self.cover_aspect = if space == Space::Youtube { 9. / 16. } else { COVER_ASPECT };
         crate::console::themes::set_space(space);
         self.ui = self.load_ui_for(space);
         if crate::console::active() {
@@ -704,7 +709,7 @@ impl CollectionView {
             stage_enabled: true,
             view_look: Default::default(),
             grey_uninstalled: false,
-            cover_aspect: 1.5,
+            cover_aspect: COVER_ASPECT,
             card_shape: heronite_data::settings::CoverAspect::Steam,
             card_aspect: 1.5,
             page: crate::pages::Page::Collection,

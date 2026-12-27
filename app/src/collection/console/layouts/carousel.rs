@@ -878,8 +878,8 @@ impl CollectionView {
             });
             stage = stage.child(cover);
         }
-        let letter = self.carousel_letter(&focused);
-        if jumps > 0 && motion::on() {
+        let letter = if self.is_youtube() { ' ' } else { self.carousel_letter(&focused) };
+        if jumps > 0 && letter != ' ' && motion::on() {
             let flash = letter_flash(SharedString::from(format!("cr-letter-{tab}-{jumps}")), letter);
             stage = stage.child(div().absolute().top_0().left_0().right_0().h(px(chp)).child(flash));
         }
@@ -1056,6 +1056,10 @@ impl CollectionView {
 
     /// Whether LT / RT jump by letter: My list only when it is sorted A–Z.
     fn carousel_by_letter(&self, tab: usize, spec: &TabSpec) -> bool {
+        // F-035: nor videos, which go the newest first.
+        if self.is_youtube() {
+            return false;
+        }
         !self.is_my_list(spec) || self.console.tab_navs.get(tab).is_some_and(|nav| nav.grid.filters.sort == 1)
     }
 

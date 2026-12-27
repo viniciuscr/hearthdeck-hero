@@ -478,10 +478,10 @@ impl CollectionView {
         leads(self.space, source).then(|| self.cached_shelves(source).first().map(|shelf| shelf.keys.clone()).unwrap_or_default())
     }
 
-    /// `lead` and, on a catalogue page, the titles of the rows under it: for a layout
-    /// that draws one row and would show the film left half-way and nothing else.
+    /// `lead` and, on a catalogue page and on YouTube's, the titles of the rows under it:
+    /// for a layout that draws one row and would show the film left half-way and nothing else.
     pub(super) fn whole_page(&self, source: &str, mut lead: Vec<SharedString>) -> Vec<SharedString> {
-        if source.starts_with("type:") && leads(self.space, source) {
+        if (source.starts_with("type:") || self.is_youtube()) && leads(self.space, source) {
             let mut seen: std::collections::HashSet<SharedString> = lead.iter().cloned().collect();
             let rest = self.shelves_under_lead(source).into_iter().flat_map(|shelf| shelf.keys);
             lead.extend(rest.filter(|key| seen.insert(key.clone())));

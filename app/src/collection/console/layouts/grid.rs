@@ -405,11 +405,28 @@ impl CollectionView {
             && self.console.tab_navs.get(tab).is_none_or(|n| n.grid.filters.sort == usize::from(self.space.watches()))
     }
 
-    fn grid_cols(&self, window: &Window, panel: bool, rail: bool) -> usize {
-        let (tw, _) = self.console_tile_size();
+    /// The size of the grid's covers. F-035: a video's fill the width, which so few of
+    /// them in a line would leave a wide gap in.
+    fn grid_tile(&self, tab: usize, window: &Window) -> (f32, f32) {
+        let (tw, th) = self.console_tile_size();
+        if !self.is_youtube() {
+            return (tw, th);
+        }
+        let (panel, rail) = (look::theme().layouts.grid_panel == GridPanel::Right, self.grid_letters(tab));
+        let w = (self.grid_room(window, panel, rail) + GAP) / self.grid_cols(window, panel, rail) as f32 - GAP;
+        (w, th * w / tw)
+    }
+
+    /// The width the covers have.
+    fn grid_room(&self, window: &Window, panel: bool, rail: bool) -> f32 {
         let vw = super::body_width(window);
         let taken = if panel { panel_width(vw) + SIDE } else { 0. } + if rail { RAIL } else { 0. };
-        (((vw - 2. * SIDE - taken + GAP) / (tw + GAP)).floor() as usize).max(2)
+        vw - 2. * SIDE - taken
+    }
+
+    fn grid_cols(&self, window: &Window, panel: bool, rail: bool) -> usize {
+        let (tw, _) = self.console_tile_size();
+        (((self.grid_room(window, panel, rail) + GAP) / (tw + GAP)).floor() as usize).max(2)
     }
 
     pub(super) fn render_grid(&mut self, tab: usize, spec: &TabSpec, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -428,7 +445,7 @@ impl CollectionView {
             let query = self.console.search.trim().to_owned();
             if query.is_empty() {
                 self.watch_feed_clear_search(kind, cx);
-                let (_, th) = self.console_tile_size();
+                let (_, th) = self.grid_tile(tab, window);
                 let line_h = th + GAP + label_room();
                 let rows_total = keys.len().div_ceil(cols.max(1));
                 let offset = self.tab_nav(tab).grid.scroll.handle().offset().y;
@@ -461,7 +478,7 @@ impl CollectionView {
         }
         nav.follow_anchor(&keys);
         let grid_focus = nav.toolbar.is_none();
-        let (_, th) = self.console_tile_size();
+        let (_, th) = self.grid_tile(tab, window);
         let nav = &mut self.tab_nav(tab).grid;
         if nav.reveal && !keys.is_empty() {
             nav.reveal = false;
@@ -572,7 +589,7 @@ impl CollectionView {
     }
 
     fn grid_scroller(&mut self, tab: usize, keys: &[SharedString], cols: usize, grid_focus: bool, window: &Window) -> Stateful<Div> {
-        let (tw, th) = self.console_tile_size();
+        let (tw, th) = self.grid_tile(tab, window);
         let line_h = th + GAP + label_room();
         let nav = &self.tab_nav(tab).grid;
         let index = nav.index;

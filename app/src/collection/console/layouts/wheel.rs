@@ -227,7 +227,10 @@ impl CollectionView {
             return None;
         }
         let g = self.lib.as_ref()?.get(key)?.clone();
-        let tag = self.console_origin(&g);
+        // F-035: a video says its channel, and its picture is wide.
+        let videos = self.is_youtube();
+        let tag: SharedString = if videos { crate::fork::watch::videos::channel(&g).to_owned().into() } else { self.console_origin(&g) };
+        let (pw, ph) = if videos { (68., 38.) } else { (30., 42.) };
         let logo =
             (look::theme().layouts.wheel_items == WheelItems::Logo).then(|| self.console_logo(key, 200., 34., focused, window)).flatten();
         let what = match logo {
@@ -249,7 +252,7 @@ impl CollectionView {
                 )
                 .into_any_element(),
             None => {
-                let cover = self.cover(key, 30. * kit::scale(), 42. * kit::scale(), window.scale_factor(), if focused { 120 } else { 40 });
+                let cover = self.cover(key, pw * kit::scale(), ph * kit::scale(), window.scale_factor(), if focused { 120 } else { 40 });
                 div()
                     .flex_1()
                     .min_w_0()
@@ -259,8 +262,8 @@ impl CollectionView {
                     .child(
                         div()
                             .flex_none()
-                            .w(u(30.))
-                            .h(u(42.))
+                            .w(u(pw))
+                            .h(u(ph))
                             .rounded(u(4.))
                             .overflow_hidden()
                             .bg(kit::ink(0.1))
@@ -282,6 +285,8 @@ impl CollectionView {
         let pill = kit::row_base(focused).h(u(ROW_H)).gap(u(14.)).child(what).children(copies).child(
             div()
                 .flex_none()
+                .max_w(u(130.))
+                .truncate()
                 .text_size(u(12.))
                 .text_color(if focused {
                     if kit::light() {
@@ -328,7 +333,18 @@ impl CollectionView {
         };
         // A film has no status, developer or critic score here: its own facts are
         // the watched time, when it was watched and how long it runs.
-        let facts = if watch {
+        let facts = if self.is_youtube() {
+            let last = g.last_played.as_deref().and_then(crate::collection::data::played_ago);
+            let last = last.unwrap_or_else(|| tr!("Not watched yet").to_string());
+            let known = crate::fork::watch::videos::named_facts(g);
+            div()
+                .flex()
+                .flex_col()
+                .gap(u(12.))
+                .mt(u(16.))
+                .child(row().children(known.into_iter().map(|(label, text)| fact_cell(label, value(text)))))
+                .child(row().child(fact_cell(tr!("Last watched"), value(last))))
+        } else if watch {
             let runtime = self.watch_card_runtime(g).unwrap_or_else(dash);
             let binge = self.watch_card_binge(g).map(|time| fact_cell(tr!("Time to binge"), value(time)));
             let last = g

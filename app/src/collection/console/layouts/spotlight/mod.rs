@@ -84,11 +84,17 @@ enum SpotAct {
     Status,
     Favourite,
     Options,
+    /// A video's: watched, or not.
+    Seen,
 }
 
 /// The buttons the theme gives the actions row, in order; without Play
 /// when the game's Play or Install is hidden (`action.play`, `action.install`).
 fn actions(hide_play: bool) -> &'static [SpotAct] {
+    // F-035: a video has no page, no status and no list of favourites.
+    if crate::console::themes::active_space() == crate::collection::Space::Youtube {
+        return &[SpotAct::Play, SpotAct::Seen];
+    }
     match (look::theme().layouts.spotlight_actions, hide_play) {
         (SpotActions::Full, false) => &[SpotAct::Play, SpotAct::Options, SpotAct::Status, SpotAct::Favourite],
         (SpotActions::Full, true) => &[SpotAct::Options, SpotAct::Status, SpotAct::Favourite],
@@ -539,6 +545,10 @@ impl CollectionView {
                 SpotAct::Status => {
                     let name = self.console_status(g).map_or_else(|| tr!("Status").to_string(), |(name, _)| name);
                     button(id, on, Icon::Flag, Some(name.into()), None, false)
+                }
+                SpotAct::Seen => {
+                    let name = if self.console_watched(&g.key) { tr!("Mark as not watched") } else { tr!("Mark as watched") };
+                    button(id, on, Icon::Check, Some(name.into()), None, false)
                 }
                 SpotAct::Favourite if g.favourite => button(id, on, Icon::Favorite, None, Some(rgb(STAR)), false),
                 SpotAct::Favourite => button(id, on, Icon::FavoriteBorder, None, None, false),
@@ -1728,6 +1738,7 @@ impl CollectionView {
     fn spotlight_act(&mut self, host: Host, key: &SharedString, action: SpotAct, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             SpotAct::Play => self.install_or_play(key, window, cx),
+            SpotAct::Seen => self.youtube_press(key, Pad::X, cx),
             SpotAct::Status => {
                 let Some(lib) = self.lib.clone() else { return };
                 let Some(g) = lib.get(key) else { return };

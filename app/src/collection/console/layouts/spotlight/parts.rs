@@ -229,7 +229,7 @@ impl CollectionView {
             let note = if finish.is_some() { String::new() } else { tr!("No data").to_string() };
             cards.push(Card {
                 icon: Icon::AccessTime,
-                title: crate::fork::watch::sources::length_label(g).into(),
+                title: if self.is_youtube() { tr!("Length") } else { crate::fork::watch::sources::length_label(g) }.into(),
                 value: finish.unwrap_or_else(|| "\u{2014}".to_string()),
                 note,
                 progress: None,
@@ -265,7 +265,7 @@ impl CollectionView {
             });
         }
         let key = SharedString::from(g.key.clone());
-        if let Some(j) = self.journal.data.as_ref().filter(|_| self.journal.is_for(&key)) {
+        if let Some(j) = self.journal.data.as_ref().filter(|_| self.journal.is_for(&key) && !self.is_youtube()) {
             let n = j.entries.len();
             let note = j.entries.last().map(|e| clip(&e.text, 60)).filter(|t| !t.is_empty());
             cards.push(Card {
