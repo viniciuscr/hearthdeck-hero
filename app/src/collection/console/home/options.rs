@@ -37,7 +37,8 @@ fn part_label(part: Part) -> &'static str {
         Part::Videos => tr!("YouTube"),
         Part::Pick => tr!("From your watchlist"),
         Part::Soon => tr!("Coming up"),
-        Part::Week => tr!("Your week"),
+        Part::Week => tr!("Played this week"),
+        Part::Watched => tr!("Watched this week"),
         Part::Weather => tr!("Weather"),
     }
 }

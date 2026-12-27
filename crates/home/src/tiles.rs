@@ -1,9 +1,9 @@
 //! Where the tiles go: a mosaic of 6 by 3 cells with no hole in it, whatever there is
 //! to show.
 //!
-//! The big tile and those beside it are what to go on with; on the right are the week,
-//! the weather and what comes out next; the bottom row has what is new, the day's pick
-//! and the ways in. What is missing leaves its cells to its neighbours.
+//! The big tile and those beside it are what to go on with; on the right are the week in
+//! games and in titles, the weather and what comes out next; the bottom row has what is
+//! new, the day's pick and the ways in. What is missing leaves its cells to its neighbours.
 
 pub const COLS: usize = 6;
 pub const ROWS: usize = 3;
@@ -18,7 +18,9 @@ pub enum Tile {
     New(usize),
     /// Nothing to go on with yet: says how the screen fills.
     Welcome,
-    Week,
+    /// The time played this week, and the time watched.
+    Played,
+    Watched,
     Weather,
     /// The next episodes to come out.
     Soon,
@@ -45,7 +47,8 @@ pub struct Placed {
 pub struct Contents {
     pub going: usize,
     pub new: usize,
-    pub week: bool,
+    pub played: bool,
+    pub watched: bool,
     pub weather: bool,
     pub soon: bool,
     pub youtube: bool,
@@ -58,8 +61,9 @@ pub struct Contents {
 pub fn plan(has: Contents) -> Vec<Placed> {
     let mut out = Vec::new();
     let on = |all: &[(bool, Tile)]| -> Vec<Tile> { all.iter().filter(|(on, _)| *on).map(|(_, tile)| *tile).collect() };
-    let side = on(&[(has.week, Tile::Week), (has.weather, Tile::Weather), (has.soon, Tile::Soon)]);
-    let width = COLS - side.len().min(2);
+    let week = on(&[(has.played, Tile::Played), (has.watched, Tile::Watched)]);
+    let ahead = on(&[(has.weather, Tile::Weather), (has.soon, Tile::Soon)]);
+    let width = COLS - (week.len() + ahead.len()).min(2);
     let big = if width > 4 { 3 } else { 2 };
 
     // With nothing to go on with, the new episodes move up.
@@ -83,12 +87,16 @@ pub fn plan(has: Contents) -> Vec<Placed> {
             }
         }
     }
-    match side[..] {
-        [] => {}
-        [only] => out.push(Placed { tile: only, col: width, row: 0, cols: 1, rows: 2 }),
-        [first, ref under @ ..] => {
-            line(&mut out, &[first], 0, width, 2);
-            line(&mut out, under, 1, width, 2);
+    match (&week[..], &ahead[..]) {
+        ([], []) => {}
+        (&[only], []) | ([], &[only]) => out.push(Placed { tile: only, col: width, row: 0, cols: 1, rows: 2 }),
+        (&[upper, lower], []) | ([], &[upper, lower]) => {
+            line(&mut out, &[upper], 0, width, 2);
+            line(&mut out, &[lower], 1, width, 2);
+        }
+        (week, ahead) => {
+            line(&mut out, week, 0, width, 2);
+            line(&mut out, ahead, 1, width, 2);
         }
     }
 
@@ -121,9 +129,19 @@ mod tests {
     fn all() -> impl Iterator<Item = Contents> {
         (0..14usize).flat_map(|going| {
             (0..8usize).flat_map(move |new| {
-                (0..64usize).map(move |bits| {
+                (0..128usize).map(move |bits| {
                     let on = |bit: usize| (bits >> bit) & 1 == 1;
-                    Contents { going, new, week: on(0), weather: on(1), soon: on(2), youtube: on(3), pick: on(4), watch: on(5) }
+                    Contents {
+                        going,
+                        new,
+                        played: on(0),
+                        watched: on(6),
+                        weather: on(1),
+                        soon: on(2),
+                        youtube: on(3),
+                        pick: on(4),
+                        watch: on(5),
+                    }
                 })
             })
         })
@@ -148,10 +166,12 @@ mod tests {
 
     #[test]
     fn a_tile_turned_off_gives_its_room_to_what_to_go_on_with() {
-        let has = Contents { going: 12, new: 4, week: true, weather: true, soon: true, youtube: false, pick: true, watch: true };
+        let has =
+            Contents { going: 12, new: 4, played: true, watched: true, weather: true, soon: true, youtube: false, pick: true, watch: true };
         let shown = |has| plan(has).iter().filter(|placed| matches!(placed.tile, Tile::Continue(_))).count();
         assert_eq!(shown(has), 5);
-        assert_eq!(shown(Contents { week: false, weather: false, soon: false, ..has }), 7);
+        assert_eq!(shown(Contents { played: false, watched: false, weather: false, soon: false, ..has }), 7);
+        assert_eq!(shown(Contents { watched: false, ..has }), 5, "the other half of the week is the wider");
         assert_eq!(shown(Contents { new: 0, ..has }), 8, "and so does an empty row");
     }
 
@@ -160,8 +180,15 @@ mod tests {
         for has in all() {
             let tiles = plan(has);
             let shown = |tile| tiles.iter().any(|placed| placed.tile == tile);
-            let wanted = [(has.week, Tile::Week), (has.weather, Tile::Weather), (has.soon, Tile::Soon), (has.youtube, Tile::Youtube)];
-            assert!(wanted.into_iter().chain([(has.pick, Tile::Pick)]).all(|(on, tile)| shown(tile) == on), "{has:?}");
+            let wanted = [
+                (has.played, Tile::Played),
+                (has.watched, Tile::Watched),
+                (has.weather, Tile::Weather),
+                (has.soon, Tile::Soon),
+                (has.youtube, Tile::Youtube),
+                (has.pick, Tile::Pick),
+            ];
+            assert!(wanted.into_iter().all(|(on, tile)| shown(tile) == on), "{has:?}");
         }
     }
 

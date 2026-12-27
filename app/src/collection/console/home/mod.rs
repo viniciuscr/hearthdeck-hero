@@ -85,6 +85,10 @@ impl CollectionView {
         if matches!(to, Item::Home | Item::Space(_) | Item::Go(Page::Collection)) {
             self.console.home.back = false;
         }
+        // Its statistics can be open over Home: the space is then the one already on.
+        if matches!(to, Item::Space(_)) && self.console.screen == Screen::Home {
+            self.console.screen = Screen::Tabs;
+        }
     }
 
     pub(super) fn open_home_options(&mut self, cx: &mut Context<Self>) {
@@ -202,7 +206,12 @@ impl CollectionView {
                 self.console.screen = Screen::Tabs;
                 self.console.home.back = true;
             }
-            HomeEvent::Statistics => self.navigate(Page::Statistics, window, cx),
+            HomeEvent::Statistics(space) => {
+                // Each space has its own; leaving them comes back here.
+                self.set_space(*space, cx);
+                self.console.screen = Screen::Home;
+                self.navigate(Page::Statistics, window, cx);
+            }
             HomeEvent::AskPlace(current) => self.home_ask_place(current, cx),
         }
         cx.notify();

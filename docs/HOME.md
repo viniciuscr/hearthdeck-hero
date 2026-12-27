@@ -14,8 +14,9 @@ A mosaic of 6 by 3 cells with no hole in it (`heronite_home::tiles::plan`):
   mixed, the last first. Two games at the most when there is anything else, so that they
   do not fill the page. A card says when a game was played, the episode a series goes on
   with, or what is left of a film.
-- **Your week** — the time played and watched on each of the last seven days, games and
-  titles side by side, each with what most of it went to.
+- **Played this week** and **Watched this week** — the time on each of the last seven
+  days and what most of it went to, a tile each: A opens the statistics of the games or
+  of what was watched, and B comes back.
 - **Weather** — of the city the person names. Nothing is asked, and nothing leaves the
   machine, until there is one.
 - **Coming up** — the next episode of each series followed (watched in the last six

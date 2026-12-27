@@ -53,7 +53,14 @@ pub fn groups(space: Space) -> Vec<&'static str> {
 /// The rows of the panel's group `group`.
 pub fn group_rows(group: usize, cx: &Ctx) -> Vec<Row> {
     match group.checked_sub(own_groups(cx.data.space)) {
-        Some(theirs) => crate::console::theme_rows::group_rows(theirs, cx),
+        Some(theirs) => {
+            let mut rows = crate::console::theme_rows::group_rows(theirs, cx);
+            // A video has no page to open: A plays it.
+            if cx.data.space == Space::Youtube {
+                rows.retain(|row| row.id != "nav.a_button");
+            }
+            rows
+        }
         None if group == 0 => super::pages::page_rows(cx),
         None => super::pages::pages_rows(cx),
     }

@@ -66,21 +66,21 @@ impl Card {
     }
 }
 
-/// Seconds on each of the last seven days, the oldest first.
+/// The time of one kind on each of the last seven days.
 #[derive(Clone, Default)]
 pub(super) struct Week {
-    pub played: [f64; 7],
-    pub watched: [f64; 7],
-    /// The game and the title most of it went to.
-    pub game: Option<String>,
-    pub title: Option<String>,
+    /// Seconds, the oldest day first.
+    pub days: [f64; 7],
+    /// The game or the title most of it went to.
+    pub most: Option<String>,
 }
 
 #[derive(Default)]
 pub(super) struct Shown {
     /// The last played or watched first.
     pub cards: Vec<Card>,
-    pub week: Week,
+    pub played: Week,
+    pub watched: Week,
     /// Titles of the watchlist, the day's first.
     pub picks: Vec<Card>,
     pub soon: Vec<Coming>,
@@ -91,7 +91,7 @@ pub(super) struct Shown {
 pub(super) fn load(app: &AppPaths, lib: &Arc<Library>, games: &[Arc<CollectionGame>], today: NaiveDate) -> Shown {
     let art = ArtChains::new(lib.clone());
     let mut cards: Vec<Card> = games.iter().map(|game| of_game(game, &art)).collect();
-    let mut shown = Shown { week: played(lib, today), ..Shown::default() };
+    let mut shown = Shown { played: played(lib, today), ..Shown::default() };
     if heronite_watch::available() {
         match heronite_watch::library::library(app, false) {
             Ok(titles) => cards.extend(of_titles(app, Arc::new(titles), today, &mut shown)),
@@ -99,8 +99,8 @@ pub(super) fn load(app: &AppPaths, lib: &Arc<Library>, games: &[Arc<CollectionGa
         }
         cards.extend(of_videos(app));
         let recap = heronite_watch::stats::last_days(app, today, 7);
-        shown.week.watched = std::array::from_fn(|i| recap.day_seconds(today - chrono::Duration::days(6 - i as i64)));
-        shown.week.title = recap.titles.into_iter().next().map(|row| row.title);
+        shown.watched.days = std::array::from_fn(|i| recap.day_seconds(today - chrono::Duration::days(6 - i as i64)));
+        shown.watched.most = recap.titles.into_iter().next().map(|row| row.title);
         shown.youtube = youtube::signed_in(app) || youtube::configured(app);
     }
     shown.cards = by_time(cards);
@@ -115,16 +115,16 @@ fn by_time(mut cards: Vec<Card>) -> Vec<Card> {
     cards
 }
 
-/// The games' half of the week.
+/// The week in games.
 fn played(lib: &Library, today: NaiveDate) -> Week {
     let mut week = Week::default();
     let mut most = 0.;
     for game in &lib.games {
         let days = week_secs(game.sessions.iter().flat_map(|sessions| sessions.iter()), today, &Local);
-        week.played.iter_mut().zip(days).for_each(|(sum, day)| *sum += day);
+        week.days.iter_mut().zip(days).for_each(|(sum, day)| *sum += day);
         let time = days.iter().sum::<f64>();
         if time > most {
-            (most, week.game) = (time, Some(game.title.clone()));
+            (most, week.most) = (time, Some(game.title.clone()));
         }
     }
     week

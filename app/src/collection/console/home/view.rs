@@ -56,7 +56,8 @@ pub(super) enum HomeEvent {
     Remove(Box<Title>),
     Space(Space),
     Youtube,
-    Statistics,
+    /// Of the games, or of what was watched.
+    Statistics(Space),
     /// The city to start the keyboard with.
     AskPlace(String),
 }
@@ -263,7 +264,8 @@ impl HomeView {
         plan(Contents {
             going: self.going.len(),
             new: self.new.len(),
-            week: self.settings.on(Part::Week),
+            played: self.settings.on(Part::Week),
+            watched: self.settings.on(Part::Watched) && heronite_watch::available(),
             weather: self.settings.on(Part::Weather),
             soon: self.settings.on(Part::Soon) && self.shown.as_ref().is_some_and(|shown| !shown.soon.is_empty()),
             youtube: self.door() && !self.new.iter().any(|at| matches!(cards[*at].what, What::Video(_))),
@@ -338,7 +340,8 @@ impl HomeView {
             _ if pad != Pad::A => return,
             (Tile::Weather, _) if self.settings.place.is_none() => return self.ask_place(cx),
             (Tile::Weather, _) => return self.open_options(cx),
-            (Tile::Week, _) => HomeEvent::Statistics,
+            (Tile::Played, _) => HomeEvent::Statistics(Space::Games),
+            (Tile::Watched, _) => HomeEvent::Statistics(Space::Watch),
             (Tile::Soon, _) => match self.shown.as_ref().and_then(|shown| shown.soon.first()) {
                 Some(next) => HomeEvent::Title(next.id.clone()),
                 None => return,
@@ -365,13 +368,13 @@ impl HomeView {
         }
         match placed.tile {
             Tile::Weather => weather_face(self.settings.place.as_ref(), self.weather.as_ref(), self.settings.fahrenheit, big),
-            Tile::Week => {
-                let week = self.shown.as_ref().map(|shown| shown.week.clone()).unwrap_or_default();
-                if placed.cols > 1 {
-                    week_wide(&week)
-                } else {
-                    week_face(&week, big)
-                }
+            Tile::Played => {
+                let week = self.shown.as_ref().map(|shown| &shown.played);
+                week_face(tr!("Played this week"), tr!("Nothing played yet"), week, placed.cols > 1, big)
+            }
+            Tile::Watched => {
+                let week = self.shown.as_ref().map(|shown| &shown.watched);
+                week_face(tr!("Watched this week"), tr!("Nothing watched yet"), week, placed.cols > 1, big)
             }
             Tile::Soon => soon_face(self.shown.as_ref().map_or(&[][..], |shown| shown.soon.as_slice()), placed.cols > 1, big),
             Tile::Youtube => door(Icon::BrandYouTube, "YouTube"),
@@ -559,69 +562,33 @@ fn weather_face(place: Option<&Place>, report: Option<&Report>, fahrenheit: bool
         .child(div().text_size(u(10.)).text_color(theme::text_dim()).child("Open-Meteo.com"))
 }
 
-fn week_colours() -> (Hsla, Hsla) {
-    (theme::console_focus().into(), kit::ink(0.38))
-}
-
-fn total(days: &[f64]) -> f64 {
-    days.iter().sum()
-}
-
-/// A bar for each day, `room` high, the games' part under the titles'.
-fn week_bars(week: &Week, room: f32) -> Div {
-    let most = week.played.iter().zip(&week.watched).map(|(played, watched)| played + watched).fold(1., f64::max);
-    let (games, titles) = week_colours();
-    div().flex().items_end().gap(u(6.)).h(u(room)).children((0..7).map(|i| {
-        let part = |secs: f64| u((room * (secs / most) as f32).max(0.));
-        div()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .rounded(u(3.))
-            .overflow_hidden()
-            .min_h(u(4.))
-            .bg(kit::ink(0.12))
-            .child(div().h(part(week.watched[i])).bg(titles))
-            .child(div().h(part(week.played[i])).bg(games))
+/// A bar for each day, `room` high.
+fn week_bars(days: &[f64; 7], room: f32) -> Div {
+    let most = days.iter().copied().fold(1., f64::max);
+    div().flex().items_end().gap(u(6.)).h(u(room)).children(days.map(|secs| {
+        let bar = div().h(u(room * (secs / most) as f32)).bg(theme::console_focus());
+        div().flex_1().flex().flex_col().rounded(u(3.)).overflow_hidden().min_h(u(4.)).bg(kit::ink(0.12)).child(bar)
     }))
 }
 
-fn week_dot(colour: Hsla) -> Div {
-    div().size(u(9.)).rounded_full().flex_none().bg(colour)
-}
-
-fn week_empty() -> Div {
-    muted(tr!("Nothing played or watched yet"), 14.).whitespace_normal()
-}
-
-/// The week over two cells: the games and the titles side by side, each with its time
-/// and what most of it went to, then the days.
-fn week_wide(week: &Week) -> Div {
-    let tile = panel().child(kit::kicker(tr!("Your week")));
-    if total(&week.played) + total(&week.watched) < 60. {
-        return tile.child(div().flex_1()).child(week_empty());
-    }
-    let (games, titles) = week_colours();
-    let of = |colour: Hsla, name: &'static str, days: &[f64], most: &Option<String>| {
-        div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(u(3.))
-            .child(div().flex().items_center().gap(u(8.)).child(week_dot(colour)).child(muted(name, 14.)))
-            .child(kit::title(heronite_data::stats::fmt_secs(total(days)), 26.))
-            .children(most.clone().map(|most| muted(most, 13.)))
+/// The week of one kind: its time, what most of it went to, and the days; side by side
+/// when `wide`.
+fn week_face(name: &'static str, none: &'static str, week: Option<&Week>, wide: bool, big: bool) -> Div {
+    let tile = panel().child(kit::kicker(name)).child(div().flex_1());
+    let Some((week, all)) = week.map(|week| (week, week.days.iter().sum::<f64>())).filter(|(_, all)| *all >= 60.) else {
+        return tile.child(muted(none, 14.).whitespace_normal());
     };
-    tile.child(div().flex_1()).child(
-        div()
-            .flex()
-            .items_end()
-            .gap(u(14.))
-            .child(of(games, tr!("Games"), &week.played, &week.game))
-            .child(of(titles, tr!("Watch"), &week.watched, &week.title))
-            .child(week_bars(week, 74.).flex_1()),
-    )
+    let time = div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(u(3.))
+        .child(kit::title(heronite_data::stats::fmt_secs(all), 28.))
+        .children(week.most.clone().map(|most| muted(most, 14.)));
+    if wide {
+        return tile.child(div().flex().items_end().gap(u(18.)).child(time.flex_1()).child(week_bars(&week.days, 74.).flex_1()));
+    }
+    tile.child(time).child(week_bars(&week.days, if big { 230. } else { 44. }).mt(u(6.)))
 }
 
 /// The next episodes of the series followed.
@@ -652,28 +619,6 @@ fn soon_face(soon: &[Coming], wide: bool, big: bool) -> Div {
             }
         });
     panel().child(kit::kicker(tr!("Coming up"))).child(div().flex_1()).children(lines)
-}
-
-fn week_face(week: &Week, big: bool) -> Div {
-    let (games, titles) = week_colours();
-    let of = |colour: Hsla, name: &'static str, days: &[f64]| {
-        div()
-            .flex()
-            .items_center()
-            .gap(u(8.))
-            .child(week_dot(colour))
-            .child(muted(format!("{name} {}", heronite_data::stats::fmt_secs(total(days))), 14.))
-    };
-    let tile = panel().when(!big, |d| d.gap(u(2.))).child(kit::kicker(tr!("Your week")));
-    let all = total(&week.played) + total(&week.watched);
-    if all < 60. {
-        return tile.child(div().flex_1()).child(week_empty());
-    }
-    tile.child(kit::title(heronite_data::stats::fmt_secs(all), 28.))
-        .child(of(games, tr!("Games"), &week.played))
-        .child(of(titles, tr!("Watch"), &week.watched))
-        .child(div().flex_1())
-        .child(week_bars(week, if big { 230. } else { 40. }))
 }
 
 fn clock() -> Div {

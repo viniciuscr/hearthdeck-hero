@@ -16,14 +16,18 @@ pub enum Part {
     Continue,
     NewEpisodes,
     Videos,
+    /// The time played this week.
     Week,
+    /// The time watched this week.
+    Watched,
     Weather,
     Soon,
     Pick,
 }
 
 impl Part {
-    pub const ALL: [Part; 7] = [Part::Continue, Part::NewEpisodes, Part::Videos, Part::Pick, Part::Week, Part::Soon, Part::Weather];
+    pub const ALL: [Part; 8] =
+        [Part::Continue, Part::NewEpisodes, Part::Videos, Part::Pick, Part::Week, Part::Watched, Part::Soon, Part::Weather];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -31,6 +35,7 @@ impl Part {
             Part::NewEpisodes => "new-episodes",
             Part::Videos => "videos",
             Part::Week => "week",
+            Part::Watched => "week-watched",
             Part::Weather => "weather",
             Part::Soon => "coming-up",
             Part::Pick => "watchlist-pick",
