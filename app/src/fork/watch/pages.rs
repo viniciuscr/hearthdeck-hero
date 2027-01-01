@@ -563,7 +563,7 @@ mod tests {
         prefs.extra.insert(THEME_LAYOUTS.into(), looks.into());
         compose(&mut prefs);
         assert_eq!(layouts(&prefs), own);
-        let shelves = layouts().position(|layout| layout == Layout::Shelves).unwrap() + 1;
+        let shelves = super::layouts().position(|layout| layout == Layout::Shelves).unwrap() + 1;
         apply(&mut prefs, &Command::changed(LAYOUT, Value::Choice { options: Vec::new(), index: shelves }), &on("type:series"));
         compose(&mut prefs);
         assert_eq!(layouts(&prefs), [Layout::Grid, Layout::Shelves, Layout::Grid]);

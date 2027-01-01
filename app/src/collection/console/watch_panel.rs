@@ -585,7 +585,9 @@ impl CollectionView {
                     chosen.unwrap_or_else(|| (tr!("Filter").into(), SharedString::default()))
                 }
                 // The games' rows: never on a Watch tab.
-                Item::Show | Item::Favourites | Item::Pick(_) => (SharedString::default(), SharedString::default()),
+                Item::Series | Item::Shelf | Item::Show | Item::Favourites | Item::Pick(_) => {
+                    (SharedString::default(), SharedString::default())
+                }
             })
             .collect()
     }
@@ -640,7 +642,7 @@ impl CollectionView {
                 }
             }
             // The games' rows: never on a Watch tab.
-            Item::Show | Item::Favourites | Item::Pick(_) => {}
+            Item::Series | Item::Shelf | Item::Show | Item::Favourites | Item::Pick(_) => {}
         }
         if self.tab_nav(target).grid.filters != before || matches!(item, Item::Search) {
             self.keep_grid_filters(target, (before.show, before.favourites));

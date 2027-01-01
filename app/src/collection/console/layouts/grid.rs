@@ -16,7 +16,6 @@ use super::super::sources::{keys, Shelf};
 use super::super::tile::{label_room, strip_height, COMPACT_HEADROOM};
 use crate::collection::data::played_ago;
 use crate::collection::view_filters::category_label;
-use crate::collection::Space;
 use crate::console::kit::{self, u};
 use crate::console::look;
 use crate::console::motion::{self, Axis, Glide, Goal};
@@ -515,7 +514,8 @@ impl CollectionView {
         let keys = if self.space.watches() {
             let games = my_list.unwrap_or_else(|| self.console_copies(&spec.source));
             let fixed_kind = spec.source.strip_prefix("type:");
-            self.tab_nav(tab).grid.watch_keys(&games, self.is_youtube(), &search, fixed_kind)
+            let youtube = self.is_youtube();
+            self.tab_nav(tab).grid.watch_keys(&games, youtube, &search, fixed_kind)
         } else {
             let narrowing =
                 filters.show != 0 || filters.favourites || !search.trim().is_empty() || Pick::FILTERS.iter().any(|p| p.active(&filters));
