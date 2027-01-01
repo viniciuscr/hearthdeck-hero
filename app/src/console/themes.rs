@@ -86,7 +86,13 @@ pub fn prefs_for(app: &AppPaths, space: Space) -> ConsolePrefs {
 /// `f` over one space's prefs without copying them (it must be quick: it holds the lock).
 pub fn read_for<R>(app: &AppPaths, space: Space, f: impl FnOnce(&ConsolePrefs) -> R) -> R {
     let mut cur = PREFS.lock().unwrap_or_else(|e| e.into_inner());
+    // The button of the audio output is one setting for every space, and Games has it.
+    let audio =
+        (space != Space::Games).then(|| cur[index(Space::Games)].get_or_insert_with(|| load(app, Space::Games)).audio_output_button);
     let slot = cur[index(space)].get_or_insert_with(|| load(app, space));
+    if let Some(audio) = audio {
+        slot.audio_output_button = audio;
+    }
     // The controller's options are global and `look` holds the ones in use, so
     // the rest of a space's file carries only a copy, which may predate a change
     // made while another space was on screen. The Games prefs own them, and

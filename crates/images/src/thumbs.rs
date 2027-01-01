@@ -39,6 +39,7 @@ pub fn thumb_key(identity: &str, variant: Variant, tw: u32, th: u32, opts: &Opts
     h.update(th.to_le_bytes());
     match variant {
         Variant::Cover => h.update([0u8]),
+        Variant::Strip => h.update([10u8]),
         Variant::Fit { ink: None } => h.update([4u8]),
         Variant::Reflection => {
             h.update([6u8]);
@@ -48,6 +49,10 @@ pub fn thumb_key(identity: &str, variant: Variant, tw: u32, th: u32, opts: &Opts
             // 7 (was 5): a logo with almost no light part is no longer
             // inked (`fx::ink_light_parts`): the old inked thumbs are not reused.
             h.update([7u8]);
+            h.update(ink);
+        }
+        Variant::Logo { ink } => {
+            h.update([9u8]);
             h.update(ink);
         }
         Variant::Stage { blur_px, saturation } => {
@@ -271,6 +276,14 @@ mod tests {
             }
         }
         Decoded { width: w, height: h, bgra: v }
+    }
+
+    #[test]
+    fn trimmed_logos_have_their_own_cache_entry_per_ink() {
+        let key = |variant| thumb_key("logo", variant, 420, 120, &opts());
+        let ink = [10, 20, 40];
+        assert_ne!(key(Variant::Logo { ink }), key(Variant::Fit { ink: Some(ink) }));
+        assert_ne!(key(Variant::Logo { ink }), key(Variant::Logo { ink: [231, 244, 253] }));
     }
 
     #[test]

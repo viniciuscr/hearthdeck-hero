@@ -353,7 +353,7 @@ impl CollectionView {
         });
         let watch_pick = watch_pick.flatten();
         let recent: Vec<SharedString> = if let Some(lead) = lead {
-            let under = self.shelves_under_lead(&spec.source).into_iter().flat_map(|shelf| shelf.keys);
+            let under = self.shelves_under_lead(tab, &spec.source).into_iter().flat_map(|shelf| shelf.keys().to_vec());
             let mut titles = hub::titles(lead, under, watch_pick.as_ref());
             titles.truncate(RECENT);
             titles
@@ -460,7 +460,10 @@ impl CollectionView {
     fn dash_art(&mut self, key: &SharedString, shape: Option<TileShape>, w: f32, h: f32, on: bool, window: &Window) -> Div {
         let priority = if on { 200 } else { 50 };
         let src = match shape {
-            Some(shape) => self.console_shaped_art(key, shape, w, h, priority, window).0,
+            Some(shape) => self
+                .console_shaped_art(key, shape, w, h, priority, window)
+                .src
+                .map(|s| look::cover_image(s, look::theme().tiles.whole_covers())),
             None => self.console_wide_art(key, w, h, priority, window),
         };
         let r = u(look::tile_radius());
@@ -470,7 +473,7 @@ impl CollectionView {
             .rounded(r)
             .overflow_hidden()
             .bg(kit::ink(0.07))
-            .children(src.map(|s| img(s).absolute().inset_0().size_full().rounded(r).object_fit(ObjectFit::Cover)))
+            .children(src.map(|s| s.absolute().inset_0().size_full().rounded(r)))
     }
 
     fn dash_game(&mut self, key: &SharedString, shape: Option<TileShape>, w: f32, h: f32, on: bool, window: &Window) -> Div {
@@ -592,7 +595,7 @@ impl CollectionView {
         let Some(game) = self.lib.as_ref().and_then(|l| l.get(key)).cloned() else { return div() };
         let ph = h - 24.;
         let pw = (ph / self.cover_aspect).min(w * 0.4);
-        let cover = self.cover(key, pw * kit::scale(), ph * kit::scale(), window.scale_factor(), if on { 200 } else { 50 });
+        let cover = self.console_cover(key, pw, ph, if on { 200 } else { 50 }, window);
         // HowLongToBeat knows games; a film's line is its own length, a show's
         // is the whole run, and when neither is known, what the person last
         // watched.
@@ -618,18 +621,11 @@ impl CollectionView {
             .gap(u(16.))
             .py(u(12.))
             .px(u(12.))
-            .child(
-                div()
-                    .flex_none()
-                    .w(u(pw))
-                    .h(u(ph))
-                    .rounded(u(8.))
-                    .overflow_hidden()
+            .child(kit::cover_frame(cover, pw, ph, 8., |d| {
+                d.relative()
                     .bg(kit::ink(0.07))
-                    .relative()
-                    .children(cover.map(|s| img(s).size_full().rounded(u(8.)).object_fit(ObjectFit::Cover)))
-                    .children(self.console_copies_corner(key).map(|(n, _)| super::super::tile::copies_corner((n, false)))),
-            )
+                    .children(self.console_copies_corner(key).map(|(n, _)| super::super::tile::copies_corner((n, false))))
+            }))
             .child(
                 div()
                     .flex_1()

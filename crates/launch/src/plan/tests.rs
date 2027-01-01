@@ -48,6 +48,33 @@ fn proton_settings() -> GameSettings {
     }))
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn edited_games_follow_wrapper_defaults_unless_opted_out() {
+    use heronite_data::game_config::{set_game_setting, set_global_setting};
+    let dir = tempfile::tempdir().unwrap();
+    let paths = DataPaths::at(dir.path());
+    let home = "/home/u";
+    let game = sideload("g", "/g/run.sh", "linux");
+    let probe = FakeProbe::new(home).with_file("/g/run.sh", b"#!/bin/sh\n");
+    let command = || {
+        let plan = build_plan(&PlanContext::load(&paths), &probe, &game, Some(&meta("executable")), &Default::default());
+        let LaunchPlan::Native(p) = plan else { panic!("{plan:?}") };
+        p.command
+    };
+    set_game_setting(&paths, "g", home, "launcherArgs", json!("--fast")).unwrap();
+    set_global_setting(&paths, home, "wrapperOptions", json!([{"exe":"game-performance"}])).unwrap();
+    let wrapped = command();
+    assert_eq!(wrapped.program, "game-performance");
+    assert_eq!(wrapped.args, ["/g/run.sh", "--fast"]);
+    set_game_setting(&paths, "g", home, "wrapperOptions", json!([])).unwrap();
+    set_global_setting(&paths, home, "wrapperOptions", json!([{"exe":"other"}])).unwrap();
+    assert_eq!(command().program, "/g/run.sh");
+    set_game_setting(&paths, "g", home, "wrapperOptions", Value::Null).unwrap();
+    set_global_setting(&paths, home, "wrapperOptions", json!([{"exe":"next"}])).unwrap();
+    assert_eq!(command().program, "next");
+}
+
 #[cfg(unix)]
 #[test]
 fn linux_script_runs_native_with_wrappers_and_env() {
@@ -78,6 +105,57 @@ fn linux_script_runs_native_with_wrappers_and_env() {
         panic!()
     };
     assert_eq!(p.make_executable.as_deref(), Some("/g/run.sh"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sandboxed_type2_appimages_default_to_extract_and_run() {
+    if !crate::sandbox::supported() {
+        return;
+    }
+    const ENV: &str = "APPIMAGE_EXTRACT_AND_RUN";
+    const IMAGE: &str = "/g/Paper Cut";
+    const HEADER: &[u8] = b"\x7fELF\x02\x01\x01\x00AI\x02";
+    let probe = FakeProbe::new("/home/u").with_path("/g").with_file(IMAGE, HEADER).with_bwrap((0, 11, 0));
+    let game = sideload("g", IMAGE, "linux");
+    let sandboxed = settings(json!({"heroniteSandbox": {"enabled": true}}));
+    let unsandboxed = settings(json!({"heroniteSandbox": {"enabled": false}}));
+    let plan = |probe: &FakeProbe, game: &GameInfo, settings: &GameSettings| {
+        let plan = build_plan_with_settings(&ctx(json!({})), probe, game, Some(&meta("executable")), settings, &Default::default());
+        let LaunchPlan::Native(p) = plan else { panic!("{plan:?}") };
+        p
+    };
+
+    let p = plan(&probe, &game, &sandboxed);
+    assert!(p.sandboxed);
+    assert_eq!(p.command.env[ENV], "1");
+    assert!(p.command.args.iter().any(|arg| arg == IMAGE));
+
+    let p = plan(&probe, &game, &unsandboxed);
+    assert!(!p.sandboxed);
+    assert!(!p.command.env.contains_key(ENV));
+
+    let override_env = settings(json!({
+        "heroniteSandbox": {"enabled": true},
+        "enviromentOptions": [{"key": ENV, "value": "0"}]
+    }));
+    assert_eq!(plan(&probe, &game, &override_env).command.env[ENV], "0");
+    assert!(!plan(&probe.clone().with_env(ENV, "0"), &game, &sandboxed).command.env.contains_key(ENV));
+
+    let other = sideload("g", "/g/run.AppImage", "linux");
+    for header in [b"\x7fELF".as_slice(), b"\x7fELF\x02\x01\x01\x00AI\x01"] {
+        let probe = probe.clone().with_file("/g/run.AppImage", header);
+        assert!(!plan(&probe, &other, &sandboxed).command.env.contains_key(ENV));
+    }
+
+    let mut command_game = sideload("g", "", "linux");
+    command_game.install.install_path = Some("/g".into());
+    command_game.rest.insert(heronite_data::sideload::COMMAND_KEY.into(), json!("'./Paper Cut' --fast"));
+    assert_eq!(plan(&probe, &command_game, &sandboxed).command.env[ENV], "1");
+
+    command_game.rest.insert(heronite_data::sideload::COMMAND_KEY.into(), json!("papercut --fast"));
+    let probe = probe.with_bin("papercut", IMAGE);
+    assert_eq!(plan(&probe, &command_game, &sandboxed).command.env[ENV], "1");
 }
 
 #[cfg(unix)]
@@ -637,6 +715,26 @@ fn a_program_picked_for_an_itch_file_does_not_start_in_place_of_another_one() {
     game.rest.insert(heronite_data::models::OTHER_INSTALLS.into(), json!(["/games/tic80 2"]));
     assert_eq!(started(&game, "/games/tic80 2/other"), "/games/tic80/tic80", "that one is of the game's other file");
     assert_eq!(started(&game, "/games/tic80/tic80"), "/games/tic80/tic80");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_itch_app_starts_only_the_copies_it_lists_and_only_when_chosen() {
+    let probe = FakeProbe::new("/h").with_path("/games/g").with_path("/games/g/game");
+    let mut game = store_game("itch", "10", "/games/g", "linux");
+    game.install.executable = Some("/games/g/game".into());
+    let chosen = json!({ crate::itch_launcher::KEY: true });
+    let plan = |global: &serde_json::Value, game: &GameInfo| {
+        build_plan_with_settings(&ctx(global.clone()), &probe, game, None, &settings(json!({})), &Default::default())
+    };
+    let program = |global: &serde_json::Value, game: &GameInfo| plan(global, game).process().unwrap().command.program.clone();
+    crate::itch_launcher::pretend(Some("/h/.itch/itch-setup"));
+    assert_eq!(program(&chosen, &game), "/games/g/game", "butler installed it");
+    game.install.rest.insert(heronite_data::models::ITCH_APP.into(), json!({"alone": true}));
+    assert_eq!(program(&json!({}), &game), "/games/g/game", "butler is the default");
+    assert_eq!(program(&chosen, &game), "/h/.itch/itch-setup");
+    crate::itch_launcher::pretend(None);
+    assert!(plan(&chosen, &game).unavailable_reason().unwrap().contains("butler"), "the app was removed");
 }
 
 #[cfg(unix)]

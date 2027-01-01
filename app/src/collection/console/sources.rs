@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use gpui_kit::*;
 use heronite_data::categories::Categories;
-use heronite_data::console_theme::ShelfSpec;
+use heronite_data::console_theme::{ShelfSpec, WorldAxis};
 use heronite_data::hltb::WikiCache;
 use heronite_data::organize::{GameExtras, Organize};
 use heronite_data::smart_groups::SmartGroups;
@@ -12,6 +12,7 @@ use heronite_ext::ExtSnapshot;
 
 use super::super::CollectionView;
 use super::layouts::DrawnOrder;
+use super::worlds;
 use crate::console::ext_surface::{ext_shelf_game_keys, ext_shelf_surface};
 use crate::console::theme_rows;
 use crate::fork::watch::{my_list, videos};
@@ -21,19 +22,56 @@ use crate::ui::hui::cached_snapshot;
 #[derive(Clone)]
 pub(crate) struct Shelf {
     pub title: SharedString,
-    pub keys: Vec<SharedString>,
-    /// Its games before the theme's `shelfLimit` cut it (`keys` may hold fewer).
-    pub total: usize,
+    /// Keep the ordered membership, including games beyond the theme's display limit.
+    pub all: Arc<[SharedString]>,
+    pub limit: usize,
     /// What it shows (`ShelfSpec::kind`, `statuses` already split into `status:<id>`).
     pub kind: SharedString,
     pub surface: Option<(String, String)>,
 }
 
 impl Shelf {
+    pub fn keys(&self) -> &[SharedString] {
+        &self.all[..self.limit.min(self.all.len())]
+    }
+
+    pub fn total(&self) -> usize {
+        self.all.len()
+    }
+
     pub fn cut(&self) -> bool {
         // F-008: a catalogue has more than what is here so far.
-        self.total > self.keys.len() || self.surface.is_some() || self.kind.as_ref() == EVERY
+        self.total() > self.limit || self.surface.is_some() || self.kind.as_ref() == EVERY
     }
+}
+
+/// The shelf's exact representatives before any extra filters, and all their
+/// eligible copies for refining the results. Both lists follow the shelf order.
+struct ShelfCopies {
+    keys: Arc<[SharedString]>,
+    shown: Vec<Arc<CollectionGame>>,
+    expanded: Vec<Arc<CollectionGame>>,
+}
+
+impl ShelfCopies {
+    fn new(keys: Arc<[SharedString]>, source: &[Arc<CollectionGame>], eligible: &[&CollectionGame], lib: &Library) -> Self {
+        let matches: std::collections::HashSet<_> = eligible.iter().map(|g| g.key.as_str()).collect();
+        let by_key: HashMap<_, _> = source.iter().filter(|g| matches.contains(g.key.as_str())).map(|g| (g.key.as_str(), g)).collect();
+        let shown: Vec<_> = keys.iter().filter_map(|k| by_key.get(k.as_ref()).copied().cloned()).collect();
+        let mut expanded = Vec::new();
+        for g in &shown {
+            if let Some(group) = lib.copies.get(&g.key) {
+                expanded.extend(group.members.iter().filter_map(|k| by_key.get(k.as_str()).copied().cloned()));
+            } else {
+                expanded.push(g.clone());
+            }
+        }
+        Self { keys, shown, expanded }
+    }
+}
+
+fn forgotten(g: &CollectionGame, now: i64) -> bool {
+    g.installed && g.last_played.as_deref().and_then(day_number).is_none_or(|d| now - d > 90)
 }
 
 pub(super) fn by_last_played(mut v: Vec<&CollectionGame>) -> Vec<&CollectionGame> {
@@ -106,6 +144,15 @@ struct Inputs {
     /// The Watch tabs' feeds: a search can change them and not the library
     /// (Fork-Seam: F-025).
     feeds: u64,
+    world: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    /// A row of games, with its ordering and built-in count.
+    Shelf,
+    /// Every copy that passes the same rule, to refine an already selected game.
+    Candidates,
 }
 
 /// The games and shelves of each source seen lately, for [`Inputs`].
@@ -115,7 +162,7 @@ pub(super) struct SourceCache {
     /// The library as the console's lists see it ([`console_view`]).
     view: Option<Arc<Vec<Arc<CollectionGame>>>>,
     games: HashMap<String, Arc<Vec<Arc<CollectionGame>>>>,
-    shelves: HashMap<String, Arc<Vec<Shelf>>>,
+    shelves: HashMap<(Option<usize>, String), Arc<Vec<Shelf>>>,
     /// The order each shelf of the library was drawn in, by space, source and
     /// kind. Kept across the rebuilds a reload causes: a page landing appends
     /// to a row and never re-sorts what the person is scrolling
@@ -124,6 +171,9 @@ pub(super) struct SourceCache {
     values: HashMap<String, Arc<Vec<String>>>,
     /// F-008: what was watched to its end in Watch, as `kind:id`.
     finished: Option<Arc<HashSet<String>>>,
+    /// Only the currently open computed shelf needs a copy lookup.
+    copies: Option<ShelfCopies>,
+    worlds: HashMap<(WorldAxis, String), Arc<Vec<worlds::Group>>>,
 }
 
 impl super::ConsoleUi {
@@ -140,6 +190,8 @@ impl SourceCache {
         self.shelves.clear();
         self.values.clear();
         self.finished = None;
+        self.copies = None;
+        self.worlds.clear();
     }
 
     fn check(&mut self, view: &CollectionView, lib: &Arc<Library>) {
@@ -155,12 +207,10 @@ impl SourceCache {
                 && b.smart == view.smart_groups
                 && b.group_copies == view.ui.group_copies
                 && b.feeds == view.watch.catalog.revision()
+                && b.world.as_deref() == view.console.worlds.source()
         });
         if !same {
-            self.view = None;
-            self.games.clear();
-            self.shelves.clear();
-            self.values.clear();
+            self.clear();
             self.built_from = Some(Inputs {
                 lib: lib.clone(),
                 extras: view.game_extras.clone(),
@@ -172,6 +222,7 @@ impl SourceCache {
                 day,
                 group_copies: view.ui.group_copies,
                 feeds: view.watch.catalog.revision(),
+                world: view.console.worlds.source().map(str::to_owned),
             });
         }
     }
@@ -204,6 +255,16 @@ impl CollectionView {
         match value.strip_prefix("smart:") {
             Some(id) => self.smart_groups.get(id).map_or_else(|| id.to_owned(), |g| g.name.clone()),
             None => status_name(lib, value),
+        }
+    }
+
+    pub(super) fn source_label(&self, lib: &Library, source: &str) -> String {
+        match source {
+            "not-installed" => heronite_i18n::tr!("Not installed").into(),
+            "pc" => heronite_i18n::tr!("PC games").into(),
+            "emulated" => heronite_i18n::tr!("Emulated games").into(),
+            "recent" => heronite_i18n::tr!("Recently played").into(),
+            _ => theme_rows::kind_label(source, |v| self.shelf_name(lib, v)),
         }
     }
 
@@ -265,7 +326,70 @@ impl CollectionView {
         self.lib.as_ref().map(|lib| self.source_copies(lib, source)).unwrap_or_default()
     }
 
+    /// Computed shelves (the daily pick, recent games, extension lists) have
+    /// their own order and limits. Refetch from the cache after library changes.
+    pub(super) fn grid_copies(
+        &self,
+        tab: usize,
+        source: &str,
+        filters: &super::layouts::Filters,
+        expand: bool,
+    ) -> Vec<Arc<CollectionGame>> {
+        let Some((kind, _)) = &filters.shelf else { return self.console_copies(source) };
+        let Some(lib) = self.lib.as_ref() else { return Vec::new() };
+        let shelves = self.cached_shelves(tab, source);
+        let Some(shelf) = shelves.iter().find(|s| s.kind == *kind) else { return Vec::new() };
+        if !self.ui.group_copies || lib.copies.is_empty() {
+            return shelf.all.iter().filter_map(|key| lib.get(key).cloned()).collect();
+        }
+        if !self.console.sources.borrow().copies.as_ref().is_some_and(|c| Arc::ptr_eq(&c.keys, &shelf.all)) {
+            // Apply the row's predicate to each copy before grouping. An
+            // uninstalled copy, for example, cannot be "Installed and forgotten".
+            let source = self.source_copies(lib, source);
+            let games: Vec<_> = source.iter().map(Arc::as_ref).collect();
+            let eligible = self.shelf_games(lib, &games, kind, Selection::Candidates);
+            let copies = ShelfCopies::new(shelf.all.clone(), &source, &eligible, lib);
+            self.console.sources.borrow_mut().copies = Some(copies);
+        }
+        let cache = self.console.sources.borrow();
+        let copies = cache.copies.as_ref().expect("built above");
+        if expand {
+            copies.expanded.clone()
+        } else {
+            copies.shown.clone()
+        }
+    }
+
+    pub(super) fn world_groups(&self, source: &str, axis: WorldAxis) -> Arc<Vec<worlds::Group>> {
+        let Some(lib) = self.lib.as_ref() else { return Arc::default() };
+        let key = (axis, source.to_owned());
+        {
+            let mut cache = self.console.sources.borrow_mut();
+            cache.check(self, lib);
+            if let Some(groups) = cache.worlds.get(&key) {
+                return groups.clone();
+            }
+        }
+        // The same cache as the shelves. Entering or leaving a world
+        // invalidates both before reading the next set of games.
+        let groups = Arc::new(worlds::groups(axis, &self.source_copies(lib, source), lib, &self.organize(), self.ui.group_copies, |k| {
+            self.art.has_stage(k)
+        }));
+        self.console.sources.borrow_mut().worlds.insert(key, groups.clone());
+        groups
+    }
+
     fn source_copies(&self, lib: &Arc<Library>, source: &str) -> Vec<Arc<CollectionGame>> {
+        self.copies_in(lib, source, self.console.worlds.source())
+    }
+
+    /// The screen saver's source is a user preference for the whole library.
+    pub(super) fn idle_games(&self, source: &str) -> Vec<Arc<CollectionGame>> {
+        let Some(lib) = self.lib.as_ref() else { return Vec::new() };
+        self.collapse_copies(lib, self.copies_in(lib, source, None))
+    }
+
+    fn copies_in(&self, lib: &Arc<Library>, source: &str, world: Option<&str>) -> Vec<Arc<CollectionGame>> {
         if self.is_youtube() && source == videos::SEARCH {
             return self.videos_found();
         }
@@ -282,7 +406,8 @@ impl CollectionView {
         }
         let hide = self.space == crate::collection::Space::Watch && heronite_watch::settings::kept(&self.app_paths).hide_placeholders;
         view.iter()
-            .filter(|g| self.console_in_source(lib, g, source) && !(hide && crate::fork::watch::sources::dimmed(g)))
+            .filter(|g| self.console_in_source(lib, g, source) && world.is_none_or(|s| self.console_in_source(lib, g, s)))
+            .filter(|g| !(hide && crate::fork::watch::sources::dimmed(g)))
             .cloned()
             .collect()
     }
@@ -342,29 +467,34 @@ impl CollectionView {
     }
 
     /// The theme's shelves over `source`, empty ones left out.
-    pub(super) fn console_shelves(&self, source: &str) -> Vec<Shelf> {
-        self.cached_shelves(source).to_vec()
+    pub(super) fn console_shelves(&self, tab: usize, source: &str) -> Vec<Shelf> {
+        self.cached_shelves(tab, source).to_vec()
     }
 
-    fn cached_shelves(&self, source: &str) -> Arc<Vec<Shelf>> {
+    fn cached_shelves(&self, tab: usize, source: &str) -> Arc<Vec<Shelf>> {
         let Some(lib) = self.lib.as_ref() else { return Arc::default() };
+        let theme = crate::console::look::theme();
         if self.is_youtube() && source == videos::SEARCH {
-            return Arc::new(self.build_shelves(lib, source));
+            return Arc::new(self.build_shelves(lib, source, theme.shelves_for(tab)));
         }
+        // Two tabs can show the same games in different rows. Only tabs
+        // inheriting the shared rows can reuse the same cache entry.
+        let custom = theme.tabs.get(tab).and_then(|t| t.shelves.as_ref()).map(|_| tab);
+        let key = (custom, source.to_owned());
         let cached = {
             let mut cache = self.console.sources.borrow_mut();
             cache.check(self, lib);
-            cache.shelves.get(source).cloned()
+            cache.shelves.get(&key).cloned()
         };
         if let Some(shelves) = cached {
             return shelves;
         }
-        let shelves = Arc::new(self.build_shelves(lib, source));
-        self.console.sources.borrow_mut().shelves.insert(source.to_string(), shelves.clone());
+        let shelves = Arc::new(self.build_shelves(lib, source, theme.shelves_for(tab)));
+        self.console.sources.borrow_mut().shelves.insert(key, shelves.clone());
         shelves
     }
 
-    fn build_shelves(&self, lib: &Arc<Library>, source: &str) -> Vec<Shelf> {
+    fn build_shelves(&self, lib: &Arc<Library>, source: &str, rows: &[ShelfSpec]) -> Vec<Shelf> {
         // My list is not a theme shelf: in a layout of rows it is a row per
         // list, and an empty one hides.
         // Only the Watch space has one; a Games theme cannot reach it.
@@ -378,17 +508,16 @@ impl CollectionView {
         let org = self.organize();
         // `statuses` stands for one shelf per status of the library, in its order;
         // `systems` for one per emulated system of the games shown, by name.
-        let specs: Vec<ShelfSpec> = theme
-            .shelves
+        let specs: Vec<ShelfSpec> = rows
             .iter()
             .filter(|s| s.on && !self.ext_shelf_hidden(&s.kind))
             .flat_map(|s| {
                 if s.kind == "statuses" {
                     lib.statuses.iter().map(|st| ShelfSpec::new(&format!("status:{}", st.id), true)).collect()
                 } else if s.kind == "systems" {
-                    system_shelves(org.systems_of(&games), &theme.shelves)
+                    system_shelves(org.systems_of(&games), rows)
                 } else if s.kind == videos::CHANNELS {
-                    videos::channel_shelves(&games, &theme.shelves)
+                    videos::channel_shelves(&games, rows)
                 } else {
                     vec![s.clone()]
                 }
@@ -397,14 +526,11 @@ impl CollectionView {
         let shelves: Vec<Shelf> = specs
             .iter()
             .filter_map(|spec| {
-                let fresh = self.drawn_shelf(source, &spec.kind, keys(self.shelf_games(lib, &games, &spec.kind)));
-                let total = fresh.len();
-                let mut keys = fresh;
-                keys.truncate(limit);
+                let keys = self.drawn_shelf(source, &spec.kind, keys(self.shelf_games(lib, &games, &spec.kind, Selection::Shelf)));
                 (!keys.is_empty()).then(|| Shelf {
                     title: theme_rows::shelf_title(self.space, spec, |v| self.shelf_name(lib, v)).into(),
-                    keys,
-                    total,
+                    all: keys.into(),
+                    limit,
                     kind: spec.kind.clone().into(),
                     surface: ext_shelf_surface(&spec.kind),
                 })
@@ -422,9 +548,9 @@ impl CollectionView {
             let own = self.page_titles(lib, source);
             let mut rows = self.watch_home_rails(&own.iter().map(|game| game.as_ref()).collect::<Vec<_>>());
             let mut all = shelf(EVERY.to_owned(), tr!("All titles").to_owned(), games);
-            all.keys = self.drawn_shelf(source, EVERY, all.keys);
-            all.keys.truncate(my_list::ROW);
-            rows.extend((!all.keys.is_empty()).then_some(all));
+            all.all = self.drawn_shelf(source, EVERY, all.all.to_vec()).into();
+            all.limit = my_list::ROW;
+            rows.extend((!all.all.is_empty()).then_some(all));
             return rows;
         }
         shelves
@@ -485,7 +611,7 @@ impl CollectionView {
         if self.is_youtube() && !leads(self.space, source) {
             return Some(self.video_keys(source, false));
         }
-        leads(self.space, source).then(|| self.cached_shelves(source).first().map(|shelf| shelf.keys.clone()).unwrap_or_default())
+        leads(self.space, source).then(|| self.page_shelves(source).first().map(|shelf| shelf.keys().to_vec()).unwrap_or_default())
     }
 
     /// `lead` and, on a catalogue page and on YouTube's, the titles of the rows under it:
@@ -493,7 +619,7 @@ impl CollectionView {
     pub(super) fn whole_page(&self, source: &str, mut lead: Vec<SharedString>) -> Vec<SharedString> {
         if (source.starts_with("type:") || self.is_youtube()) && leads(self.space, source) {
             let mut seen: std::collections::HashSet<SharedString> = lead.iter().cloned().collect();
-            let rest = self.shelves_under_lead(source).into_iter().flat_map(|shelf| shelf.keys);
+            let rest = self.shelves_under_lead(self.console.tab, source).into_iter().flat_map(|shelf| shelf.keys().to_vec());
             lead.extend(rest.filter(|key| seen.insert(key.clone())));
         }
         lead
@@ -502,17 +628,17 @@ impl CollectionView {
     /// The name of the row [`Self::home_lead`] hands over, and how many it holds:
     /// the layout draws the covers, so it has to say which row they are.
     pub(super) fn home_lead_title(&self, source: &str) -> Option<(SharedString, usize)> {
-        let shelves = leads(self.space, source).then(|| self.cached_shelves(source))?;
-        shelves.first().map(|shelf| (shelf.title.clone(), shelf.total))
+        let shelves = leads(self.space, source).then(|| self.page_shelves(source))?;
+        shelves.first().map(|shelf| (shelf.title.clone(), shelf.total()))
     }
 
     /// Whether the home's Continue watching row holds the title.
     pub(super) fn in_continue_watching(&self, key: &str) -> bool {
         leads(self.space, "all")
             && self
-                .cached_shelves("all")
+                .page_shelves("all")
                 .iter()
-                .any(|shelf| shelf.kind.as_ref() == CONTINUE && shelf.keys.iter().any(|kept| kept.as_ref() == key))
+                .any(|shelf| shelf.kind.as_ref() == CONTINUE && shelf.keys().iter().any(|kept| kept.as_ref() == key))
     }
 
     /// The library's titles that belong on a Watch page, for what the person watches
@@ -542,15 +668,21 @@ impl CollectionView {
         if started {
             let all: Vec<&CollectionGame> = self.lib.iter().flat_map(|lib| lib.games.iter()).map(|game| &**game).collect();
             let rail = continue_rail(self.watch_started(&all));
-            return rail.map_or_else(Vec::new, |rail| rail.keys.into_iter().filter(|key| here.contains(&**key)).collect());
+            return rail.map_or_else(Vec::new, |rail| rail.keys().iter().filter(|key| here.contains(&***key)).cloned().collect());
         }
         let favourites = self.console_games(my_list::List::Favourites.source());
         favourites.iter().filter(|game| here.contains(game.key.as_str())).map(|game| game.key.clone().into()).collect()
     }
 
+    /// The rows of the tab on screen: [`Self::home_lead`] and its like are only
+    /// asked for it.
+    fn page_shelves(&self, source: &str) -> Arc<Vec<Shelf>> {
+        self.cached_shelves(self.console.tab, source)
+    }
+
     /// The rows under a layout's main row: the one it already shows is left out.
-    pub(super) fn shelves_under_lead(&self, source: &str) -> Vec<Shelf> {
-        self.cached_shelves(source).iter().skip(usize::from(leads(self.space, source))).cloned().collect()
+    pub(super) fn shelves_under_lead(&self, tab: usize, source: &str) -> Vec<Shelf> {
+        self.cached_shelves(tab, source).iter().skip(usize::from(leads(self.space, source))).cloned().collect()
     }
 
     /// "From your list": the watchlist's titles still to start, the last added
@@ -562,12 +694,16 @@ impl CollectionView {
         let games = self.console_games(source);
         let here: std::collections::HashSet<&str> = all.iter().map(|game| game.key.as_str()).collect();
         let offered = games.iter().filter(|game| my_list::to_start(game) && here.contains(game.key.as_str()));
-        let mut keys: Vec<SharedString> = offered.map(|game| SharedString::from(game.key.clone())).collect();
-        let total = keys.len();
-        if crate::console::look::theme().tabs.iter().any(|tab| tab.source == my_list::SOURCE) {
-            keys.truncate(my_list::ROW);
-        }
-        (!keys.is_empty()).then(|| Shelf { title: tr!("From your list").into(), keys, total, kind: source.into(), surface: None })
+        let keys: Vec<SharedString> = offered.map(|game| SharedString::from(game.key.clone())).collect();
+        let has_tab = crate::console::look::theme().tabs.iter().any(|tab| tab.source == my_list::SOURCE);
+        let limit = if has_tab { my_list::ROW } else { usize::MAX };
+        (!keys.is_empty()).then(|| Shelf {
+            title: tr!("From your list").into(),
+            all: keys.into(),
+            limit,
+            kind: source.into(),
+            surface: None,
+        })
     }
 
     /// The titles Continue watching lists, the last played first, each with when:
@@ -649,10 +785,10 @@ impl CollectionView {
             let title = Some(title).filter(|title| !title.is_empty()).or_else(|| label_of(&kind)).unwrap_or_default();
             out.push(Shelf {
                 title: SharedString::from(title),
-                total: keys.len(),
+                all: keys.into(),
+                limit: usize::MAX,
                 kind: SharedString::from(kind.clone()),
                 surface: crate::console::ext_surface::ext_shelf_surface(&kind),
-                keys,
             });
         }
         out
@@ -666,7 +802,7 @@ impl CollectionView {
                 let games = self.console_games(list.source());
                 shelf(list.source().to_owned(), list.label().to_owned(), games.iter().map(|game| game.as_ref()).collect())
             })
-            .filter(|shelf| !shelf.keys.is_empty())
+            .filter(|shelf| !shelf.all.is_empty())
             .collect()
     }
 
@@ -686,18 +822,20 @@ impl CollectionView {
         self.ui.ext_slots.get(slot).is_some_and(|p| p.hidden.contains(&key))
     }
 
-    fn shelf_games<'a>(&self, lib: &Library, games: &[&'a CollectionGame], kind: &str) -> Vec<&'a CollectionGame> {
+    fn shelf_games<'a>(&self, lib: &Library, games: &[&'a CollectionGame], kind: &str, selection: Selection) -> Vec<&'a CollectionGame> {
         let (k, value) = kind.split_once(':').unwrap_or((kind, ""));
         // F-035: the YouTube space's shelves.
         if let Some(videos) = self.is_youtube().then(|| videos::of_shelf(games, kind)).flatten() {
             return videos;
         }
         // A game with copies once, whichever of its copies the shelf picks.
-        let pick = |f: &dyn Fn(&CollectionGame) -> bool| self.collapse_copies(lib, games.iter().copied().filter(|g| f(g)).collect());
+        let collapse = |v| if selection == Selection::Shelf { self.collapse_copies(lib, v) } else { v };
+        let limit = |n| if selection == Selection::Shelf { n } else { usize::MAX };
+        let pick = |f: &dyn Fn(&CollectionGame) -> bool| collapse(games.iter().copied().filter(|g| f(g)).collect());
         match k {
             "recent" => {
                 let mut v = by_last_played(pick(&|g| g.last_played.is_some()));
-                v.truncate(20);
+                v.truncate(limit(20));
                 v
             }
             "favourites" => by_last_played(pick(&|g| g.favourite)),
@@ -707,7 +845,7 @@ impl CollectionView {
                 let mut v: Vec<(&CollectionGame, &str)> =
                     pick(&|g| org.added(g).is_some()).into_iter().filter_map(|g| Some((g, org.added(g)?))).collect();
                 v.sort_by(|a, b| b.1.cmp(a.1));
-                v.into_iter().take(20).map(|(g, _)| g).collect()
+                v.into_iter().take(limit(20)).map(|(g, _)| g).collect()
             }
             "backlog-short" => {
                 let mut v: Vec<(&CollectionGame, f64)> =
@@ -727,11 +865,11 @@ impl CollectionView {
                     .map(|g| (daily_rank(&g.key, day), g))
                     .collect();
                 v.sort_by_key(|(h, _)| *h);
-                v.into_iter().take(6).map(|(_, g)| g).collect()
+                v.into_iter().take(limit(6)).map(|(_, g)| g).collect()
             }
             "forgotten" => {
                 let today = today();
-                by_last_played(pick(&|g| g.installed && g.last_played.as_deref().and_then(day_number).is_none_or(|d| today - d > 90)))
+                by_last_played(pick(&|g| forgotten(g, today)))
             }
             "status" => by_last_played(pick(&|g| status_is(lib, g, value))),
             "store" => by_last_played(pick(&|g| g.source_label == value)),
@@ -746,7 +884,7 @@ impl CollectionView {
             "ext" => {
                 let published = ext_shelf_game_keys(kind);
                 let by_key: HashMap<&str, &'a CollectionGame> = games.iter().map(|g| (g.key.as_str(), *g)).collect();
-                self.collapse_copies(lib, published.iter().filter_map(|k| by_key.get(k.as_str()).copied()).collect())
+                collapse(published.iter().filter_map(|k| by_key.get(k.as_str()).copied()).collect())
             }
             _ => Vec::new(),
         }
@@ -763,7 +901,7 @@ fn system_shelves<'a>(systems: impl IntoIterator<Item = &'a str>, shelves: &[She
         .collect()
 }
 
-fn has_genre(g: &CollectionGame, genre: &str) -> bool {
+pub(super) fn has_genre(g: &CollectionGame, genre: &str) -> bool {
     g.metadata.as_ref().is_some_and(|m| m.genres.iter().any(|x| x == genre))
 }
 
@@ -808,7 +946,7 @@ fn published_keys(published: &[String], has: impl Fn(&str) -> bool) -> Vec<Strin
 /// A rail from the titles it holds.
 fn shelf(kind: String, title: String, games: Vec<&CollectionGame>) -> Shelf {
     let keys: Vec<SharedString> = games.iter().map(|game| SharedString::from(game.key.clone())).collect();
-    Shelf { title: SharedString::from(title), total: keys.len(), kind: SharedString::from(kind), surface: None, keys }
+    Shelf { title: SharedString::from(title), all: keys.into(), limit: usize::MAX, kind: SharedString::from(kind), surface: None }
 }
 
 /// One collection rail's titles: the titles carrying its mark, which is what the
@@ -821,10 +959,10 @@ fn collection_shelf<'a>(
     let keys: Vec<SharedString> = marked.filter(|(marker, _)| *marker == mark).map(|(_, key)| SharedString::from(key)).collect();
     (!keys.is_empty()).then(|| Shelf {
         title: SharedString::from(crate::fork::watch::rails::header(descriptor)),
-        total: keys.len(),
+        all: keys.into(),
+        limit: usize::MAX,
         kind: SharedString::from(mark),
         surface: None,
-        keys,
     })
 }
 
@@ -848,6 +986,7 @@ mod tests {
     use super::*;
     // `gpui_kit::*` brings gpui's `test` macro into scope.
     use core::prelude::v1::test;
+    use heronite_data::{copies, json_store, DataPaths};
     use heronite_watch::catalog::CatalogRequest;
 
     fn rail(id: &str) -> (String, heronite_watch::collections::CollectionDescriptor) {
@@ -872,12 +1011,12 @@ mod tests {
 
         let shelves = collection_shelves(&enabled, marked.into_iter());
         let titles: Vec<(&str, Vec<&str>)> =
-            shelves.iter().map(|shelf| (shelf.title.as_ref(), shelf.keys.iter().map(AsRef::as_ref).collect())).collect();
+            shelves.iter().map(|shelf| (shelf.title.as_ref(), shelf.keys().iter().map(AsRef::as_ref).collect())).collect();
         assert_eq!(titles.len(), 2, "the rail nothing carries is not drawn: {titles:?}");
         assert_eq!(titles[0].1, ["stremio:tt1"], "the person's order decides which rail comes first");
         assert_eq!(titles[0].0, crate::fork::watch::rails::title(&enabled[0].1));
         assert_eq!(titles[1].1, ["stremio:tt2"]);
-        assert!(shelves.iter().all(|shelf| shelf.total == shelf.keys.len()), "a rail is not cut by the theme's shelf limit");
+        assert!(shelves.iter().all(|shelf| shelf.total() == shelf.keys().len()), "a rail is not cut by the theme's shelf limit");
         assert!(shelves.iter().all(|shelf| shelf.kind.starts_with("collection:")), "a rail says what it is");
     }
 
@@ -914,7 +1053,7 @@ mod tests {
         let rail = continue_rail(started).expect("a rail");
         assert_eq!(rail.title.as_ref(), tr!("Continue watching"), "no service's name");
         assert_eq!(rail.kind.as_ref(), "shelf:continue");
-        assert_eq!(rail.keys.len(), 2, "a title two providers play is one card");
+        assert_eq!(rail.keys().len(), 2, "a title two providers play is one card");
         assert!(continue_rail(Vec::new()).is_none());
     }
 
@@ -952,6 +1091,43 @@ mod tests {
             "the extension's order, only what this space has"
         );
         assert!(published_keys(&published, |_| false).is_empty(), "a shelf with no title here takes no room");
+    }
+
+    #[test]
+    fn computed_shelves_keep_order_and_only_expand_copies_in_the_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::at(dir.path());
+        let games: Vec<_> = ["first", "other", "third", "outside"]
+            .into_iter()
+            .map(|name| serde_json::json!({"runner":"sideload","app_name":name,"title":name,"install":{}}))
+            .collect();
+        json_store::write(&paths.sideload_library(), &serde_json::json!({"games":games})).unwrap();
+        let mut lib = Library::load(&paths).unwrap();
+        let group = vec!["sideload_first".into(), "sideload_other".into(), "sideload_outside".into()];
+        lib.copies = copies::groups(&lib.games, &copies::CopiesFile { links: vec![group], ..Default::default() });
+        let other = lib.games.iter_mut().find(|g| g.key == "sideload_other").unwrap();
+        Arc::make_mut(other).last_played = Some("2026-10-01".into());
+        let mut source = console_view(&lib, true);
+        source.retain(|g| g.key != "sideload_outside");
+        for g in &mut source {
+            let installed = g.key != "sideload_other";
+            Arc::make_mut(g).installed = installed;
+        }
+        let games: Vec<_> = source.iter().map(Arc::as_ref).collect();
+        let rows = ShelfCopies::new(Arc::from(["sideload_third".into(), "sideload_first".into()]), &source, &games, &lib);
+        assert_eq!(rows.shown.iter().map(|g| g.key.as_str()).collect::<Vec<_>>(), ["sideload_third", "sideload_first"]);
+        assert_eq!(rows.shown[1].last_played.as_deref(), Some("2026-10-01"));
+        assert_eq!(rows.expanded.len(), 3);
+        assert_eq!(rows.expanded[0].key, "sideload_third");
+        let now = day_number("2027-01-01").unwrap();
+        let matches: Vec<_> = games.into_iter().filter(|g| forgotten(g, now)).collect();
+        let installed = ShelfCopies::new(rows.keys.clone(), &source, &matches, &lib);
+        assert_eq!(installed.expanded.len(), 2);
+        assert!(installed.expanded.iter().all(|g| g.key != "sideload_other"));
+        let other_only = rows.expanded.into_iter().filter(|g| g.key == "sideload_other").collect();
+        let matching = lib.copies.collapse(other_only);
+        assert_eq!(matching.len(), 1);
+        assert_eq!(matching[0].key, "sideload_other");
     }
 
     #[test]

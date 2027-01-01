@@ -9,16 +9,13 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::appearance::CoverFit;
 use crate::json_store;
 use crate::paths::AppPaths;
 
 /// Version of the theme format this app writes. A theme with a higher
 /// `format` is refused on import (it may rely on things this app lacks).
 pub const FORMAT: u32 = 1;
-/// At most this many tabs (LB / RB). Six rather than four: the Watch space's
-/// canonical tabs (home, movies, series, shelf) fill four on their own, and a
-/// theme brings one or two of its own.
-pub const MAX_TABS: usize = 6;
 /// Interface scale, percent.
 pub const SCALE_RANGE: (u16, u16) = (80, 140);
 pub const DIM_MAX: u8 = 90;
@@ -48,6 +45,25 @@ pub fn is_valid_ext_ref(s: &str) -> bool {
 /// The named focus colours (`interface.accent`); anything else is `#rrggbb`.
 pub const ACCENT_NAMES: [&str; 8] = ["white", "game", "ice", "green", "amber", "pink", "violet", "ocean"];
 
+/// Theme choices accept unknown values and fall back to their default.
+macro_rules! serde_choice {
+    ($name:ident) => {
+        impl Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.serialize_str(self.as_str())
+            }
+        }
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let v = Value::deserialize(d)?;
+                Ok(v.as_str().and_then(Self::parse).unwrap_or_default())
+            }
+        }
+    };
+}
+
+serde_choice!(CoverFit);
+
 macro_rules! str_enum {
     ($(#[$m:meta])* pub enum $name:ident { $($(#[$vm:meta])* $var:ident = $s:literal),+ $(,)? } default $def:ident) => {
         $(#[$m])*
@@ -65,17 +81,7 @@ macro_rules! str_enum {
         impl Default for $name {
             fn default() -> Self { $name::$def }
         }
-        impl Serialize for $name {
-            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-                s.serialize_str(self.as_str())
-            }
-        }
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-                let v = Value::deserialize(d)?;
-                Ok(v.as_str().and_then(Self::parse).unwrap_or_default())
-            }
-        }
+        serde_choice!($name);
     };
 }
 
@@ -98,7 +104,19 @@ str_enum! {
         Carousel = "carousel",
         /// A row of tiles over the art, the newest one wide, groups below.
         Xbox = "xbox",
+        /// Pick a system or genre, then browse its own shelves and grid.
+        Worlds = "worlds",
     } default Shelves
+}
+
+str_enum! {
+    /// The first grouping in Worlds. The triggers switch it on the picker.
+    pub enum WorldAxis { Systems = "systems", Genres = "genres" } default Systems
+}
+
+str_enum! {
+    /// The picker over the focused group's artwork.
+    pub enum WorldStyle { Panorama = "panorama", Gallery = "gallery" } default Panorama
 }
 
 str_enum! {
@@ -325,21 +343,37 @@ pub struct TabSpec {
     pub name: String,
     pub layout: Layout,
     pub source: String,
+    /// Tabs without this option inherit the theme's shelves. An empty list hides all of them.
+    #[serde(default, deserialize_with = "tab_shelves", skip_serializing_if = "Option::is_none")]
+    pub shelves: Option<Vec<ShelfSpec>>,
+}
+
+/// A malformed optional list in an imported file must not make serde
+/// discard all the tabs. Keep any valid shelves and honour an explicit [].
+fn tab_shelves<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Vec<ShelfSpec>>, D::Error> {
+    let Value::Array(items) = Value::deserialize(de)? else { return Ok(None) };
+    let empty = items.is_empty();
+    let rows: Vec<_> = items
+        .into_iter()
+        .filter_map(|item| serde_json::from_value::<ShelfSpec>(item).ok())
+        .filter(|row| !row.kind.trim().is_empty())
+        .collect();
+    Ok((empty || !rows.is_empty()).then_some(rows))
 }
 
 impl Default for TabSpec {
     fn default() -> Self {
-        Self { name: String::new(), layout: Layout::Shelves, source: "all".into() }
+        Self { name: String::new(), layout: Layout::Shelves, source: "all".into(), shelves: None }
     }
 }
 
 impl TabSpec {
     pub fn new(name: &str, layout: Layout, source: &str) -> Self {
-        Self { name: name.into(), layout, source: source.into() }
+        Self { name: name.into(), layout, source: source.into(), shelves: None }
     }
 }
 
-/// One shelf of the Shelves / Cinema / Spotlight / Xbox layouts.
+/// One row of covers in a layout that displays shelves.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ShelfSpec {
@@ -359,6 +393,13 @@ impl ShelfSpec {
     pub fn new(kind: &str, on: bool) -> Self {
         Self { kind: kind.into(), on, title: String::new() }
     }
+}
+
+fn normalize_shelves(shelves: &mut Vec<ShelfSpec>) {
+    let mut kinds = std::collections::HashSet::new();
+    shelves.retain(|s| {
+        !s.kind.trim().is_empty() && (!s.kind.starts_with("ext:") || is_valid_ext_ref(&s.kind)) && kinds.insert(s.kind.clone())
+    });
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -407,6 +448,10 @@ impl Default for HeroOptions {
 #[serde(default, rename_all = "camelCase")]
 pub struct TileOptions {
     pub shape: TileShape,
+    pub fit: CoverFit,
+    /// Use the front cover's proportions for the Grid's column widths.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compact_grid: bool,
     pub size: TileSize,
     pub titles: TileTitles,
     pub badges: Badges,
@@ -417,10 +462,18 @@ pub struct TileOptions {
     pub header: bool,
 }
 
+impl TileOptions {
+    pub fn whole_covers(&self) -> bool {
+        self.fit == CoverFit::Whole
+    }
+}
+
 impl Default for TileOptions {
     fn default() -> Self {
         Self {
             shape: TileShape::Portrait,
+            fit: CoverFit::default(),
+            compact_grid: false,
             size: TileSize::Medium,
             titles: TileTitles::Never,
             badges: Badges::Running,
@@ -650,6 +703,8 @@ impl Default for LaunchOptions {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LayoutOptions {
+    pub world_axis: WorldAxis,
+    pub world_style: WorldStyle,
     pub grid_panel: GridPanel,
     pub grid_panel_art: GridPanelArt,
     /// Grid: LT / RT jump to the next / previous letter.
@@ -670,6 +725,8 @@ pub struct LayoutOptions {
 impl Default for LayoutOptions {
     fn default() -> Self {
         Self {
+            world_axis: WorldAxis::Systems,
+            world_style: WorldStyle::Panorama,
             grid_panel: GridPanel::Title,
             grid_panel_art: GridPanelArt::Background,
             jump_letters: false,
@@ -758,8 +815,13 @@ pub fn slug(name: &str) -> String {
 }
 
 impl ConsoleTheme {
-    /// Clamps numbers and repairs lists so any theme renders: 1..=MAX_TABS
-    /// tabs, no empty names, the locked menu items present.
+    /// The rows seen by this tab, in order, before filtering by its games.
+    pub fn shelves_for(&self, tab: usize) -> &[ShelfSpec] {
+        self.tabs.get(tab).and_then(|t| t.shelves.as_deref()).unwrap_or(&self.shelves)
+    }
+
+    /// Clamps numbers and repairs lists so any theme renders with at least
+    /// one tab, no empty names and the locked menu items present.
     pub fn normalized(mut self) -> Self {
         self.format = FORMAT;
         // The id names the theme's file: nothing but `[a-z0-9-]`.
@@ -769,7 +831,6 @@ impl ConsoleTheme {
         if self.tabs.is_empty() {
             self.tabs = presets::classic().tabs;
         }
-        self.tabs.truncate(MAX_TABS);
         for (i, t) in self.tabs.iter_mut().enumerate() {
             if t.name.trim().is_empty() {
                 t.name = format!("{}", i + 1);
@@ -777,11 +838,11 @@ impl ConsoleTheme {
             if t.source.trim().is_empty() || (t.source.starts_with("ext:") && !is_valid_ext_ref(&t.source)) {
                 t.source = "all".into();
             }
+            if let Some(shelves) = &mut t.shelves {
+                normalize_shelves(shelves);
+            }
         }
-        let mut kinds = std::collections::HashSet::new();
-        self.shelves.retain(|s| {
-            !s.kind.trim().is_empty() && (!s.kind.starts_with("ext:") || is_valid_ext_ref(&s.kind)) && kinds.insert(s.kind.clone())
-        });
+        normalize_shelves(&mut self.shelves);
         self.background.dim = self.background.dim.min(DIM_MAX);
         self.background.blur = self.background.blur.min(BLUR_MAX);
         self.interface.scale = self.interface.scale.clamp(SCALE_RANGE.0, SCALE_RANGE.1);
@@ -806,6 +867,11 @@ impl ConsoleTheme {
                 && is_valid_ext_ref(v)
         });
         self
+    }
+
+    /// Other tabs borrow the Grid for Worlds and shelf results. Keep their usual slots.
+    pub fn compact_grid(&self, tab: usize) -> bool {
+        self.tiles.compact_grid && self.tiles.whole_covers() && self.tabs.get(tab).is_some_and(|t| t.layout == Layout::Grid)
     }
 
     /// The layouts its tabs use.
@@ -851,6 +917,8 @@ pub struct ConsolePrefs {
     pub console_button: ConsoleButton,
     pub open_in: OpenIn,
     pub fullscreen: bool,
+    /// A shortcut to the system output, independent of the theme's status icons.
+    pub audio_output_button: bool,
     pub idle: Idle,
     /// See [`IDLE_MINUTES`] and [`ConsolePrefs::idle_after`].
     pub idle_minutes: u16,
@@ -874,6 +942,7 @@ impl Default for ConsolePrefs {
             console_button: ConsoleButton::Off,
             open_in: OpenIn::Last,
             fullscreen: true,
+            audio_output_button: false,
             idle: Idle::Off,
             idle_minutes: 5,
             idle_games: IdleGames::All,
@@ -888,26 +957,47 @@ impl Default for ConsolePrefs {
 
 /// The console filters that outlast console mode. The Grid's (and the
 /// Filters panel's) Show (index in All / Installed / Not installed), Sort
-/// (Title / Last played / Playtime) and Favourites only; Status and Category
-/// are left out, as they point into statuses and categories that change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// and Favourites only. Status and Category are left out, as they point
+/// into statuses and categories that change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct KeptFilters {
     pub show: usize,
-    /// Title, Last played (the default: what was played last first) or Playtime.
+    /// Title (0), Last played (1, the default), Most played (2),
+    /// Recently added (3), Series then release date (4).
     pub sort: usize,
     pub favourites: bool,
     pub carousel: usize,
+    /// Main rows sorted by series, independent of the Grid and its results.
+    /// Identify tabs by layout, source and name so reordering tabs or editing shelves is harmless.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub series_tabs: Vec<(Layout, String, String)>,
 }
 
 /// [`KeptFilters::sort`]: by when it was last played.
 pub const SORT_LAST_PLAYED: usize = 1;
+/// [`KeptFilters::sort`]: series A–Z, then release date within a series.
+pub const SORT_SERIES_RELEASE: usize = 4;
 /// [`KeptFilters::carousel`]: the installed games.
 pub const CAROUSEL_INSTALLED: usize = 1;
 
 impl Default for KeptFilters {
     fn default() -> Self {
-        Self { show: 0, sort: SORT_LAST_PLAYED, favourites: false, carousel: CAROUSEL_INSTALLED }
+        Self { show: 0, sort: SORT_LAST_PLAYED, favourites: false, carousel: CAROUSEL_INSTALLED, series_tabs: Vec::new() }
+    }
+}
+
+impl KeptFilters {
+    pub fn series_in(&self, tab: &TabSpec) -> bool {
+        self.series_tabs.iter().any(|(layout, source, name)| *layout == tab.layout && *source == tab.source && *name == tab.name)
+    }
+
+    pub fn set_series_in(&mut self, tab: &TabSpec, on: bool) {
+        let key = (tab.layout, tab.source.clone(), tab.name.clone());
+        self.series_tabs.retain(|t| *t != key);
+        if on {
+            self.series_tabs.push(key);
+        }
     }
 }
 

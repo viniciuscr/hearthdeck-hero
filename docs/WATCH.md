@@ -753,9 +753,8 @@ the rules that apply while building it.
 >   idempotent and can never undo an edit.
 > - **`present`** runs when a theme is *taken* (chosen in the Theme row,
 >   imported, reset, or a space's first run). It validates, then adds the tabs
->   and rails Watch needs (Movies, Series, Shelf, Continue watching), fitted to
->   `MAX_TABS` (`F-015`: six, because the canonical four
->   left no room for a theme's own tab). It never renames or reorders what the
+>   and rails Watch needs (Movies, Series, Shelf, Continue watching).
+>   It never renames or reorders what the
 >   theme brought, and only the upstream home words "All games" / "Games" are
 >   read as **Watch**.
 >
@@ -773,7 +772,7 @@ the rules that apply while building it.
 > rails in Watch; the shelf picker offers Continue watching, the catalog rails,
 > genres and providers; and `isEdited` compares a theme with the presentation of
 > its base, so taking a preset is not an edit while a renamed tab is.
-> `MAX_TABS` is six (`F-015`). A catalogue tab pages its feeds in **any**
+> A catalogue tab pages its feeds in **any**
 > layout, not only the Grid, or a Series X "Movies" tab would draw nothing.
 >
 > The hero speaks watch: **facts** are the provider it streams from ("Stremio"

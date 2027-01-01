@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
-use heronite_i18n::{embedded_files, Lang};
+use heronite_i18n::Lang;
 
 #[derive(Debug, Clone)]
 struct Use {
@@ -26,8 +27,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn sources() -> Vec<PathBuf> {
-    let root = workspace();
+fn sources(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     rust_files(&root.join("app/src"), &mut files);
     for c in std::fs::read_dir(root.join("crates")).unwrap().flatten() {
@@ -133,23 +133,45 @@ fn comma_after(s: &str, at: &mut usize) -> Option<()> {
     (rest[ws..].starts_with(',')).then(|| *at += ws + 1)
 }
 
+const MACROS: [&str; 4] = ["tr!(", "trn!(", "trc!(", "n_!("];
+
+static USES: LazyLock<Vec<Use>> = LazyLock::new(|| {
+    let root = workspace();
+    let mut uses = Vec::new();
+    for path in sources(&root) {
+        let text = std::fs::read_to_string(&path).unwrap();
+        if MACROS.iter().any(|mac| text.contains(mac)) {
+            scan(path.strip_prefix(&root).unwrap_or(&path), &text.replace("\r\n", "\n"), &mut uses);
+        }
+    }
+    uses
+});
+
 fn scan(path: &Path, text: &str, uses: &mut Vec<Use>) {
-    let rel = path.strip_prefix(workspace()).unwrap_or(path).display().to_string();
+    let rel = path.display();
     let text = text.find("#[cfg(test)]\nmod tests").map_or(text, |end| &text[..end]);
-    let code: String = text
-        .lines()
-        .map(|l| if l.trim_start().starts_with("//") { " ".repeat(l.len()) } else { l.to_string() })
-        .collect::<Vec<_>>()
-        .join("\n");
-    for mac in ["tr!(", "trn!(", "trc!(", "n_!("] {
+    let mut code = String::with_capacity(text.len());
+    for line in text.lines() {
+        if line.trim_start().starts_with("//") {
+            code.push_str(&" ".repeat(line.len()));
+        } else {
+            code.push_str(line);
+        }
+        code.push('\n');
+    }
+    for mac in MACROS {
         let mut from = 0;
+        let mut line = 1;
+        let mut counted = 0;
         while let Some(found) = code[from..].find(mac) {
             let start = from + found;
             from = start + mac.len();
             if code[..start].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_') {
                 continue;
             }
-            let line = code[..start].matches('\n').count() + 1;
+            // Matches for this macro advance in source order.
+            line += code[counted..start].matches('\n').count();
+            counted = start;
             let at = format!("{rel}:{line}");
             let mut i = from;
             let mut keys = Vec::new();
@@ -178,6 +200,24 @@ fn scan(path: &Path, text: &str, uses: &mut Vec<Use>) {
     }
 }
 
+#[test]
+fn scan_keeps_source_locations_across_comments_and_skipped_matches() {
+    let mut uses = Vec::new();
+    let text = r#"tr!("One"); tr!("Two");
+    // tr!("Comment")
+    other_tr!("Skip");
+    trn!(count, "Game", "Games");
+    tr!("Three");
+    #[cfg(test)]
+mod tests { tr!("Ignore"); }"#;
+    scan(Path::new("sample.rs"), text, &mut uses);
+    let locations: Vec<_> = uses.iter().map(|u| (u.key.as_str(), u.at.as_str())).collect();
+    assert_eq!(
+        locations,
+        [("One", "sample.rs:1"), ("Two", "sample.rs:1"), ("Three", "sample.rs:5"), ("Game", "sample.rs:4"), ("Games", "sample.rs:4")]
+    );
+}
+
 fn placeholders(s: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     let mut rest = s;
@@ -200,67 +240,67 @@ fn placeholders(s: &str) -> BTreeSet<String> {
 
 #[test]
 fn every_translation_is_used_and_fits_its_key() {
-    let mut uses = Vec::new();
-    for f in sources() {
-        scan(&f, &std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n"), &mut uses);
-    }
-    assert!(uses.len() > 10, "the scan found almost nothing ({} keys)", uses.len());
+    assert!(USES.len() > 10, "the scan found almost nothing ({} keys)", USES.len());
     // The app's name goes in as the copy loads (`heronite_i18n::brand`, docs/FORK.md
     // F-005), so a key matches whichever name the code or the file spells.
-    for u in &mut uses {
-        u.key = heronite_i18n::brand(&u.key);
-    }
-    let mut problems = Vec::new();
-    for lang in Lang::COMPLETE {
-        check_language(lang, &uses, &mut problems);
-    }
+    let uses: Vec<Use> = USES.iter().map(|u| Use { key: heronite_i18n::brand(&u.key), ..u.clone() }).collect();
+    let uses = &uses;
+    // Each catalog is independent. Join in language order so diagnostics stay reproducible.
+    let problems: Vec<_> = std::thread::scope(|scope| {
+        let checks = Lang::COMPLETE.map(|lang| scope.spawn(move || check_language(lang, uses)));
+        checks.into_iter().flat_map(|check| check.join().unwrap()).collect()
+    });
     assert!(problems.is_empty(), "{} problem(s):\n{}", problems.len(), problems.join("\n"));
 }
 
-/// `plurals/pl.json` holds the four Polish forms (`one`, `few`, `many`,
-/// `other`) of each `trn!` pair, keyed by its English singular, then plural.
 #[test]
 fn every_polish_plural_is_used_and_fits_its_pair() {
-    let mut uses = Vec::new();
-    for f in sources() {
-        scan(&f, &std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n"), &mut uses);
-    }
+    check_plural_forms("plurals/pl.json");
+}
+
+#[test]
+fn every_ukrainian_plural_is_used_and_fits_its_pair() {
+    check_plural_forms("plurals/uk.json");
+}
+
+/// Each English singular/plural pair maps to [one, few, many, other].
+fn check_plural_forms(file: &str) {
     // `scan` pushes the singular and plural of each `trn!` one after the other.
-    let plurals: Vec<&Use> = uses.iter().filter(|u| u.plural).collect();
+    let plurals: Vec<&Use> = USES.iter().filter(|u| u.plural).collect();
     assert!(plurals.len() > 10 && plurals.len().is_multiple_of(2), "the scan found {} plural keys", plurals.len());
     let mut pairs: BTreeSet<(&str, &str)> = BTreeSet::new();
     for pair in plurals.as_chunks::<2>().0 {
         pairs.insert((pair[0].key.as_str(), pair[1].key.as_str()));
     }
 
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("plurals/pl.json");
-    let catalog: BTreeMap<String, BTreeMap<String, Vec<String>>> = serde_json::from_str(&std::fs::read_to_string(&path).unwrap())
-        .expect("plurals/pl.json: a map of singular → plural → [one, few, many, other]");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+    let catalog: BTreeMap<String, BTreeMap<String, Vec<String>>> =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap_or_else(|e| panic!("{file}: {e}"));
 
     let mut problems = Vec::new();
     for (one, by_other) in &catalog {
         for (other, forms) in by_other {
             if !pairs.contains(&(one.as_str(), other.as_str())) {
-                problems.push(format!("plurals/pl.json: ({one:?}, {other:?}) is not a trn! pair anywhere"));
+                problems.push(format!("{file}: ({one:?}, {other:?}) is not a trn! pair anywhere"));
                 continue;
             }
             if forms.len() != 4 {
-                problems.push(format!("plurals/pl.json: ({one:?}, {other:?}) has {} forms, not 4", forms.len()));
+                problems.push(format!("{file}: ({one:?}, {other:?}) has {} forms, not 4", forms.len()));
             }
             let mut allowed = placeholders(one);
             allowed.extend(placeholders(other));
             allowed.insert("n".into());
             for form in forms {
                 if form.trim().is_empty() {
-                    problems.push(format!("plurals/pl.json: ({one:?}, {other:?}) has an empty form"));
+                    problems.push(format!("{file}: ({one:?}, {other:?}) has an empty form"));
                     continue;
                 }
                 let extra: Vec<_> = placeholders(form).difference(&allowed).cloned().collect();
                 if !extra.is_empty() {
-                    problems.push(format!("plurals/pl.json: {form:?} uses {extra:?}, which ({one:?}, {other:?}) does not have"));
+                    problems.push(format!("{file}: {form:?} uses {extra:?}, which ({one:?}, {other:?}) does not have"));
                 }
                 if let Some(problem) = marks_problem(one, form) {
-                    problems.push(format!("plurals/pl.json: {form:?} {problem} ({one:?})"));
+                    problems.push(format!("{file}: {form:?} {problem} ({one:?})"));
                 }
             }
         }
@@ -268,10 +308,30 @@ fn every_polish_plural_is_used_and_fits_its_pair() {
     assert!(problems.is_empty(), "{} problem(s):\n{}", problems.len(), problems.join("\n"));
 }
 
-fn check_language(lang: Lang, uses: &[Use], problems: &mut Vec<String>) {
+fn locale_files(lang: Lang) -> Vec<(String, String)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("locales").join(lang.code());
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("reading {}: {e}", dir.display()))
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|p| {
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("reading {}: {e}", p.display()));
+            (name, text)
+        })
+        .collect()
+}
+
+fn check_language(lang: Lang, uses: &[Use]) -> Vec<String> {
+    let mut problems = Vec::new();
     let code = lang.code();
+    let files = locale_files(lang);
     let mut translations: BTreeMap<String, (String, &str)> = BTreeMap::new();
-    for (file, text) in embedded_files(lang) {
+    for (file, text) in &files {
         let map: serde_json::Map<String, serde_json::Value> = match serde_json::from_str(text) {
             Ok(m) => m,
             Err(e) => {
@@ -295,7 +355,7 @@ fn check_language(lang: Lang, uses: &[Use], problems: &mut Vec<String>) {
                 }
                 continue;
             }
-            translations.insert(k, (v.to_string(), file));
+            translations.insert(k, (v.to_string(), file.as_str()));
         }
     }
 
@@ -328,11 +388,12 @@ fn check_language(lang: Lang, uses: &[Use], problems: &mut Vec<String>) {
     }
     // A key without a translation shows in English, and that is fine here: this
     // fork keeps up English only (docs/FORK.md F-020). This lists them on request.
-    if crate::env_flag("HERONITE_I18N_MISSING") {
+    if env_flag("HERONITE_I18N_MISSING") {
         for (k, u) in &missing {
             println!("  [{code}] {}: \"\",  // {}", serde_json::to_string(k).unwrap(), u.at);
         }
     }
+    problems
 }
 
 fn marked_runs(s: &str) -> Vec<&str> {

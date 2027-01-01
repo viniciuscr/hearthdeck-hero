@@ -9,7 +9,8 @@ use heronite_i18n::tr;
 
 use super::super::super::CollectionView;
 use super::super::hero::{logo_element, played_time};
-use super::super::sources::{by_last_played, by_title, keys, Shelf};
+use super::super::sources::Shelf;
+use super::super::tile::label_room;
 use crate::collection::data::played_ago;
 use crate::console::kit::{self, u};
 use crate::console::motion::{self, Axis, Glide, Goal};
@@ -134,8 +135,8 @@ impl Nav {
             self.glides.push(Glide::new(Axis::X));
         }
         for ((c, anchor), s) in self.cols.iter_mut().zip(&self.shelf_anchors).zip(shelves) {
-            anchor.follow(&s.keys, c);
-            *c = (*c).min(s.keys.len() + usize::from(s.cut()) - 1);
+            anchor.follow(s.keys(), c);
+            *c = (*c).min(s.keys().len() + usize::from(s.cut()) - 1);
         }
         self.level = self.level.min(shelves.len());
     }
@@ -144,7 +145,7 @@ impl Nav {
     /// tile, which has no key).
     fn record_shelf(&mut self, si: usize, shelf: &Shelf, col: usize) {
         if let Some(anchor) = self.shelf_anchors.get_mut(si) {
-            anchor.record(&shelf.keys, col);
+            anchor.record(shelf.keys(), col);
         }
     }
 }
@@ -196,21 +197,12 @@ pub(super) fn block_shade(w: f32, h: f32) -> Div {
     }])
 }
 
-fn order(source: &str, games: &[std::sync::Arc<CollectionGame>]) -> Vec<SharedString> {
-    let all: Vec<&CollectionGame> = games.iter().map(|g| g.as_ref()).collect();
-    if source.starts_with("status:not-played") {
-        keys(by_title(all))
-    } else {
-        keys(by_last_played(all))
-    }
-}
-
 impl CollectionView {
     fn cinema_keys(&mut self, tab: usize, spec: &TabSpec) -> Vec<SharedString> {
         if let Some(lead) = self.home_lead(&spec.source) {
             return lead;
         }
-        let fresh = order(&spec.source, &self.console_games(&spec.source));
+        let fresh = self.browse_keys(spec, self.console_games(&spec.source).iter().map(|g| g.as_ref()).collect());
         let space = self.space;
         let nav = &mut self.tab_nav(tab).cinema;
         if nav.order_source.as_deref() != Some(spec.source.as_str()) {
@@ -401,9 +393,9 @@ impl CollectionView {
             .child(motion::reveal(SharedString::from(format!("{id}-rest")), rest, motion::REST_HOLD, motion::REST_FADE, 0., 0.))
     }
 
-    fn cinema_shelves(&self, spec: &TabSpec) -> Vec<Shelf> {
+    fn cinema_shelves(&self, tab: usize, spec: &TabSpec) -> Vec<Shelf> {
         let main = spec.source.as_str();
-        self.shelves_under_lead(main).into_iter().filter(|s| s.kind.as_ref() != main).collect()
+        self.shelves_under_lead(tab, main).into_iter().filter(|s| s.kind.as_ref() != main).collect()
     }
 
     pub(super) fn render_cinema(&mut self, tab: usize, spec: &TabSpec, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -411,8 +403,13 @@ impl CollectionView {
         if all.is_empty() {
             return super::no_games();
         }
-        let shelves = self.cinema_shelves(spec);
-        let nav = &mut self.tab_nav(tab).cinema;
+        let shelves = self.cinema_shelves(tab, spec);
+        let tab_nav = self.tab_nav(tab);
+        if let Some(i) = tab_nav.sorted_position(&all, tab_nav.cinema.index) {
+            tab_nav.cinema.index = i;
+            tab_nav.cinema.row.jump(Goal::Start(i));
+        }
+        let nav = &mut tab_nav.cinema;
         // A reload builds the row again: the focus follows the **title** it was
         // on, never the index, so nothing moves under the person. A title the
         // sort moved (one was played) takes the row with it, so the focus is
@@ -437,7 +434,7 @@ impl CollectionView {
         let (focused, _on_more) = match level.checked_sub(1).and_then(|l| shelves.get(l)) {
             Some(s) => {
                 let c = cols[level];
-                (s.keys[c.min(s.keys.len() - 1)].clone(), c >= s.keys.len())
+                (s.keys()[c.min(s.keys().len() - 1)].clone(), c >= s.keys().len())
             }
             None => (all[index].clone(), false),
         };
@@ -450,7 +447,8 @@ impl CollectionView {
         let side = side(vw);
         let th = cover_h(body_h);
         let tw = th / self.cover_aspect.max(0.5);
-        let geo = Geo::new(body_h, th, self.cover_aspect, shelves.len());
+        let names = label_room();
+        let geo = Geo::new(body_h, th, self.cover_aspect, shelves.len(), names);
         let width = crate::ui::content_size(window).width;
 
         let k = kit::scale();
@@ -473,7 +471,8 @@ impl CollectionView {
             .left_0()
             .right_0()
             .top(u(geo.row_top))
-            .h(u(th + 2. * RING_ROOM))
+            .h(u(th + 2. * RING_ROOM + names))
+            .pb(u(names))
             .flex()
             .items_center()
             .gap(u(GAP))
@@ -544,7 +543,8 @@ impl CollectionView {
                 .left_0()
                 .right_0()
                 .top(u(LABEL_H))
-                .h(u(sh + 2. * SHELF_RING))
+                .h(u(sh + 2. * SHELF_RING + names))
+                .pb(u(names))
                 .flex()
                 .items_center()
                 .gap(u(SHELF_GAP))
@@ -553,13 +553,13 @@ impl CollectionView {
                 .track_scroll(shelf_glides[si].handle());
             if near {
                 let seen = super::in_sight(shelf_glides[si].handle().offset().x, sw + SHELF_GAP, width);
-                for (c, key) in shelf.keys.iter().enumerate() {
+                for (c, key) in shelf.keys().iter().enumerate() {
                     let visible = super::loads(&seen, c, cols[lv]);
                     let tile = self.console_tile(key, sw, sh, level == lv && cols[lv] == c, visible, window);
                     line = line.child(tile.on_pads(super::shelf_click(level, &cols, lv, c)));
                 }
                 if shelf.cut() {
-                    let c = shelf.keys.len();
+                    let c = shelf.keys().len();
                     let tile = super::shelves::more_tile(("cinema-more", si), level == lv && cols[lv] == c, shelf, sw, sh);
                     line = line.child(tile.on_pads(super::shelf_click(level, &cols, lv, c)));
                 }
@@ -571,7 +571,7 @@ impl CollectionView {
                 .right_0()
                 .top(u(top))
                 .h(u(geo.shelf_block))
-                .child(shelf_title(&shelf.title, shelf.total, side))
+                .child(shelf_title(&shelf.title, shelf.total(), side))
                 .child(line);
             let dim = look::theme().dim_others;
             content = content.child(motion::spring(("cinema-shelf-fx", si), block, motion::SOFT, level == lv, move |d, k| {
@@ -621,10 +621,10 @@ impl CollectionView {
         if n == 0 {
             return false;
         }
-        let shelves = self.cinema_shelves(spec);
+        let shelves = self.cinema_shelves(tab, spec);
         let body_h = super::body_height(window, false);
         let th = cover_h(body_h);
-        let geo = Geo::new(body_h, th, self.cover_aspect, shelves.len());
+        let geo = Geo::new(body_h, th, self.cover_aspect, shelves.len(), label_room());
         let view = super::body_width(window);
         let k = kit::scale();
         let nav = &mut self.tab_nav(tab).cinema;
@@ -637,7 +637,7 @@ impl CollectionView {
         if level > 0 {
             let si = level - 1;
             let shelf = &shelves[si];
-            let count = shelf.keys.len() + usize::from(shelf.cut());
+            let count = shelf.keys().len() + usize::from(shelf.cut());
             let c = nav.cols[si].min(count - 1);
             let to = match pad {
                 Pad::Left | Pad::Right => super::step(c, count, pad.dir(), false),
@@ -658,7 +658,7 @@ impl CollectionView {
                     return true;
                 }
                 Pad::A | Pad::X => {
-                    match shelf.keys.get(c).cloned() {
+                    match shelf.keys().get(c).cloned() {
                         Some(key) => self.console_activate(key, pad, window, cx),
                         None if pad == Pad::A => self.console_open_shelf(shelf, window, cx),
                         None => {}
@@ -735,9 +735,9 @@ impl CollectionView {
             let nav = &n.cinema;
             nav.level > 0
                 && self
-                    .cinema_shelves(spec)
+                    .cinema_shelves(tab, spec)
                     .get(nav.level - 1)
-                    .is_some_and(|s| nav.cols.get(nav.level - 1).is_some_and(|&c| c >= s.keys.len()))
+                    .is_some_and(|s| nav.cols.get(nav.level - 1).is_some_and(|&c| c >= s.keys().len()))
         });
         let hints = if on_more {
             let mut h = vec![hint(Btn::A, tr!("View all")), hint(Btn::Y, tr!("Search"))];
@@ -803,12 +803,13 @@ struct Geo {
 }
 
 impl Geo {
-    fn new(body_h: f32, th: f32, aspect: f32, shelves: usize) -> Self {
-        let row_top = body_h - HINTS_ROOM - PEEK - th - RING_ROOM;
+    fn new(body_h: f32, th: f32, aspect: f32, shelves: usize, names: f32) -> Self {
+        // Titles sit below the tiles but inside the scrolling row. Keep the first shelf in place.
+        let row_top = body_h - HINTS_ROOM - PEEK - th - RING_ROOM - names;
         let shelf_h = (th * 0.62).max(110.);
         let shelf_w = shelf_h / aspect.max(0.5);
-        let shelf_block = LABEL_H + shelf_h + 2. * SHELF_RING + 8.;
-        let start = row_top + th + 2. * RING_ROOM - 6.;
+        let shelf_block = LABEL_H + shelf_h + 2. * SHELF_RING + names + 8.;
+        let start = row_top + th + 2. * RING_ROOM + names - 6.;
         // Room after the last shelf so it can rise to the top too.
         let total = if shelves == 0 { body_h } else { start + shelves as f32 * shelf_block + (body_h - shelf_block - SHELF_TOP).max(0.) };
         Self { body_h, row_top, shelves: start, shelf_w, shelf_h, shelf_block, total }
@@ -837,5 +838,21 @@ fn row_offset_with(i: usize, w: f32, gap: f32, side: f32, view: f32, current: f3
         x + w + margin - view
     } else {
         current
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Geo, SHELF_TOP};
+
+    #[test]
+    fn titles_keep_the_first_shelf_in_place_and_scroll_with_each_row() {
+        let bare = Geo::new(720., 240., 1.5, 3, 0.);
+        let titled = Geo::new(720., 240., 1.5, 3, 26.);
+        assert_eq!(titled.row_top + 26., bare.row_top);
+        assert_eq!(titled.shelf_top(0), bare.shelf_top(0));
+        assert_eq!(titled.view_offset(3), bare.view_offset(3) + 52.);
+        assert_eq!(titled.shelf_top(2) - titled.view_offset(3), SHELF_TOP);
+        assert!(titled.total >= titled.view_offset(3) + titled.body_h);
     }
 }

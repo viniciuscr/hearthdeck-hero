@@ -1,4 +1,5 @@
 pub mod achievements;
+pub(crate) mod addon_updates;
 pub mod clients;
 pub mod compression;
 #[cfg(target_os = "linux")]
@@ -22,6 +23,7 @@ pub mod session;
 pub mod software;
 pub mod steam_library;
 pub mod steam_watch;
+pub mod store_libraries;
 pub mod sunshine;
 pub mod sync;
 pub mod themes;
@@ -51,6 +53,7 @@ pub fn downloads(cx: &mut App) -> Entity<Downloads> {
         return g.0.clone();
     }
     let data_paths = DataPaths::detect();
+    store_libraries::get(cx);
     let entity = cx.new(|cx| Downloads::new(data_paths, cx));
     cx.set_global(DownloadsGlobal(entity.clone()));
     entity
@@ -100,6 +103,7 @@ pub fn xbox_library(cx: &mut App) -> Entity<xbox_library::XboxLibrary> {
     if let Some(g) = cx.try_global::<XboxLibraryGlobal>() {
         return g.0.clone();
     }
+    store_libraries::get(cx);
     let entity = cx.new(|cx| xbox_library::XboxLibrary::new(DataPaths::detect(), cx));
     cx.set_global(XboxLibraryGlobal(entity.clone()));
     entity
@@ -141,6 +145,7 @@ pub fn clients(cx: &mut App) -> Entity<clients::Clients> {
     if let Some(g) = cx.try_global::<ClientsGlobal>() {
         return g.0.clone();
     }
+    store_libraries::get(cx);
     let entity = cx.new(|cx| clients::Clients::new(DataPaths::detect(), cx));
     cx.set_global(ClientsGlobal(entity.clone()));
     entity

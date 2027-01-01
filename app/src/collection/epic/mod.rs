@@ -21,6 +21,7 @@ use crate::services::widgets::{fmt_percent, progress_bar};
 use crate::theme;
 use crate::ui::icon;
 use heronite_i18n::tr;
+use heronite_launch::store_launcher::StoreLauncher;
 
 /// Something a click asked for that needs a `Window` (handled from `render`).
 pub enum Request {
@@ -66,6 +67,7 @@ pub enum Request {
 /// The Epic items of a game's actions (context menu and palette).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EpicAction {
+    ManageInLauncher,
     ShowInDownloads,
     Import,
     Update,
@@ -185,6 +187,7 @@ pub(super) fn card_overlay(e: &CardEpic, radius: f32) -> Div {
                 .px(px(6.))
                 .pt(px(14.))
                 .pb(px(6.))
+                .rounded_b(px(radius))
                 .bg(linear_gradient(180., linear_color_stop(theme::black_a(0.), 0.), linear_color_stop(theme::black_a(0.78), 1.)))
                 .child(div().text_size(px(11.5)).font_weight(theme::W_BOLD).text_color(white()).child(e.label.clone()))
                 .child(progress_bar(e.percent, 3., theme::accent())),
@@ -280,6 +283,12 @@ impl CollectionView {
         });
     }
 
+    pub(super) fn recheck_launcher_installs(&self, cx: &mut Context<Self>) {
+        if let Some(svc) = &self.epic.service {
+            svc.update(cx, |s, cx| s.recheck_launchers(cx));
+        }
+    }
+
     /// The service, created and observed on first use.
     pub(super) fn epic_service(&mut self, cx: &mut Context<Self>) -> Entity<Downloads> {
         if let Some(s) = &self.epic.service {
@@ -311,6 +320,9 @@ impl CollectionView {
     pub(super) fn drive_epic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.epic_service(cx);
         let Some(req) = self.epic.pending.take() else { return };
+        if self.redirect_to_launcher(&req, cx) {
+            return;
+        }
         match req {
             // The game's progress, and the Epic sign-in, are on Heronite's own pages.
             Request::OpenDownloads => self.navigate_own(Page::Downloads, window, cx),
@@ -366,6 +378,49 @@ impl CollectionView {
         let svc = self.epic_service(cx);
         let third_party = svc.read(cx).game_flags(&game.app_name).third_party;
         !third_party
+    }
+
+    /// All entry points, including file-health warnings and launch failures,
+    /// converge here before opening any dialog of Heronite's own tools.
+    fn redirect_to_launcher(&mut self, req: &Request, cx: &mut Context<Self>) -> bool {
+        let key = match req {
+            Request::Install { key, import: false }
+            | Request::InstallFile { key, .. }
+            | Request::Verify(key)
+            | Request::FilesIncomplete(key)
+            | Request::Move(key)
+            | Request::Modify(key)
+            | Request::Forget(key)
+            | Request::Relocate(key)
+            | Request::FolderMissing(key) => key,
+            _ => return false,
+        };
+        let Some(game) = self.epic_game(key) else { return false };
+        let Some(launcher) = StoreLauncher::of(&game.runner) else { return false };
+        let svc = self.epic_service(cx);
+        let (installs, file) = match req {
+            Request::InstallFile { file, .. } => (true, Some(*file)),
+            _ => (matches!(req, Request::Install { .. }) && !game.store_installed(), None),
+        };
+        if installs && svc.read(cx).uses_launcher(launcher) {
+            svc.update(cx, |s, cx| s.open_launcher(launcher, launcher.install_uri(&game.game, file), cx));
+            return true;
+        }
+        if svc.read(cx).launcher_of(&game.runner, &game.app_name).is_none() {
+            return false;
+        }
+        let uri = match req {
+            Request::Verify(_) | Request::FilesIncomplete(_) => launcher.verify_uri(&game.game),
+            _ => launcher.manage_uri(&game.game),
+        };
+        svc.update(cx, |s, cx| s.open_launcher_for(launcher, &game.game, uri, cx));
+        true
+    }
+
+    fn manage_in_launcher(&mut self, game: &CollectionGame, cx: &mut Context<Self>) {
+        if let Some(launcher) = StoreLauncher::of(&game.runner) {
+            self.epic_service(cx).update(cx, |s, cx| s.open_launcher(launcher, launcher.manage_uri(&game.game), cx));
+        }
     }
 
     /// Play/Install button of a store game.

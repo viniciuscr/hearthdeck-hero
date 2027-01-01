@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::Result;
+use heronite_data::store_libraries::Source;
 use heronite_data::DataPaths;
 use serde_json::json;
 
@@ -57,6 +58,16 @@ pub fn galaxy_entries() -> Vec<Entry> {
     }
 }
 
+/// Whether GOG Galaxy has a game in `folder` or inside it.
+pub fn owns_folder(folder: &str) -> bool {
+    galaxy_entries().iter().any(|e| heronite_data::install_origins::is_within(e.get("path"), folder))
+}
+
+/// Whether GOG Galaxy has `app_name` installed, wherever it is.
+pub fn has_installed(app_name: &str) -> bool {
+    galaxy_entries().iter().any(|e| e.id == app_name && !e.get("path").is_empty())
+}
+
 /// Whether GOG Galaxy has installed games on this PC (no files read).
 pub fn has_games() -> bool {
     #[cfg(windows)]
@@ -78,11 +89,16 @@ pub struct Report {
     pub removed: Vec<String>,
     /// Galaxy games already listed (their record refreshed).
     pub kept: usize,
+    /// Those of them Galaxy moved or updated.
+    pub changed: usize,
 }
 
 /// Records GOG Galaxy's games of the library as installed (see the module
 /// docs).
 pub fn import(paths: &DataPaths) -> Result<Report> {
+    if !Source::Gog.enabled(paths) {
+        return Ok(Report::default());
+    }
     import_from(paths, &galaxy_entries())
 }
 
@@ -97,6 +113,9 @@ fn language(entry: &Entry) -> String {
 /// [`import`] with the entries given (tests use fixtures).
 pub fn import_from(paths: &DataPaths, entries: &[Entry]) -> Result<Report> {
     let mut report = Report::default();
+    if !Source::Gog.enabled(paths) {
+        return Ok(report);
+    }
     let current = installed::load(paths);
     let usable = |e: &&Entry| {
         let path = e.get("path");
@@ -144,7 +163,10 @@ pub fn import_from(paths: &DataPaths, entries: &[Entry]) -> Result<Report> {
             log::warn!("recording the setup of GOG game {}: {e:#}", game.id);
         }
         match old {
-            Some(_) => report.kept += 1,
+            Some(_) => {
+                report.kept += 1;
+                report.changed += 1;
+            }
             None => report.added.push(game.id.clone()),
         }
     }
@@ -242,9 +264,21 @@ mod tests {
         // An entry imported before origins were recorded gets one.
         heronite_data::install_origins::forget(&paths, "gog", "1");
         let report = import_from(&paths, &entries).unwrap();
-        assert_eq!((report.added.len(), report.removed.len(), report.kept), (0, 0, 2));
+        assert_eq!((report.added.len(), report.removed.len(), report.kept, report.changed), (0, 0, 2, 0));
         let origin = heronite_data::install_origins::get(&paths, "gog", "1").map(|o| o.origin);
         assert_eq!(origin, Some(heronite_data::install_origins::Origin::GogGalaxy));
+        let moved = folder(dir.path(), "One moved", "1");
+        let mut after = entries.clone();
+        after[0].values.insert("path".into(), moved.clone());
+        let report = import_from(&paths, &after).unwrap();
+        assert_eq!((report.kept, report.changed), (2, 1));
+        assert_eq!(installed::get(&paths, "1").unwrap().install_path, moved);
+        import_from(&paths, &entries).unwrap();
+        // A stale registry read must not mark installations as removed after opting out.
+        Source::Gog.set_enabled(&paths, false).unwrap();
+        assert_eq!(import_from(&paths, &entries[..2]).unwrap(), Report::default());
+        assert!(installed::get(&paths, "2").is_some());
+        Source::Gog.set_enabled(&paths, true).unwrap();
         let report = import_from(&paths, &entries[..2]).unwrap();
         assert_eq!(report.removed, ["2"]);
         assert!(installed::get(&paths, "2").is_none());

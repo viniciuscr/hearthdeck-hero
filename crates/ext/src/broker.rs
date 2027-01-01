@@ -962,7 +962,8 @@ impl RuntimeBroker {
                 if self.hidden_to(ctx, key) {
                     return Ok(json!([]));
                 }
-                serde_json::to_value(self.library.game_achievements(key)?).map_err(|e| e.to_string())
+                let source = args.get("source").map(|v| v.as_str().ok_or("achievement source must be a string")).transpose()?;
+                serde_json::to_value(self.library.game_achievements(key, source)?).map_err(|e| e.to_string())
             }
             "stats.period" | "library.statsPeriod" => {
                 self.need_read(ctx, call, LibraryReadScope::Playtime)?;
@@ -1384,6 +1385,16 @@ impl RuntimeBroker {
                 self.library.navigate(route)?;
                 Ok(json!(true))
             }
+            "app.capabilities" => Ok(crate::desktop::capabilities()),
+            "app.view" | "app.setView" | "app.runAction" => {
+                self.need(ctx, call, ctx.manifest.permissions.ui.desktop, "ui.desktop")?;
+                match op {
+                    "app.view" => return Ok(json!(self.library.desktop_view()?)),
+                    "app.setView" => self.library.set_view(ext_id, crate::desktop::ViewPatch::parse(args)?)?,
+                    _ => self.library.run_action(ext_id, crate::desktop::action(req_str(&args, "id")?)?)?,
+                }
+                Ok(json!(true))
+            }
             "app.info" => {
                 let mut info = self.library.app_info()?;
                 info.route = info.route.map(|route| crate::events::route_seen_by(&route, ext_id));
@@ -1764,7 +1775,7 @@ fn shown_title(game: &GameRecord) -> &str {
     }
 }
 
-fn needs_gesture(op: &str) -> bool {
+pub(crate) fn needs_gesture(op: &str) -> bool {
     matches!(
         op,
         "app.openMetadataEditor"
@@ -1772,6 +1783,8 @@ fn needs_gesture(op: &str) -> bool {
             | "app.openGameSettings"
             | "app.fetchMetadata"
             | "app.navigate"
+            | "app.runAction"
+            | "app.setView"
             | "app.startWebLogin"
             | "auth.webLogin"
             | "launch.start"

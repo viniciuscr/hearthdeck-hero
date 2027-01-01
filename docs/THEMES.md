@@ -194,7 +194,7 @@ install, presentation and saving. That is where this fork's Watch hint lives
 
 Upstream keeps one console theme. This fork has two spaces, and a console
 theme is **presented through the space it is used in** (`docs/FORK.md`
-F-015, F-016; `app/src/fork/watch/space_theme.rs`):
+F-016; `app/src/fork/watch/space_theme.rs`):
 
 - The Games space stores its theme in `console.json`; the Watch space stores
   its own in `console-watch.json`. The two are edited independently

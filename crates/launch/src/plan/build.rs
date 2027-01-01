@@ -7,12 +7,13 @@ use super::emulator::{emulator_plan, EmulatorOutcome};
 use super::{Command, LaunchOptions, LaunchPlan, PlanContext, PrepSpec, ProcessPlan, StopSpec};
 use crate::args::{split_args, split_args_for};
 use crate::emulators::{node_basename, node_dirname};
-use crate::env::{build_wrappers_in, setup_env_vars, setup_wrapper_env_vars};
+use crate::env::{build_wrappers_in, setup_env_vars, setup_wrapper_env_vars, Env};
 use crate::host::{run_mode, unavailable_reason, Os, RunMode};
 use crate::native::{effective_platform, is_executable_game, Platform};
 use crate::probe::Probe;
 use crate::settings::{load_game_settings, GameSettings};
 use crate::steam;
+use crate::store_launcher::{own_start, StoreLauncher};
 use heronite_platform::Feature;
 
 /// Builds the plan for a game, reading its `GamesConfig` from disk.
@@ -131,6 +132,9 @@ fn build_itch(ctx: &PlanContext, probe: &dyn Probe, game: &GameInfo, settings: &
     if !game.is_installed {
         return LaunchPlan::Unavailable(tr!("This itch.io game is not installed").into());
     }
+    if let Some(mark) = crate::itch_launcher::mark(game).filter(|_| StoreLauncher::Itch.selected(&ctx.global)) {
+        return crate::itch_launcher::build(probe, game, &mark, own_start(settings, opts));
+    }
     // A program picked in the game settings is of one of the game's installed files: another one starts its own.
     let picked = std::path::Path::new(&settings.target_exe);
     if game.other_installs().iter().any(|folder| picked.starts_with(folder)) {
@@ -161,7 +165,7 @@ fn build_sideload(
         };
     }
 
-    // Games another launcher (Lutris, Bottles, Faugus, Playnite) starts.
+    // Games another launcher starts.
     if let Some(m) = meta.filter(|m| m.launch_kind == heronite_data::launchers::LAUNCH_KIND) {
         return launcher_plan(probe, game, m);
     }
@@ -213,6 +217,9 @@ fn steam_game_plan(ctx: &PlanContext, probe: &dyn Probe, game: &GameInfo, app_id
 
 fn launcher_plan(probe: &dyn Probe, game: &GameInfo, meta: &LocalGameMeta) -> LaunchPlan {
     use heronite_data::launchers::{Launcher, PREFIX_KEY, RUNS_FROM_KEY};
+    if meta.source == Launcher::Galaxy.id() {
+        return crate::gog::imported(probe, game, meta.store_game_id.as_deref());
+    }
     let mut args = split_args(meta.launcher_args.as_deref().unwrap_or_default());
     if args.is_empty() {
         return LaunchPlan::Unavailable(tr!("This game has no launch method").into());
@@ -349,7 +356,13 @@ fn command_plan(
         Ok(fg) => fg,
         Err(err) => return LaunchPlan::Unavailable(tr!("Launch aborted: {error}", error = err)),
     };
-    let sandbox = match native_sandbox(ctx, probe, game, settings, folder, &env) {
+    let path_program = if program_file.is_none() && settings.sandbox.enabled {
+        crate::native::command_program(command).and_then(|name| probe.which(&name))
+    } else {
+        None
+    };
+    let executable = program_file.as_deref().or(path_program.as_deref());
+    let sandbox = match native_sandbox(ctx, probe, game, settings, folder, executable, &mut env) {
         Ok(p) => p,
         Err(e) => return LaunchPlan::Unavailable(e),
     };
@@ -392,10 +405,23 @@ fn native_sandbox(
     game: &GameInfo,
     settings: &GameSettings,
     folder: &str,
-    env: &crate::env::Env,
+    executable: Option<&str>,
+    env: &mut Env,
 ) -> Result<Option<Vec<String>>, String> {
     let req = crate::sandbox::Request { folder: Some(folder), read: Vec::new(), env: Some(env) };
-    crate::sandbox::prelude(ctx, probe, settings, crate::sandbox::Owner::Game(&game.app_name), &req)
+    let sandbox = crate::sandbox::prelude(ctx, probe, settings, crate::sandbox::Owner::Game(&game.app_name), &req)?;
+    // Type 2 AppImages can unpack in the sandbox without mounting through FUSE.
+    const EXTRACT_AND_RUN: &str = "APPIMAGE_EXTRACT_AND_RUN";
+    if sandbox.is_some()
+        && !env.contains_key(EXTRACT_AND_RUN)
+        && probe.env_var(EXTRACT_AND_RUN).is_none()
+        && executable
+            .and_then(|path| probe.read_head(path, 11))
+            .is_some_and(|head| head.starts_with(b"\x7fELF") && head.get(8..11) == Some(b"AI\x02"))
+    {
+        env.insert(EXTRACT_AND_RUN.into(), "1".into());
+    }
+    Ok(sandbox)
 }
 
 fn command_program(command: &str) -> Option<String> {
@@ -426,7 +452,8 @@ pub(crate) fn native_plan(
     };
     // Windows runs Windows games directly: the DLLs alone load the mods.
     notes.extend(crate::gfxmods::apply(&mut env, &ctx.paths, &game.app_name, settings, false));
-    let sandbox = match native_sandbox(ctx, probe, game, settings, &crate::wine::game_folder(game, executable), &env) {
+    let folder = crate::wine::game_folder(game, executable);
+    let sandbox = match native_sandbox(ctx, probe, game, settings, &folder, Some(executable), &mut env) {
         Ok(p) => p,
         Err(e) => return LaunchPlan::Unavailable(e),
     };

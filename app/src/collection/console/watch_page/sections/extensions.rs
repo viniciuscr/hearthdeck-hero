@@ -7,13 +7,18 @@
 //! keep the old block of their published values (upstream's `grid::ext_data_rows`,
 //! its own `$ext.*` read), at the end.
 
+use std::collections::HashMap;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::appearance::{Block, Section, Sections};
 use heronite_ext::manifest::WidgetTarget;
+use heronite_themes::layout::LayoutNode;
 use heronite_themes::ExtThemeData;
 
+use crate::collection::data::focus_vm;
 use crate::collection::grid::ExtWidgetPart;
+use crate::collection::theme_layout::Contents;
 use crate::collection::CollectionView;
 use crate::console::kit::u;
 use crate::theme;
@@ -85,12 +90,30 @@ fn widget_block(part: ExtWidgetPart) -> AnyElement {
 }
 
 impl CollectionView {
+    /// The Focus widgets for the title `key`, by their ids.
+    fn watch_widgets(&self, key: &str, cx: &mut Context<Self>) -> HashMap<String, ExtWidgetPart> {
+        let offered = crate::ui::hui::cached_manifests()
+            .iter()
+            .any(|manifest| manifest.contributes.widgets.iter().any(|widget| widget.targets.contains(&WidgetTarget::Focus)));
+        let Some(lib) = self.lib.as_ref().filter(|_| offered) else { return HashMap::new() };
+        let Some(title) = lib.get(key) else { return HashMap::new() };
+        let vm = focus_vm(lib, &self.wiki, title, false, self.space);
+        // A widget may take the place of a panel of the game page. This page has
+        // none of those, which is what an empty layout says.
+        let no_panels = LayoutNode::Spacer { flex: 0. };
+        self.build_ext_widgets(WidgetTarget::Focus, &vm, Some((&no_panels, false)), cx).apply_to_theme(
+            &Contents::default(),
+            &HashMap::new(),
+            &mut HashMap::new(),
+        )
+    }
+
     /// The extension sections for the title `key`, placed by the person's
     /// Settings → Appearance → Game sections order or by each widget's
     /// `default_anchor`; hidden Focus widgets are left out (`build_ext_widgets`).
     pub(in crate::collection::console::watch_page) fn watch_ext_sections(&self, key: &str, cx: &mut Context<Self>) -> WatchExtSections {
         let mut out = WatchExtSections::default();
-        let mut parts = self.build_ext_widgets(WidgetTarget::Focus, key, cx);
+        let mut parts = self.watch_widgets(key, cx);
         if !parts.is_empty() {
             let places = theme::ext_sections();
             let sections = Sections::DEFAULT;

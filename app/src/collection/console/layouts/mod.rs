@@ -14,21 +14,23 @@ use std::sync::Arc;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::console_theme::{GridPanel, HintStyle, Hints, KeptFilters, Layout, TabBar, TabSpec};
+use heronite_data::organize::{sort_series_release, Organize};
 use heronite_data::CollectionGame;
 use heronite_i18n::{tr, trn};
 
 // F-035: Home counts the week as the Dashboard does.
 pub(super) use dashboard::{daily_rank, week_secs};
-pub(super) use grid::{category_options, status_options, Filters, SHOW, SORT, WATCH_SORT};
+pub(super) use grid::{category_options, status_options, Filters, Nav as GridNav, SHOW, SORT, WATCH_SORT};
 pub(super) use spotlight::{Host as SpotHost, Nav as SpotNav};
 
 use super::super::{CollectionView, Space};
 use super::backdrop::Scrim;
-use super::sources::Shelf;
+use super::filters::Results;
+use super::sources::{by_last_played, by_title, keys, Shelf};
 use crate::console::kit::{self, u};
 use crate::console::motion::{Axis, Glide, Goal};
 use crate::console::pointer;
-use crate::console::{look, Hint, Pad};
+use crate::console::{look, Btn, Hint, Pad};
 use crate::icons::Icon;
 
 /// Focus of one tab in every layout.
@@ -42,6 +44,27 @@ pub(crate) struct TabNav {
     pub wheel: wheel::Nav,
     pub carousel: carousel::Nav,
     pub xbox: xbox::Nav,
+    /// Move the focus with the selected game when its row is sorted.
+    pub row_focus: Option<SharedString>,
+}
+
+impl TabNav {
+    pub(super) fn can_sort_row(&self, layout: Layout) -> bool {
+        match layout {
+            Layout::Carousel => true,
+            Layout::Cinema => self.cinema.on_row(),
+            Layout::Spotlight => self.spotlight.on_row(),
+            Layout::Xbox => self.xbox.on_row(),
+            _ => false,
+        }
+    }
+
+    fn sorted_position(&mut self, games: &[SharedString], index: usize) -> Option<usize> {
+        let key = self.row_focus.take()?;
+        // "My games" and "All games" use the first game's art but stay at the end.
+        games.get(index)?;
+        games.iter().position(|k| *k == key)
+    }
 }
 
 /// The background shading a layout wants under it.
@@ -53,6 +76,7 @@ pub(super) fn scrim(layout: Layout) -> Scrim {
         Layout::Cinema => Scrim::Cinema,
         Layout::Carousel => Scrim::Carousel,
         Layout::Dashboard | Layout::Wheel => Scrim::Full,
+        Layout::Worlds => Scrim::Cinema,
         // The game panel sits over the art: evenly dark, like the lists.
         Layout::Grid if look::theme().layouts.grid_panel == GridPanel::Right => Scrim::Full,
         Layout::Grid => Scrim::Library,
@@ -176,9 +200,13 @@ impl FocusAnchor {
 }
 
 impl CollectionView {
+    fn browse_keys(&self, spec: &TabSpec, games: Vec<&CollectionGame>) -> Vec<SharedString> {
+        ordered_row(spec, games, &self.console.kept_filters, &self.organize())
+    }
+
     /// The focus state of tab `tab` (created on first use).
     pub(super) fn tab_nav(&mut self, tab: usize) -> &mut TabNav {
-        let kept = self.console.kept_filters;
+        let kept = &self.console.kept_filters;
         let navs = &mut self.console.tab_navs;
         if navs.len() <= tab {
             let theme = look::theme();
@@ -200,6 +228,9 @@ impl CollectionView {
     }
 
     pub(super) fn keep_grid_filters(&mut self, tab: usize, before: (usize, bool)) {
+        if self.viewing_scoped_grid() || self.console.worlds.open() {
+            return;
+        }
         let f = self.tab_nav(tab).grid.filters.clone();
         let pill = if (f.show, f.favourites) != before && tab >= look::theme().tabs.len() {
             let (i, spec) = self.console_tab_spec();
@@ -222,7 +253,7 @@ impl CollectionView {
     /// Changes the kept filters (in memory and in `console.json`).
     pub(super) fn keep_console_filters(&mut self, change: impl FnOnce(&mut KeptFilters)) {
         change(&mut self.console.kept_filters);
-        crate::console::themes::remember_filters(&self.app_paths, self.console.kept_filters);
+        crate::console::themes::remember_filters(&self.app_paths, self.console.kept_filters.clone());
     }
 
     pub(super) fn render_layout(&mut self, tab: usize, spec: &TabSpec, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -238,6 +269,7 @@ impl CollectionView {
             Layout::Wheel => self.render_wheel(tab, spec, window, cx),
             Layout::Carousel => self.render_carousel(tab, spec, window, cx),
             Layout::Xbox => self.render_xbox(tab, spec, window, cx),
+            Layout::Worlds => self.render_world_picker(spec, window, cx),
         }
     }
 
@@ -252,20 +284,20 @@ impl CollectionView {
             Layout::Wheel => self.wheel_pad(tab, spec, pad, window, cx),
             Layout::Carousel => self.carousel_pad(tab, spec, pad, window, cx),
             Layout::Xbox => self.xbox_pad(tab, spec, pad, window, cx),
+            Layout::Worlds => self.world_pad(spec, pad, window, cx),
         }
     }
 
-    pub(super) fn layout_tabs(&self, names: &[SharedString], active: usize) -> Div {
-        match self.spotlight_lift() {
-            Some(lift) => spotlight::spotlight_tabs(names, active, lift),
-            // Cinema: the same centred pill (in its gold), the tabs around the
-            // current one when they would come near the status icons.
-            None if look::theme().tabs.iter().any(|t| t.layout == Layout::Cinema) => {
-                let (first, last) = cinema_tab_window(names, active, kit::vw(), self.console_status_width());
-                spotlight::spotlight_tabs_in(&names[first..last], active - first, 0., kit::ink(0.72), (first, names.len() - last))
-            }
-            None => kit::tabs(names, active),
+    pub(super) fn layout_tabs(&self, names: &[SharedString], active: usize, room: f32) -> Div {
+        let lift = self.spotlight_lift();
+        if lift.is_none() && !look::theme().uses(Layout::Cinema) {
+            return kit::tabs_within(names, active, room);
         }
+        // The same centred pill for Spotlight and Cinema, keeping the
+        // current tab visible even with a system or genre per tab.
+        let (first, last) = cinema_tab_window(names, active, kit::vw(), self.console_status_width());
+        let idle = if lift.is_some() { crate::theme::text_muted().into() } else { kit::ink(0.72) };
+        spotlight::spotlight_tabs_in(&names[first..last], active - first, lift.unwrap_or(0.), idle, (first, names.len() - last))
     }
 
     pub(super) fn layout_hint_side(&self, window: &Window) -> Option<f32> {
@@ -276,22 +308,26 @@ impl CollectionView {
         match self.spotlight_lift() {
             Some(lift) => spotlight::spotlight_clock(lift),
             // A Carousel with its filters in the bar, and Cinema: the larger one too.
-            None if self.layout_top_filters().is_some() || look::theme().tabs.iter().any(|t| t.layout == Layout::Cinema) => {
+            None if self.top_filter_tab().is_some() || look::theme().tabs.iter().any(|t| t.layout == Layout::Cinema) => {
                 spotlight::spotlight_clock(0.)
             }
             None => kit::clock(),
         }
     }
 
-    pub(super) fn layout_top_filters(&self) -> Option<Div> {
+    fn top_filter_tab(&self) -> Option<usize> {
         let (tab, spec) = self.console_shown_tab();
-        (spec.layout == Layout::Carousel && !self.console.results).then(|| self.carousel_bar_pills(tab, &spec)).flatten()
+        (spec.layout == Layout::Carousel && self.console.results.is_none() && self.carousel_pills_in_bar()).then_some(tab)
+    }
+
+    pub(super) fn layout_top_filters(&self, room: Option<f32>) -> Option<Div> {
+        self.top_filter_tab().map(|tab| self.carousel_bar_pills(tab, room))
     }
 
     pub(super) fn layout_wheel_row(&self) -> bool {
         let (tab, spec) = self.console_shown_tab();
         match spec.layout {
-            Layout::Carousel => true,
+            Layout::Carousel | Layout::Worlds => true,
             Layout::Spotlight => self.console.tab_navs.get(tab).is_none_or(|n| n.spotlight.on_row()),
             Layout::Cinema => self.console.tab_navs.get(tab).is_none_or(|n| n.cinema.on_row()),
             _ => false,
@@ -301,7 +337,7 @@ impl CollectionView {
     /// Whether the tabs, the name of the one shown or a Carousel's filters are in the middle of the top bar.
     pub(super) fn tabs_centred(&self) -> bool {
         let theme = look::theme();
-        if self.layout_top_filters().is_some() {
+        if self.top_filter_tab().is_some() {
             return true;
         }
         match theme.interface.tab_bar {
@@ -320,7 +356,7 @@ impl CollectionView {
     }
 
     pub(super) fn layout_hints(&self, tab: usize, spec: &TabSpec) -> Vec<Hint> {
-        match spec.layout {
+        let mut hints = match spec.layout {
             Layout::Shelves => self.shelves_hints(tab, spec),
             Layout::Cinema => self.cinema_hints(tab, spec),
             Layout::Spotlight => self.spotlight_hints(tab, spec),
@@ -329,7 +365,14 @@ impl CollectionView {
             Layout::Wheel => self.wheel_hints(tab, spec),
             Layout::Carousel => self.carousel_hints(tab, spec),
             Layout::Xbox => self.xbox_hints(tab, spec),
+            Layout::Worlds => self.world_hints(),
+        };
+        if self.space == Space::Games && self.console.tab_navs.get(tab).is_some_and(|nav| nav.can_sort_row(spec.layout)) {
+            if let Some(y) = hints.iter_mut().find(|hint| hint.btn == Btn::Y) {
+                y.label = format!("{} · {}", y.label, tr!("Sort")).into();
+            }
         }
+        hints
     }
 }
 
@@ -393,12 +436,28 @@ pub(in crate::collection::console) fn body_width(window: &Window) -> f32 {
 }
 
 /// Height of the body under the shell's top bar (and above its hint bar), design px.
-fn body_height(window: &Window, hints: bool) -> f32 {
+pub(in crate::collection::console) fn body_height(window: &Window, hints: bool) -> f32 {
     /// Height of the shell's top bar and hint bar around the body, design px.
     const TOP_BAR: f32 = 76.;
     const HINT_BAR: f32 = 60.;
     let bar = hints && look::theme().controls.hint_style == HintStyle::Bar;
     f32::from(crate::ui::content_size(window).height) / kit::scale() - TOP_BAR - if bar { HINT_BAR } else { 0. }
+}
+
+/// Only order the main row, after filtering copies or choosing the most recent games.
+/// Shelves below it retain their own membership and order.
+fn ordered_row(spec: &TabSpec, mut games: Vec<&CollectionGame>, kept: &KeptFilters, org: &Organize) -> Vec<SharedString> {
+    if kept.series_in(spec) {
+        sort_series_release(&mut games, org);
+    } else {
+        games = match spec.layout {
+            Layout::Carousel => by_title(games),
+            Layout::Cinema if spec.source.starts_with("status:not-played") => by_title(games),
+            Layout::Cinema => by_last_played(games),
+            _ => games,
+        };
+    }
+    keys(games)
 }
 
 fn top_recent(games: &[Arc<CollectionGame>], k: usize) -> Vec<Arc<CollectionGame>> {
@@ -441,7 +500,7 @@ impl ShelfLines {
     fn sync_with(&mut self, shelves: &[Shelf], more: bool) {
         self.fit(shelves.len());
         for ((col, anchor), s) in self.cols.iter_mut().zip(&self.anchors).zip(shelves) {
-            anchor.follow(&s.keys, col);
+            anchor.follow(s.keys(), col);
             *col = (*col).min(columns(s, more).saturating_sub(1));
         }
     }
@@ -451,13 +510,13 @@ impl ShelfLines {
     fn record(&mut self, shelves: &[Shelf], si: usize, ci: usize) {
         self.fit(shelves.len());
         if let Some(anchor) = self.anchors.get_mut(si) {
-            anchor.record(&shelves[si].keys, ci);
+            anchor.record(shelves[si].keys(), ci);
         }
     }
 }
 
 fn columns(shelf: &Shelf, more: bool) -> usize {
-    shelf.keys.len() + usize::from(more && shelf.cut())
+    shelf.keys().len() + usize::from(more && shelf.cut())
 }
 
 /// The focus of a layout of shelves of covers (Shelves and Cinema).
@@ -482,7 +541,7 @@ impl ShelfNav {
         self.lines.sync_with(shelves, true);
         let s = &shelves[self.shelf];
         let col = self.lines.cols[self.shelf];
-        (s.keys[col.min(s.keys.len() - 1)].clone(), col >= s.keys.len())
+        (s.keys()[col.min(s.keys().len() - 1)].clone(), col >= s.keys().len())
     }
 }
 
@@ -496,7 +555,11 @@ impl CollectionView {
         cx: &mut Context<Self>,
         nav: fn(&mut TabNav) -> &mut ShelfNav,
     ) -> bool {
-        let shelves = self.console_shelves(&spec.source);
+        if pad == Pad::Y {
+            self.open_console_filters(window, cx);
+            return true;
+        }
+        let shelves = self.console_shelves(tab, &spec.source);
         if shelves.is_empty() {
             return false;
         }
@@ -509,7 +572,7 @@ impl CollectionView {
         let si = nav.shelf.min(shelves.len() - 1);
         let n = columns(&shelves[si], more);
         let ci = nav.lines.cols[si].min(n - 1);
-        let key = shelves[si].keys.get(ci).cloned();
+        let key = shelves[si].keys().get(ci).cloned();
         let (before, before_shelf) = (ci, si);
         match pad {
             Pad::Left | Pad::Right => nav.lines.cols[si] = step(ci, n, pad.dir(), wrap),
@@ -528,10 +591,6 @@ impl CollectionView {
                 }
                 return true;
             }
-            Pad::Y => {
-                self.open_console_filters(window, cx);
-                return true;
-            }
             _ => return false,
         }
         let si = nav.shelf;
@@ -546,7 +605,10 @@ impl CollectionView {
             };
         }
         nav.shelves.go(Goal::Start(si));
-        nav.lines.glides[si].go(Goal::Reveal { ix: ci, margin: tw * 0.6 });
+        // +1: a shelves row leads with its SIDE spacer (see shelves.rs), so
+        // tile `ci` is scroll child `ci + 1`; revealing `ci` stops one tile
+        // short, leaving the last tile half off the right edge.
+        nav.lines.glides[si].go(Goal::Reveal { ix: ci + 1, margin: tw * 0.6 });
         true
     }
 
@@ -562,11 +624,9 @@ impl CollectionView {
         if self.open_video_shelf(&shelf.kind) {
             return;
         }
-        let status = shelf.kind.strip_prefix("status:").and_then(|id| self.lib.as_ref()?.statuses.iter().position(|s| s.id == id));
-        let kind = shelf.kind.to_string();
-        let (i, _) = self.filters_target();
-        self.console.search.clear();
-        self.tab_nav(i).grid.show_like(&kind, status);
+        let Some(lib) = self.lib.as_ref() else { return };
+        let filters = Filters::for_shelf(shelf, lib, &self.categories, &self.smart_groups);
+        self.open_scoped_grid(self.console_tab_spec().1, filters);
         self.console_show_filtered();
     }
 
@@ -581,7 +641,7 @@ impl CollectionView {
             self.console.tab = i;
             self.console.tab_dir = 1.;
         } else {
-            self.console.results = true;
+            self.console.results = Some(Results::Search);
         }
     }
 }
@@ -590,15 +650,164 @@ impl CollectionView {
 mod tests {
     use gpui_kit::SharedString;
 
-    use super::{columns, step, DrawnOrder, FocusAnchor, Shelf, ShelfLines, Space};
+    use super::{columns, ordered_row, step, top_recent, Filters, KeptFilters, Layout, Organize, Shelf, ShelfLines, TabNav, TabSpec};
+    use super::{DrawnOrder, FocusAnchor, Space};
+    use heronite_data::categories::Categories;
+    use heronite_data::console_theme::SORT_SERIES_RELEASE;
+    use heronite_data::smart_groups::{SmartGroup, SmartGroups};
+    use heronite_data::{json_store, DataPaths, Library};
+    use serde_json::json;
 
     fn shelf(shown: usize, total: usize) -> Shelf {
         Shelf {
             title: "s".into(),
-            keys: (0..shown).map(|i| i.to_string().into()).collect(),
-            total,
+            all: (0..total).map(|i| i.to_string().into()).collect(),
+            limit: shown,
             kind: "installed".into(),
             surface: None,
+        }
+    }
+
+    #[test]
+    fn series_on_a_main_row_retains_its_games_focus_and_default_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::at(dir.path());
+        let names = ["Hollow", "Xenon", "Tide", "Valley", "The Witness", "Berry", "Thronebreaker"];
+        let games = names.map(|name| json!({"runner":"sideload", "app_name":name, "title":name, "install":{}}));
+        json_store::write(&paths.sideload_library(), &json!({"games":games})).unwrap();
+        json_store::write(
+            &paths.metadata(),
+            &json!({"games":{
+                "sideload:Thronebreaker":{"runner":"sideload","appName":"Thronebreaker","series":"The Witcher","releaseDate":"2018"},
+                "sideload:Berry":{"runner":"sideload","appName":"Berry","series":"THÉ WITCHER","releaseDate":"2019"},
+                "sideload:Hollow":{"runner":"sideload","appName":"Hollow","series":"The Witcher"}
+            }}),
+        )
+        .unwrap();
+        let lib = Library::load(&paths).unwrap();
+        let games = names.map(|n| lib.get(&format!("sideload_{n}")).unwrap().as_ref());
+        let mut kept = KeptFilters { sort: SORT_SERIES_RELEASE, ..Default::default() };
+        let mut nav = TabNav::default();
+        for &layout in Layout::ALL {
+            let row = matches!(layout, Layout::Cinema | Layout::Carousel | Layout::Xbox | Layout::Spotlight);
+            assert_eq!(nav.can_sort_row(layout), row);
+            if !row {
+                continue;
+            }
+            let spec = TabSpec::new("Browse", layout, "genre:Quest");
+            let order = |k: &KeptFilters| ordered_row(&spec, games.to_vec(), k, &Organize::default());
+            let before = order(&kept);
+            kept.set_series_in(&spec, true);
+            let sorted = order(&kept);
+            assert_eq!(sorted, [2, 3, 6, 5, 0, 4, 1].map(|i| games[i].key.as_str()));
+            nav.row_focus = Some("sideload_Hollow".into());
+            assert_eq!(nav.sorted_position(&sorted, 0), Some(4));
+            nav.row_focus = Some(sorted[0].clone());
+            assert_eq!(nav.sorted_position(&sorted, sorted.len()), None);
+            kept.set_series_in(&spec, false);
+            assert_eq!(order(&kept), before);
+        }
+    }
+
+    #[test]
+    fn recent_rows_choose_members_before_series_sort_and_leave_home_in_last_played_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::at(dir.path());
+        let mut times = json!({});
+        let games: Vec<_> = (1..=31)
+            .map(|i| {
+                let name = format!("Game {i}");
+                times[&name] = json!({"lastPlayed": format!("2026-08-{i:02}T12:00:00Z")});
+                json!({"runner":"sideload", "app_name":name, "title":name, "is_installed":true, "install":{}})
+            })
+            .collect();
+        json_store::write(&paths.sideload_library(), &json!({"games":games})).unwrap();
+        json_store::write(&paths.timestamps(), &times).unwrap();
+        let lib = Library::load(&paths).unwrap();
+        let mut kept = KeptFilters { sort: SORT_SERIES_RELEASE, ..Default::default() };
+        let cinema = TabSpec::new("Cinema", Layout::Cinema, "all");
+        let xbox = TabSpec::new("Xbox", Layout::Xbox, "all");
+        let games: Vec<_> = lib.games.iter().filter(|g| g.installed).map(|g| g.as_ref()).collect();
+        let home = Shelf { all: super::keys(super::by_last_played(games.clone())).into(), ..shelf(20, 31) };
+        let keys = |range: std::ops::RangeInclusive<i32>| range.map(|n| format!("sideload_Game {n}")).collect::<Vec<_>>();
+        let most_recent: Vec<_> = keys(12..=31).into_iter().rev().collect();
+        assert_eq!(home.keys(), most_recent);
+        let org = Organize::default();
+        assert_eq!(ordered_row(&cinema, games.clone(), &kept, &org), &*home.all);
+        let recent = top_recent(&lib.games, 12);
+        kept.set_series_in(&xbox, true);
+        assert_eq!(ordered_row(&xbox, recent.iter().map(|g| g.as_ref()).collect(), &kept, &org), keys(20..=31));
+        assert_eq!(ordered_row(&cinema, games.clone(), &kept, &org), &*home.all);
+        kept.set_series_in(&cinema, true);
+        assert_eq!(ordered_row(&cinema, games, &kept, &org), keys(1..=31));
+        assert_eq!(home.keys(), most_recent);
+        let f = Filters::for_shelf(&home, &lib, &Categories::default(), &SmartGroups::default());
+        assert_eq!(f.sort, heronite_data::console_theme::SORT_LAST_PLAYED);
+    }
+
+    #[test]
+    fn view_all_preselects_editable_filters_by_value_and_status_slug() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::at(dir.path());
+        heronite_data::json_store::write(
+            &paths.store_config(),
+            &serde_json::json!({
+                "games":{"customCategories":{"Solo":[],"Weekend":[]}}
+            }),
+        )
+        .unwrap();
+        let cats = Categories::load(&paths);
+        let smart = SmartGroups { groups: vec![SmartGroup::new("s1", "New", Default::default())] };
+        let mut lib = Library::load(&paths).unwrap();
+        let i = lib.statuses.iter().position(|s| s.slug == "playing").unwrap();
+        lib.statuses[i].id = "custom-id".into();
+        let filter = |kind: &str| Filters::for_shelf(&Shelf { kind: kind.to_owned().into(), ..shelf(1, 2) }, &lib, &cats, &smart);
+        assert_eq!(filter("installed").show, 1);
+        assert!(filter("favourites").favourites);
+        assert_eq!(filter("status:playing").status, i + 1);
+        assert_eq!(filter("status:custom-id").status, i + 1);
+        assert!(filter("status:removed").shelf.is_some());
+        assert_eq!(filter("smart:s1").group, 1);
+        assert_eq!(filter("category:Weekend").category, 2);
+        assert_eq!(filter("store:Epic").store.as_deref(), Some("Epic"));
+        assert_eq!(filter("genre:Action: RPG").genre.as_deref(), Some("Action: RPG"));
+        assert_eq!(filter("platform:PlayStation 2").system.as_deref(), Some("PlayStation 2"));
+    }
+
+    #[test]
+    fn computed_shelves_keep_their_order_title_and_full_membership_until_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::load(&DataPaths::at(dir.path())).unwrap();
+        for (kind, sort) in [
+            ("added", 3),
+            ("recent", 1),
+            ("forgotten", 1),
+            ("random", super::SORT.len()),
+            ("backlog-short", super::SORT.len()),
+            ("ext:demo.list", super::SORT.len()),
+        ] {
+            let row = Shelf { kind: kind.into(), title: "My shelf".into(), ..shelf(2, 6) };
+            assert_eq!(row.keys().len(), 2);
+            assert_eq!(row.all.len(), 6);
+            let mut f = Filters::for_shelf(&row, &lib, &Categories::default(), &SmartGroups::default());
+            assert_eq!(f.shelf, Some((row.kind, row.title)));
+            assert_eq!(f.shelf_sort(), Some(sort));
+            assert_eq!(f.sort, sort);
+            f.clear_shelf();
+            assert!(f.shelf.is_none());
+            assert!(f.sort < super::SORT.len());
+        }
+    }
+
+    #[test]
+    fn long_tab_bars_keep_the_active_tab_inside_the_window() {
+        let names: Vec<_> = (0..42).map(|i| gpui_kit::SharedString::from(format!("PlayStation {i}"))).collect();
+        for active in 0..names.len() {
+            for w in [640., 900., 1280., 1920.] {
+                let (first, end) = super::cinema_tab_window(&names, active, w, 82.);
+                assert!((first..end).contains(&active));
+                assert!(end <= names.len() && end - first < names.len());
+            }
         }
     }
 
@@ -698,8 +907,8 @@ mod tests {
     fn a_shelf_keeps_the_cover_the_focus_was_on() {
         let shelf = |ids: &[&str]| Shelf {
             title: "s".into(),
-            keys: ids.iter().map(|id| SharedString::from(*id)).collect(),
-            total: ids.len(),
+            all: ids.iter().map(|id| SharedString::from(*id)).collect(),
+            limit: ids.len(),
             kind: "installed".into(),
             surface: None,
         };

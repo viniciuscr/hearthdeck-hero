@@ -1,3 +1,4 @@
+pub mod history;
 pub mod install;
 pub mod package;
 #[cfg(windows)]
@@ -9,6 +10,7 @@ pub mod release;
 pub mod setup;
 pub mod version;
 
+pub use history::{History, ReleaseNotes};
 pub use install::{InstallError, Progress, Target, Unsupported};
 pub use package::Package;
 #[cfg(windows)]
@@ -21,6 +23,9 @@ pub use version::Version;
 
 /// GitHub API endpoint of the latest (non-draft, non-prerelease) release.
 pub const LATEST_API: &str = fork_brand::LATEST_API;
+
+/// GitHub API endpoint of every release, in pages.
+pub const RELEASES_API: &str = fork_brand::RELEASES_API;
 
 /// The project on GitHub (a star, issues, Discussions).
 pub const REPO_PAGE: &str = fork_brand::REPO_PAGE;

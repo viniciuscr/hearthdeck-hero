@@ -8,7 +8,7 @@ use heronite_i18n::tr;
 use super::{activate, export_name, movable, removable, run, Arg, Command, Ctx, Data, Step, StoreOp};
 use crate::collection::Space;
 use crate::console::browser::PickKind;
-use crate::console::list::{Outcome, Row};
+use crate::console::list::{Outcome, Row, Value};
 use crate::console::{hint, sound, themes, Btn, Hint, Pad};
 
 /// What a view that shows the theme rows keeps.
@@ -20,8 +20,8 @@ pub struct ThemeState {
     /// ↑ ↓ move the focused row (after X).
     pub moving: bool,
     /// The theme before each change, for Undo (the latest last), and the ones undone, for Redo.
-    pub undo: Vec<ConsoleTheme>,
-    pub redo: Vec<ConsoleTheme>,
+    pub undo: Vec<(ConsoleTheme, Option<usize>)>,
+    pub redo: Vec<(ConsoleTheme, Option<usize>)>,
     /// The option changed last: more changes of the same number or colour (a drag) make one step of Undo.
     pub(super) last_change: Option<String>,
 }
@@ -69,6 +69,8 @@ pub trait Host: Sized + 'static {
     fn data(&self) -> DataPaths;
     /// `None` when the view is not showing the options any more (a job of the theme store may finish after it closed).
     fn theme_state(&mut self) -> Option<&mut ThemeState>;
+    /// Keep the screen behind the editor on the tab whose shelves are changing.
+    fn preview_shelves(&mut self);
     fn open_osk(
         &mut self,
         title: &str,
@@ -122,6 +124,13 @@ pub fn load_saved<H: Host>(h: &mut H, cx: &mut Context<H>) {
 pub fn change<H: Host>(h: &mut H, cmd: &Command, cx: &mut Context<H>) -> bool {
     let app = h.app();
     let Some(st) = h.theme_state() else { return false };
+    if let ("shelf.target", Arg::Value(Value::Choice { index, .. })) = (cmd.id.as_str(), &cmd.arg) {
+        st.data.shelf_tab = index.checked_sub(1).and_then(|n| super::shelves::targets(&st.prefs.theme).nth(n));
+        st.end_step();
+        h.preview_shelves();
+        cx.notify();
+        return true;
+    }
     let mut probe = st.prefs.clone();
     if !run(&mut probe, cmd, &st.data) {
         return false;
@@ -161,6 +170,11 @@ pub fn change<H: Host>(h: &mut H, cmd: &Command, cx: &mut Context<H>) -> bool {
             themes::update_for(&app, Space::Games, |p| p.controller = probe.controller);
             themes::prefs_for(&app, space)
         }
+        // These preferences stay with the machine, outside the theme's Undo history.
+        "interface.audio_output_button" => {
+            themes::update_for(&app, Space::Games, |p| p.audio_output_button = probe.audio_output_button);
+            themes::prefs_for(&app, space)
+        }
         _ => {
             st.remember(cmd);
             let data = &st.data;
@@ -169,9 +183,14 @@ pub fn change<H: Host>(h: &mut H, cmd: &Command, cx: &mut Context<H>) -> bool {
             })
         }
     };
+    let target = st.data.shelf_tab;
+    st.data.shelf_tab = super::tabs::shelf_target(target, &cmd.id);
     st.notice = None;
     preview_sound(&app, &cmd.id, &st.prefs.theme);
     let after = st.prefs.theme.clone();
+    if target != st.data.shelf_tab || cmd.id.starts_with("shelf.") {
+        h.preview_shelves();
+    }
     covers_notice(&before, &after, cx);
     cx.notify();
     true
@@ -206,15 +225,19 @@ fn covers_notice<H: Host>(before: &ConsoleTheme, after: &ConsoleTheme, cx: &mut 
         if n == 0 {
             return;
         }
-        let text = match (lack.can_download, fill) {
-            (true, true) => words::downloading(family, n),
-            (true, false) => format!("{} {}", words::lacking(family, n, false), tr!("Download them in Settings \u{2192} Metadata.")),
-            (false, _) => format!("{} {}", words::lacking(family, n, false), words::no_source(family)),
-        };
         this.update(cx, |h, cx| {
-            if let Some(st) = h.theme_state() {
-                st.notice = Some((text, false));
+            // The user may have changed the shape or fit while the count was loading.
+            let Some(st) = h.theme_state() else { return };
+            if !console_families(&st.prefs.theme).contains(&family) {
+                return;
             }
+            let whole = st.prefs.theme.tiles.whole_covers();
+            let text = match (lack.can_download, fill) {
+                (true, true) => words::downloading(family, n),
+                (true, false) => format!("{} {}", words::lacking(family, n, whole), tr!("Download them in Settings \u{2192} Metadata.")),
+                (false, _) => format!("{} {}", words::lacking(family, n, whole), words::no_source(family)),
+            };
+            st.notice = Some((text, false));
             cx.notify();
         })
         .ok();
@@ -247,7 +270,7 @@ impl ThemeState {
         if same {
             return;
         }
-        self.undo.push(self.prefs.theme.clone());
+        self.undo.push((self.prefs.theme.clone(), self.data.shelf_tab));
         if self.undo.len() > UNDO_MAX {
             self.undo.remove(0);
         }
@@ -260,14 +283,19 @@ pub fn undo<H: Host>(h: &mut H, back: bool, cx: &mut Context<H>) {
     let app = h.app();
     let Some(st) = h.theme_state() else { return };
     let (from, to) = if back { (&mut st.undo, &mut st.redo) } else { (&mut st.redo, &mut st.undo) };
-    let Some(mut theme) = from.pop() else { return };
+    let Some((mut theme, target)) = from.pop() else { return };
     // The id says which saved theme Save writes: it stays the current one.
     theme.id = st.prefs.theme.id.clone();
-    to.push(st.prefs.theme.clone());
+    to.push((st.prefs.theme.clone(), st.data.shelf_tab));
+    let follow = st.data.shelf_tab != target || super::shelves::rows_changed(&st.prefs.theme, &theme, target);
+    st.data.shelf_tab = target;
     st.last_change = None;
     let space = st.data.space;
     st.prefs = themes::update_for(&app, space, |p| p.theme = theme);
     st.notice = None;
+    if follow {
+        h.preview_shelves();
+    }
     cx.notify();
 }
 
@@ -373,6 +401,9 @@ fn adopt<H: Host>(h: &mut H, theme: ConsoleTheme, list: Vec<ConsoleTheme>, note:
     let space = h.theme_state().map_or_else(edited_space, |st| st.data.space);
     let next = themes::apply_for(&app, space, theme, Some(&id));
     if let Some(st) = h.theme_state() {
+        if st.prefs.theme.tabs != next.theme.tabs {
+            st.data.shelf_tab = None;
+        }
         st.prefs = next;
         st.data.saved = list;
         st.notice = Some((note, false));
@@ -594,6 +625,7 @@ pub enum Extra {
     Handled,
     /// Apply this; when it changed something, move the focus by the number of rows.
     Run(Command, i32),
+    Rename(String),
 }
 
 /// X starts moving a shelf or menu item (↑ ↓ move it, A / B / X end), LT removes a shelf.
@@ -618,6 +650,7 @@ pub fn extra_pad(st: &mut ThemeState, pad: Pad, focused: Option<&str>) -> Extra 
             st.moving = true;
             Extra::Handled
         }
+        (Pad::RT, Some(id)) if removable(id) => Extra::Rename(id.to_string()),
         (Pad::LT, Some(id)) if removable(id) => Extra::Run(Command::new(id, Arg::Remove), 0),
         _ => Extra::Pass,
     }
@@ -634,6 +667,7 @@ pub fn extra_hints(st: &ThemeState, focused: Option<&str>) -> Vec<Hint> {
         }
         if removable(id) {
             h.push(hint(Btn::LT, tr!("Remove")));
+            h.push(hint(Btn::RT, tr!("Rename")));
         }
     }
     h

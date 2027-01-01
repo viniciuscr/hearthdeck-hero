@@ -7,6 +7,8 @@ use gpui_kit::*;
 use heronite_data::game_config;
 use heronite_data::models::GameInfo;
 use heronite_data::sideload_uninstall::prefix_shared_note;
+use heronite_launch::epic_launcher::{self, installs::Registration};
+use heronite_launch::store_launcher::StoreLauncher;
 use serde_json::Value;
 
 use super::Request;
@@ -131,11 +133,42 @@ impl CollectionView {
 
     pub(super) fn epic_open_uninstall(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(game) = self.epic_game(key) else { return };
+        let svc = self.epic_service(cx);
+        let in_the_app = svc.read(cx).launcher_of(&game.runner, &game.app_name) == Some(StoreLauncher::Itch);
+        if !in_the_app && heronite_itch::itch_app::has_links(&game.game) {
+            self.itch_open_files(key, cx);
+            return;
+        }
         if self.epic_busy_guard(cx, tr!("Uninstalling is not possible while an Epic game is being installed.")) {
             return;
         }
         if self.playing.contains_key(&game.app_name) {
             self.show_toast(tr!("{title} is running. Close the game to uninstall it.", title = game.title), true, cx);
+            return;
+        }
+        if game.runner == "legendary" {
+            let svc = self.epic_service(cx);
+            let live = epic_launcher::owner(&game.game);
+            // The install may have changed since the menu was opened.
+            let listed = svc.read(cx).game_flags(&game.app_name).uninstall_in_epic();
+            if live == Some(Registration::V2) {
+                let message = tr!("Open the Epic Games Launcher to uninstall \"{title}\"?", title = game.title);
+                let mut spec = Confirm::new("epic-uninstall", tr!("Uninstall"), message);
+                spec.confirm = Some(tr!("Yes").into());
+                let view = cx.new(|cx| {
+                    EpicConfirmDialog::new(spec, move |_, cx| svc.update(cx, |s, cx| s.uninstall_in_epic(&game.game, cx)), window, cx)
+                });
+                self.open_dialog(view, cx);
+                return;
+            }
+            let pending = live == Some(Registration::Pending);
+            if pending || listed || (live.is_some() && svc.read(cx).uses_launcher(StoreLauncher::Epic)) {
+                self.manage_in_launcher(&game, cx);
+                return;
+            }
+        }
+        if self.epic_service(cx).read(cx).launcher_of(&game.runner, &game.app_name).is_some() {
+            self.manage_in_launcher(&game, cx);
             return;
         }
         let home = crate::env::home().unwrap_or_default();
@@ -299,18 +332,27 @@ impl CollectionView {
         self.open_dialog(view, cx);
     }
 
-    /// Takes a game whose folder is gone off the installed games.
+    /// Forgets a missing install or unlinks a game managed by the itch app.
     pub(super) fn epic_open_forget(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(game) = self.epic_game(key) else { return };
         if self.epic_busy_guard(cx, tr!("Changing the installed games is not possible while a game is being installed.")) {
             return;
         }
-        let mut spec = Confirm::new(
-            "epic-forget",
-            tr!("Remove from installed games"),
-            tr!("{title}\nThe game leaves the installed games and stays in your library. No file is deleted.", title = game.title),
-        );
-        spec.confirm = Some(tr!("Remove").into());
+        let has_links = heronite_itch::itch_app::has_links(&game.game);
+        let linked =
+            has_links && game.game.other_installs().is_empty() && crate::services::launch_blocker::game_presence(cx, &game).is_present();
+        let mut spec = if linked {
+            Confirm::new("epic-forget", game.title.clone(), tr!("Unlink this file? It stays on disk."))
+        } else if has_links {
+            Confirm::new("epic-forget", tr!("Remove from installed games"), game.title.clone())
+        } else {
+            Confirm::new(
+                "epic-forget",
+                tr!("Remove from installed games"),
+                tr!("{title}\nThe game leaves the installed games and stays in your library. No file is deleted.", title = game.title),
+            )
+        };
+        spec.confirm = Some(if linked { tr!("Unlink") } else { tr!("Remove") }.into());
         spec.danger = true;
         let (runner, app) = (game.runner.clone(), game.app_name.clone());
         let view = cx.new(|cx| {

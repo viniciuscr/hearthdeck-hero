@@ -7,7 +7,7 @@
 # dnf install ./file.rpm, pacman -U file), and the app updates them later
 # through the same package manager.
 #   usage: scripts/packages.sh [version]
-#   env:   NFPM=path to nfpm (default: on PATH)
+#   env:   NFPM=path to nfpm (2.48+ for Arch optdepends, default: on PATH)
 #          BIN=folder of the binaries (default: target/release)
 set -euo pipefail
 
@@ -33,7 +33,20 @@ sed -e "s|\${VERSION}|$VERSION|g" -e "s|\${BIN}|$BIN|g" -e "s|\${MARKERS}|$MARKE
 
 mkdir -p dist
 rm -f dist/hearthdeck-hero_*.deb dist/hearthdeck-hero-*.rpm dist/hearthdeck-hero-*.pkg.tar.zst
+# tar rounds fractional seconds while nFPM truncates them in .MTREE.
+# Use whole seconds for both so pacman -Qkk can verify the installed files.
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(date +%s)}"
 for packager in deb rpm archlinux; do
   "$NFPM" package --config "$WORK/nfpm.yaml" --packager "$packager" --target dist/
 done
-ls dist/hearthdeck-hero_*.deb dist/hearthdeck-hero-*.rpm dist/hearthdeck-hero-*.pkg.tar.zst
+
+# nfpm compresses .pkg.tar.zst at zstd's default level (~3). Recompressing the
+# payload keeps the exact package contents and metadata while cutting download
+# size further.
+if command -v zstd >/dev/null; then
+  for pkg in dist/hearthdeck-hero-*-x86_64.pkg.tar.zst; do
+    zstd -dc "$pkg" | zstd -19 -T0 -o "$WORK/pkg.tar.zst"
+    mv "$WORK/pkg.tar.zst" "$pkg"
+  done
+fi
+

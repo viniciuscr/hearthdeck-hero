@@ -139,7 +139,8 @@ pub struct GameInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra: Option<Value>,
     /// When the account got the game (bought or claimed), as an RFC 3339
-    /// instant, from the stores that tell it (Epic, GOG, itch.io).
+    /// instant, from the stores that tell it (Epic, GOG, itch.io, Steam). A
+    /// Steam entry's comes from `steam_owned` at load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acquired: Option<String>,
     #[serde(flatten)]
@@ -164,6 +165,9 @@ pub struct InstallInfo {
 
 /// `GameInfo::rest`: the folders of an itch.io game's other installed files (its `install` is the one Play starts).
 pub const OTHER_INSTALLS: &str = "heroniteOtherInstalls";
+
+/// `InstallInfo::rest`: the copy is the itch app's, which is chosen to start it (`heronite_launch::itch_launcher::Mark`).
+pub const ITCH_APP: &str = "itchApp";
 
 impl GameInfo {
     /// The folders of the game's other installs, see [`OTHER_INSTALLS`].

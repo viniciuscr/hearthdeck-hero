@@ -29,7 +29,9 @@ use crate::record;
 pub(super) fn wait_for_the_prefix(shared: &Shared, control: &Control, wait: Option<&Command>, log: &Arc<GameLog>) {
     let Some(cmd) = wait else { return };
     let left = cmd.env.get("WINEPREFIX").map(|prefix| shared.procs.prefix_programs(prefix, None)).unwrap_or_default();
-    if left.is_empty() || left.iter().any(|p| !is_bystander(&*shared.procs, p.pid)) {
+    let game_left_running = left.iter().any(|p| !is_bystander(&*shared.procs, p.pid));
+    if left.is_empty() || game_left_running {
+        control.finishing.store(!game_left_running, Ordering::SeqCst);
         run_to_completion(shared, control, cmd, Some(log));
     }
 }
@@ -412,6 +414,7 @@ pub(super) fn run_process(shared: &Shared, log: &Arc<GameLog>, req: &LaunchReque
             }
             _ if plan.reopened_by_store && soon => cfg.store_wait,
             Some(h) if h.package.is_some() => cfg.package_wait,
+            Some(h) if h.asks_first => cfg.store_wait,
             Some(_) => cfg.wait,
             None if handed_on && soon => cfg.reopened,
             None => Duration::ZERO,
@@ -425,8 +428,8 @@ pub(super) fn run_process(shared: &Shared, log: &Arc<GameLog>, req: &LaunchReque
             Followed::Ended => exit = exit.filter(|e| e.code == Some(0)),
             Followed::Unseen(waited) => {
                 // A stop while waiting is the user's doing, not a game Heronite lost.
-                let expected =
-                    asked.is_some_and(|h| h.exit_ignored || h.package.is_some()) || (rules.chosen().is_some() && !waited.is_zero());
+                let expected = asked.is_some_and(|h| h.exit_ignored || h.asks_first || h.package.is_some())
+                    || (rules.chosen().is_some() && !waited.is_zero());
                 if expected && !control.kill.load(Ordering::SeqCst) {
                     log.info(&format!("The game did not show up within {} s", waited.as_secs()));
                     status(not_seen(&req.title));
@@ -434,6 +437,7 @@ pub(super) fn run_process(shared: &Shared, log: &Arc<GameLog>, req: &LaunchReque
             }
         }
     }
+    control.finishing.store(true, Ordering::SeqCst);
     if aborted {
         companions.leave_running();
     } else {

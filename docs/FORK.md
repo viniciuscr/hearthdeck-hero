@@ -153,7 +153,7 @@ implementation rules live in `docs/WATCH.md`.
 
 | ID | Upstream configuration item | Deviation | Status |
 |---|---|---|---|
-| F-001 | `crates/update/src/lib.rs` (`LATEST_API`, `REPO_PAGE`, `RELEASES_PAGE`) | updater reads the fork's release channel | active (asset names and signing key: F-003) |
+| F-001 | `crates/update/src/lib.rs` (`LATEST_API`, `RELEASES_API`, `REPO_PAGE`, `RELEASES_PAGE`) | updater reads the fork's release channel | active (asset names and signing key: F-003) |
 | F-002 | app identity: `app.heronite.Heronite`, data folder `heronite`, scheme `heronite` | fork identity from `fork-brand`, so both apps coexist; `scripts/theme-previews.sh` also uses the fork's binary, data and config folders, so theme previews capture this app; `crates/software/src/scan/{desktop_entries,start_menu}.rs` and `crates/software/Cargo.toml` leave this app, not upstream's, out of the Software page's list; `crates/data/src/hooks.rs` and `app/src/pages/settings/hooks.rs` name it in the hook scripts and their settings | active (runtime; binary and packages: F-003) |
 | F-003 | `packaging/*`, `scripts/packages.sh`, `scripts/appimage.sh`, `scripts/install.sh`, `crates/update`, binary and package names | fork Linux/Arch packages, binaries, desktop identity and release channel | active (Linux/Arch; Flatpak/Windows pending) |
 | F-004 | `.github/workflows/fork-ci.yml` | fork verification gate (new file, no upstream conflict) | active |
@@ -161,12 +161,12 @@ implementation rules live in `docs/WATCH.md`.
 | F-006 | `app/src/collection/{mod,load,nav}.rs`, `app/src/collection/console/sidebar.rs`, `app/src/collection/{actions,game_actions,system_glue}.rs`, `app/src/pages/settings/console/mod.rs` (the Watch group and its dispatch lines; upstream split the file into `console/`) | Collection `Space::Watch`, console space item, the Watch Play action and Settings → Watch's own sections. A game link opened while Watch is on screen reads the game from the library, and console mode left from Watch is kept in the games' state, which the app starts from | active |
 | F-007 | `crates/data/src/library.rs` | `stremio` source label | active |
 | F-008 | `app/src/console/{themes,theme_rows}.rs`, `app/src/console/theme_rows/{host,commands}.rs`, `app/src/collection/console/{sources,customize,layouts/grid,layouts/mod,layouts/shelves,layouts/xbox,layouts/wheel,layouts/carousel,filters}.rs`, `app/src/pages/settings/{section,mod}.rs`, `app/src/pages/settings/console/mod.rs`, `app/src/fork/watch/{prefs,theme_rows}.rs`, `app/src/pages/settings/controls/mod.rs`, `app/src/collection/mod.rs`, `app/src/collection/load.rs` (a load is dropped when the space changed under it) | Watch theme preset, Watch settings registration, per-space prefs, editor lock, source/grid-filter helpers, filter panel and one-time migration of game-shaped Watch files; the controller's options are global, so they are read from and written to the Games prefs whatever space is on screen. `console/sources.rs` also draws the Watchlist/Favourites rails: a shelf entry matches its card by id and kind, not by the snapshot's provider, which is provenance (`docs/WATCH-TITLES.md` P4). `layouts/grid.rs` also carries the Watch grid's sort chip labels (`Popular`, `A–Z`, `Newest`, `Last played`), and the three Watch fields of `Filters` (`kind`, `genre`, `provider`); My list (source `shelf`, `app/src/fork/watch/my_list.rs`) is a grid whose `list` field picks the watchlist, the favourites or what was watched, `layouts/mod.rs` opens it from the home's row and gives Watch its own empty page, and `layouts/shelves.rs` counts titles there, not games; Watch has a theme of its own, **Hearthdeck** (upstream's base under our name), which the picker lists first and the one reset goes back to (`prefs::{own_theme, built_in, reset}`). **The pages are the person's, not the theme's** (`app/src/fork/watch/pages.rs`): which there are, their order, layouts and My list's lists live in `console-watch.json` beside the theme, whose `tabs` are written from them (`themes::update_for`, `prefs::load`); the Customize panel opens on "This page" and "Pages" in Watch (`console/watch_pages.rs`), where the home's rows (`homeRails`) are also turned on, moved and added. A built-in theme is kept as it was when taken, so what upstream changes in it later arrives except where the person changed it (`prefs::follow_the_theme`). The order is the one `app/src/fork/watch/filters.rs` applies. The Filters panel itself is upstream's: `filters.rs` draws the shared scaffold (header, count, body, scroll state and focus reveal) for both spaces and `watch_panel.rs` supplies only Watch's rows.. On the Watch home a layout with a main row (Cinema, Xbox, Dashboard, Spotlight) puts the page's first row there under its name (`home_lead_title`) and leaves it out below (`home_lead`): upstream's main row is the last played, which here lists what was finished | active |
-| F-009 | `.github/workflows/{release,flatpak,windows-packages}.yml` | upstream release workflows guarded to the upstream repository | active |
+| F-009 | `.github/workflows/{release,flatpak,windows-packages,release-cache,cache-cleanup}.yml` | upstream release and cache workflows guarded to the upstream repository | active |
 | F-010 | `app/src/collection/{actions,game_actions,render_focus,grid_drawer}.rs`, `app/src/collection/focus/mod.rs`, `app/src/collection/console/{mod.rs,game/mod.rs,layouts/spotlight/mod.rs}` | Native Watch playback: the stream list and Play action on both detail surfaces | active |
 | F-011 | `docs/ARCHITECTURE.md` | the watch crate map (the fork-owned watch crates are absent upstream) | active |
 | F-012 | `app/src/collection/console/mod.rs`, `app/src/collection/console/game/mod.rs`, `app/src/collection/console/layouts/spotlight/mod.rs`, `app/src/collection/hltb_ui.rs`, `app/src/console/mod.rs`, `app/src/console/input.rs`, `app/src/console/kit.rs`, `app/src/console/sound.rs`, `app/src/console/input/gilrs_pads.rs`, `app/src/console/input/sdl_pads.rs` | a fork-owned film page for Watch titles — `console/watch_page` is an addition in the containment list, not a deviation — reached through one dispatch seam: the seven questions the shell asks, no HowLongToBeat lookups for a film, and the **L3 / R3** stick clicks its trailer and watch-later presses use, carried by every input backend (the SDL buttons themselves are upstream's since it added them for the overlay; `crates/platform` is no longer edited for them). Upstream's detail-page layouts are never edited for the page: `docs/WATCH-PAGE.md` is the design and the tests in `app/src/fork/seams.rs` enforce it | active |
 | F-014 | `app/src/collection/store_media/mod.rs` (`sync_store_media`) | no store media and no Steam lookup by name for a Watch title: a film has no store page, and its name would otherwise be searched on Steam as a game title | active |
-| F-015 | `crates/data/src/console_theme/mod.rs` (`MAX_TABS`), `app/src/console/theme_rows/tests.rs` (the tab-limit test and the theme-take assertions) | at most **six** tabs (LB / RB) instead of four: the Watch space's home, movies, series and shelf fill four on their own and a theme brings its own, so four left no room to add one | active |
+| F-015 | none since 2027-01-01 (was `MAX_TABS`) | at most six tabs instead of four. Upstream dropped the limit, so a theme and the Watch space have as many as they want | **retired** |
 | F-018 | `.github/workflows/fork-release.yml` (the build step's `env`) | the release build carries the fork's application credentials — TMDB's API key from the `TMDB_API_KEY` secret (`HEARTHDECK_TMDB_API_KEY`) and Simkl's client id from `SIMKL_CLIENT_ID` (`HEARTHDECK_SIMKL_CLIENT_ID`) — because neither provider has an anonymous login and both authenticate the *application* | active |
 | F-017 | `crates/backup/src/catalog.rs` (one rule in `classify_config`) | Watch's provider credentials (`<provider>-auth.json`) are `Part::Logins` instead of `Settings`: a backup may exclude them, and the cloud sync never uploads logins. Watch's history, shelves and settings stay `Settings`, so a restore keeps them | active |
 | F-016 | `app/src/console/theme_rows/{,commands,host}.rs`, `app/src/console/themes.rs`, `app/src/collection/console/{mod,sources}.rs`, `app/src/collection/console/layouts/{cinema,carousel,dashboard,grid,xbox,spotlight}`, `app/src/collection/console/{hero.rs,game/{mod,hero,sheet,tabs}.rs}`, `app/src/pages/settings/{console_mode/{editors.rs,preview/layouts.rs},controls/mod.rs}`, `crates/i18n/locales/*` | themes are **presented per space**: `space_theme::validate` runs on every load and change (removes only what a space cannot draw) and `present` runs when a theme is taken (adds the tabs and rails Watch needs, never renames, and keeps one tab of everything — a preset's second one is the games' Library grid, which does not follow it into Watch). Watch edits its own tabs, shelves and hero — the sources, shelf kinds and hero lines are the space's — and the desktop editor only ever writes the Games prefs (`File: app/src/console/theme_rows/host.rs`, `ThemeState::new`) | active |
@@ -574,6 +574,33 @@ date, upstream commit, files, and resolution.
   Steam games started outside the app, launchers that start a game again). One file
   conflicted, `crates/launch/src/runtime/process.rs`: upstream's side; the fork's was
   only the rename inside a `tr!`, which happens at runtime (F-005).
+
+- **2027-01-01, upstream `25d379039`** (326 commits: v2.6.0 and what followed it. Console:
+  Worlds, shelves of each tab's own, whole covers, series in release order, the audio
+  output button, captures. "What's new" with every release, play time of games started
+  elsewhere, the Steam Web API). Forty-five files conflicted:
+  - `app/src/collection/console/sources.rs`: a `Shelf` holds all its games and a limit
+    (`all`, `limit`), for upstream's "View all". Our rows are whole lists, so they have no
+    limit. `cached_shelves` and `console_shelves` take the tab; the lead (`home_lead`) and the
+    drawn order (F-024) are as before.
+  - `app/src/collection/console/{filters,mod}.rs`: upstream's scoped grid, search and series
+    switch for games; My list, the video search and Watch's results grid keep their branches.
+    `show_like` went: upstream's "View all" does it.
+  - `app/src/collection/console/layouts/*.rs`: `DrawnOrder` and `FocusAnchor` (F-024) stay
+    around upstream's `browse_keys`. Its `sorted_position` holds the focus through a new
+    sort, not through a reload, so it does not replace them.
+  - `crates/data/src/console_theme/mod.rs`: upstream's, without `MAX_TABS`: **F-015 is retired**.
+    `app/src/fork/watch/{space_theme,pages}.rs` no longer count tabs.
+  - `app/src/fork/watch/space_theme.rs`: a tab's own shelves pass the same test as the theme's
+    (none in Watch, where Settings has the home's rows), and Worlds, which picks a system or a
+    genre of games, is a layout of Games only (`layouts_in`).
+  - `app/src/console/themes.rs`: the audio output button is one setting for every space, kept
+    with Games' like the controller's (F-008).
+  - `app/src/dialogs/whats_new.rs`: gone; upstream's folder replaces it and reads this fork's
+    releases (`RELEASES_API`, F-001).
+  - `.github/workflows/{release-cache,cache-cleanup}.yml`: new, with the repository guard (F-009).
+  - `crates/i18n`: Ukrainian is one more of upstream's files (F-020).
+  - `README.md`: ours. The rest: upstream's side beside the fork's name or branch.
 
 ## Releases
 

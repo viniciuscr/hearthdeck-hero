@@ -20,7 +20,7 @@ fn windows_file_name(argv0: &str) -> Option<String> {
 }
 
 /// Whether `argv0` runs scripts: an editor with one open does not.
-fn is_interpreter(argv0: &str) -> bool {
+pub(crate) fn is_interpreter(argv0: &str) -> bool {
     let name = argv0.rsplit('/').next().unwrap_or_default().trim_start_matches('-');
     let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     ["sh", "bash", "dash", "zsh", "ksh", "fish", "python", "perl", "ruby", "lua", "node", "java", "mono"].contains(&name)
@@ -401,6 +401,21 @@ impl Procs for SystemProcs {
             }
         }
         out
+    }
+
+    fn native_running(&self, name: &str) -> bool {
+        // Not `comm`: it keeps 15 characters, and is a wrapped program's own.
+        let called = |path: &std::path::Path| path.file_name().is_some_and(|n| crate::epic_launcher::is_named(&n.to_string_lossy(), name));
+        let Ok(rd) = std::fs::read_dir("/proc") else { return false };
+        rd.flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok()).any(|pid| {
+            let started = || {
+                let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+                let argv0 = String::from_utf8_lossy(cmdline.split(|b| *b == 0).next()?).into_owned();
+                Some(called(std::path::Path::new(&argv0)))
+            };
+            let file = || std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| called(&exe));
+            (started() == Some(true) || file()) && self.is_alive(pid)
+        })
     }
 
     fn env_var(&self, pid: u32, name: &str) -> Option<String> {

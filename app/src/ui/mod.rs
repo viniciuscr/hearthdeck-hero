@@ -12,17 +12,20 @@ pub mod glass;
 pub mod heading;
 pub mod hidden_parts;
 pub mod hui;
+pub mod input_widget;
 pub mod lsfg;
 pub mod ludusavi;
 pub mod release_notes;
 pub mod replaced_pages;
 mod scrollbar;
+pub mod slider;
 pub mod video;
 mod window_area;
 pub mod window_controls;
 
-pub use scrollbar::{scroll_of, scrollbar_draggable, with_scrollbar, NoDragView, SHEET_BAR_INSET};
-pub use window_area::{content_bounds, content_size};
+pub use scrollbar::{horizontal_scrollbar, scroll_of, scrollbar_draggable, with_scrollbar, NoDragView, SHEET_BAR_INSET};
+pub use window_area::{content_bounds, content_size, init_window_chrome};
+pub(crate) use window_area::{input_context_menu_open, InputContextMenuOverlay};
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -106,7 +109,7 @@ pub fn round_button(id: impl Into<ElementId>, ic: Icon, diameter: f32, bg_alpha:
         .items_center()
         .justify_center()
         .size(px(diameter))
-        .rounded_full()
+        .map(theme::control_corners)
         .cursor_pointer()
         .bg(theme::round_fill(bg_alpha))
         .hover(|s| s.bg(theme::round_fill_hover()))

@@ -5,7 +5,8 @@ use std::time::Instant;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::hltb::WikiCache;
-use heronite_data::{AppPaths, DataPaths, Library};
+use heronite_data::protondb::ProtonDbRatings;
+use heronite_data::{AppPaths, DataPaths, GroupBy, Library, SortMode};
 use heronite_i18n::tr;
 
 use super::{stage, CollectionView, Space};
@@ -72,7 +73,12 @@ pub fn preload_library(cx: &App) {
     let saved = heronite_data::ui_state::UiState::load(&app_paths).show_hidden;
     let include_hidden = crate::services::hidden_lock::shown(saved, &app_paths);
     let (paths, app, cache) = (data_paths.clone(), app_paths.clone(), app_paths.cache);
-    let task = cx.background_spawn(async move { load_all(&paths, &app, &cache, include_hidden, Space::Games) });
+    let task = cx.background_spawn(async move {
+        if let Err(e) = heronite_steam::library::migrate_store_copies(&paths) {
+            log::warn!("restoring Steam copies from the library cache: {e:#}");
+        }
+        load_all(&paths, &app, &cache, include_hidden, Space::Games)
+    });
     PRELOAD.with(|p| *p.borrow_mut() = Some(Preload { root: data_paths.root, include_hidden, task }));
 }
 
@@ -174,6 +180,37 @@ impl CollectionView {
         cx.notify();
     }
 
+    pub(super) fn protondb_library_on(&self) -> bool {
+        self.lib.as_ref().is_some_and(|lib| heronite_data::source_prefs::protondb_library_on(&lib.settings.metadata))
+    }
+
+    pub(super) fn reload_protondb(&mut self, cx: &mut Context<Self>) {
+        let ratings = ProtonDbRatings::load(&self.data_paths, self.protondb_library_on());
+        if self.game_extras.protondb != ratings {
+            Arc::make_mut(&mut self.game_extras).protondb = ratings;
+            self.refresh_groups();
+            cx.notify();
+        }
+    }
+
+    /// Drop inactive controls from the current view, leaving saved presets intact.
+    pub(super) fn prune_protondb_view(&mut self) -> bool {
+        if self.protondb_library_on() {
+            return false;
+        }
+        let mut changed = !self.ui.protondb.is_empty();
+        self.ui.protondb.clear();
+        if self.ui.sort == SortMode::ProtonDb {
+            self.ui.sort = SortMode::Title;
+            changed = true;
+        }
+        if self.ui.group_by == GroupBy::ProtonDb {
+            self.ui.group_by = GroupBy::Status;
+            changed = true;
+        }
+        changed
+    }
+
     fn apply_loaded(&mut self, l: Loaded, cx: &mut Context<Self>) {
         let first = self.lib.is_none();
         // The person's shelf is not part of the library: read it with it, and let
@@ -202,6 +239,14 @@ impl CollectionView {
         self.wiki = Arc::new(l.wiki);
         self.categories = l.categories;
         self.smart_groups = l.smart_groups;
+        // A store can correct the selected game's system without changing
+        // its key. Drop cached PC facts such as "Native" on Linux.
+        if let Some(key) = self.facts.key() {
+            let key: &str = key;
+            if self.game_extras.system_ids.get(key) != l.extras.system_ids.get(key) {
+                self.facts.forget();
+            }
+        }
         self.game_extras = Arc::new(l.extras);
         self.user_actions = l.actions;
         self.ask_on_play = l.ask_on_play;
@@ -226,6 +271,9 @@ impl CollectionView {
         // Sunshine's list follows the installed games (when that is on).
         crate::services::sunshine::library_loaded(&lib, cx);
         self.lib = Some(lib);
+        if self.prune_protondb_view() {
+            self.save_ui();
+        }
         self.settings_loaded();
         // A page's rails were kept and this is the load that brings them in.
         self.watch_rails_reloaded();

@@ -3,14 +3,15 @@ use std::sync::Arc;
 
 use gpui_kit::*;
 use heronite_data::collection::{search_score, FacetKind};
-use heronite_data::organize::{title_order, Organize};
+use heronite_data::console_theme::SORT_SERIES_RELEASE;
+use heronite_data::organize::{sort_series_release, title_order, Organize};
 use heronite_data::text::{facet_key, locale_cmp};
 use heronite_data::{CollectionGame, Library};
 use heronite_i18n::tr;
 
 use super::super::CollectionView;
 use super::layouts::{category_options, status_options, Filters, SORT};
-use super::sources::keys;
+use super::sources::{has_genre, keys};
 use crate::collection::view_filters::category_label;
 use crate::console::picker::{Choice, Picked, Picker};
 use crate::icons::Icon;
@@ -127,8 +128,26 @@ fn sort_games(games: &mut [&CollectionGame], sort: usize, org: &Organize) {
             // Stable: the same day stays A–Z.
             games.sort_by_cached_key(|g| std::cmp::Reverse(org.added(g)));
         }
+        SORT_SERIES_RELEASE => sort_series_release(games, org),
         _ => games.sort_by(|a, b| title_order(a, b)),
     }
+}
+
+/// Order the filtered copies, preserving a shelf's own order until another
+/// sort is chosen. Search relevance takes precedence over either order.
+fn ordered_keys(mut games: Vec<&CollectionGame>, f: &Filters, org: &Organize, search: &str) -> Vec<SharedString> {
+    if f.shelf_sort() != Some(f.sort) {
+        sort_games(&mut games, f.sort, org);
+    }
+    let tokens = search_tokens(search);
+    if !tokens.is_empty() {
+        // Same search as the desktop Collection; stable, so the sort orders ties.
+        let tokens: Vec<&str> = tokens.iter().map(String::as_str).collect();
+        let mut scored: Vec<(i32, &CollectionGame)> = games.into_iter().filter_map(|g| search_score(g, &tokens).map(|s| (s, g))).collect();
+        scored.sort_by_key(|s| std::cmp::Reverse(s.0));
+        games = scored.into_iter().map(|(_, g)| g).collect();
+    }
+    keys(games)
 }
 
 /// The stores, systems or genres of `games`, A–Z, each once (as first spelt).
@@ -158,15 +177,17 @@ struct Named<'f> {
     store: Option<String>,
     genre: Option<String>,
     system: Option<&'f str>,
+    shelf: Option<(Pick, &'f str)>,
 }
 
 impl<'f> Named<'f> {
     fn new(f: &'f Filters, check: Check) -> Self {
-        let on = |p: Pick| check.on(Some(p));
+        let on = |p: Pick| check.on(Some(p)) && f.shelf_pick != Some(p);
         Self {
             store: f.store.as_deref().filter(|_| on(Pick::Store)).map(facet_key),
             genre: f.genre.as_deref().filter(|_| on(Pick::Genre)).map(facet_key),
             system: f.system.as_deref().filter(|_| on(Pick::System)),
+            shelf: f.shelf_pick.filter(|&p| check.on(Some(p))).and_then(|p| Some((p, p.named(f)?))),
         }
     }
 
@@ -174,18 +195,30 @@ impl<'f> Named<'f> {
         let has = |kind: FacetKind, key: &Option<String>| {
             key.as_ref().is_none_or(|k| g.facets[kind.index()].iter().any(|i| i.key.as_ref() == k.as_str()))
         };
-        has(FacetKind::Store, &self.store) && has(FacetKind::Genre, &self.genre) && self.system.is_none_or(|s| org.platform(g) == s)
+        let shelf = match self.shelf {
+            Some((Pick::Store, name)) => g.source_label == name,
+            Some((Pick::Genre, name)) => has_genre(g, name),
+            _ => true,
+        };
+        shelf
+            && has(FacetKind::Store, &self.store)
+            && has(FacetKind::Genre, &self.genre)
+            && self.system.is_none_or(|s| org.platform(g) == s)
     }
 }
 
 impl CollectionView {
-    pub(super) fn pick_values(&self, pick: Pick, source: &str) -> Vec<SharedString> {
+    pub(super) fn pick_values(&self, pick: Pick, source: &str, f: &Filters) -> Vec<SharedString> {
         let Some(lib) = self.lib.as_ref() else { return Vec::new() };
         let any = |text: &'static str, names: Arc<Vec<String>>| -> Vec<SharedString> {
             std::iter::once(SharedString::from(text)).chain(names.iter().map(|n| SharedString::from(n.clone()))).collect()
         };
         match pick {
-            Pick::Sort => SORT.iter().map(|s| SharedString::from(heronite_i18n::tr(s))).collect(),
+            Pick::Sort => SORT
+                .iter()
+                .map(|s| SharedString::from(heronite_i18n::tr(s)))
+                .chain((f.shelf_sort() == Some(SORT.len())).then(|| SharedString::from(tr!("Default order"))))
+                .collect(),
             Pick::Status => status_options(lib),
             Pick::Category => category_options(&self.categories)
                 .into_iter()
@@ -195,6 +228,23 @@ impl CollectionView {
                 })
                 .chain(self.smart_groups.groups.iter().map(|g| SharedString::from(g.name.clone())))
                 .collect(),
+            Pick::Store | Pick::Genre if f.shelf_pick == Some(pick) => {
+                let names = self.cached_values(format!("shelf:{pick:?}:{source}"), || {
+                    let games = self.console_copies(source);
+                    let names: BTreeSet<&str> = if pick == Pick::Store {
+                        games.iter().map(|g| g.source_label).collect()
+                    } else {
+                        games
+                            .iter()
+                            .filter_map(|g| g.metadata.as_ref())
+                            .flat_map(|m| m.genres.iter().map(String::as_str))
+                            .filter(|g| !g.trim().is_empty())
+                            .collect()
+                    };
+                    names.into_iter().map(str::to_owned).collect()
+                });
+                any(if pick == Pick::Store { tr!("Any store") } else { tr!("Any genre") }, names)
+            }
             Pick::Store => any(tr!("Any store"), self.named_values(pick, source)),
             Pick::System => any(tr!("Any system"), self.named_values(pick, source)),
             Pick::Genre => any(tr!("Any genre"), self.named_values(pick, source)),
@@ -249,18 +299,8 @@ impl CollectionView {
     }
 
     pub(crate) fn filtered_keys(&self, f: &Filters, games: &[Arc<CollectionGame>], lib: &Library) -> Vec<SharedString> {
-        let mut games = self.passing(f, Check::All, games.iter().map(|g| g.as_ref()), lib);
-        sort_games(&mut games, f.sort, &self.organize());
-        let tokens = search_tokens(&self.console.search);
-        if !tokens.is_empty() {
-            // Same search as the desktop Collection; stable, so the sort orders ties.
-            let tokens: Vec<&str> = tokens.iter().map(String::as_str).collect();
-            let mut scored: Vec<(i32, &CollectionGame)> =
-                games.into_iter().filter_map(|g| search_score(g, &tokens).map(|s| (s, g))).collect();
-            scored.sort_by_key(|s| std::cmp::Reverse(s.0));
-            games = scored.into_iter().map(|(_, g)| g).collect();
-        }
-        keys(games)
+        let games = self.passing(f, Check::All, games.iter().map(|g| g.as_ref()), lib);
+        ordered_keys(games, f, &self.organize(), &self.console.search)
     }
 
     fn passing<'g>(
@@ -276,7 +316,7 @@ impl CollectionView {
         let category: BTreeSet<String> =
             category_options(&self.categories).get(f.category).cloned().flatten().filter(|_| on(Pick::Category)).into_iter().collect();
         let group = f.group.checked_sub(1).and_then(|i| self.smart_groups.groups.get(i)).filter(|_| on(Pick::Category));
-        let facts = self.group_facts(&lib.statuses);
+        let members = group.map(|g| self.group_members(g));
         let org = self.organize();
         let named = Named::new(f, check);
         games
@@ -291,7 +331,7 @@ impl CollectionView {
             .filter(|g| !basic || !f.favourites || g.favourite)
             .filter(|g| status.is_none_or(|s| g.status_id == s))
             .filter(|g| self.categories.matches(&category, &g.runner, &g.app_name))
-            .filter(|g| group.is_none_or(|group| group.matches(g, &facts)))
+            .filter(|g| members.as_ref().is_none_or(|keys| keys.contains(&g.key)))
             .filter(|g| named.passes(g, &org))
             .collect()
     }
@@ -333,9 +373,9 @@ impl CollectionView {
     ) {
         let Some(lib) = self.lib.clone() else { return };
         let f = self.tab_nav(target).grid.filters.clone();
-        let values = self.pick_values(pick, source);
+        let values = self.pick_values(pick, source, &f);
         let current = self.pick_index(pick, &f, &values);
-        let counts = self.pick_counts(pick, &f, &values, &self.console_copies(source), &lib);
+        let counts = self.pick_counts(pick, &f, &values, &self.grid_copies(target, source, &f, true), &lib);
         let choices = values
             .iter()
             .enumerate()
@@ -357,7 +397,7 @@ impl CollectionView {
     }
 
     pub(super) fn step_pick(&self, pick: Pick, f: &mut Filters, source: &str, dir: isize) {
-        let values = self.pick_values(pick, source);
+        let values = self.pick_values(pick, source, f);
         let i = self.pick_index(pick, f, &values);
         // A name the games no longer have reads as "any": ◀ clears it.
         if i == 0 && dir < 0 && pick.named(f).is_some() {
@@ -380,7 +420,7 @@ mod tests {
     use heronite_data::organize::{GameExtras, Organize};
     use heronite_data::{CollectionGame, DataPaths, Library};
 
-    use super::{names_of, sort_games, Check, Filters, Named, Pick};
+    use super::{names_of, ordered_keys, sort_games, Check, Filters, Named, Pick, SORT, SORT_SERIES_RELEASE};
 
     fn library() -> Library {
         let dir = tempfile::tempdir().unwrap();
@@ -392,9 +432,9 @@ mod tests {
         w(
             paths.sideload_library(),
             r#"{"games":[
-              {"runner":"sideload","app_name":"alpha","title":"Alpha","install":{"platform":"linux"}},
+              {"runner":"sideload","app_name":"alpha","title":"Alpha","install":{"platform":"linux"},"extra":{"releaseDate":"1999"}},
               {"runner":"sideload","app_name":"beta","title":"Beta","install":{}},
-              {"runner":"sideload","app_name":"gamma","title":"Gamma","install":{}}]}"#,
+              {"runner":"sideload","app_name":"gamma","title":"Gamma","install":{},"extra":{"releaseDate":"2001"}}]}"#,
         );
         w(
             paths.legendary_library(),
@@ -403,8 +443,9 @@ mod tests {
         w(
             paths.metadata(),
             r#"{"games":{
-              "sideload:alpha":{"appName":"alpha","runner":"sideload","genres":["Action","Puzzle"]},
-              "legendary:delta":{"appName":"delta","runner":"legendary","genres":["action"]}}}"#,
+              "sideload:alpha":{"appName":"alpha","runner":"sideload","genres":["Action","Puzzle"],"series":"Orbit","releaseDate":"2002"},
+              "sideload:gamma":{"appName":"gamma","runner":"sideload","series":"Orbit"},
+              "legendary:delta":{"appName":"delta","runner":"legendary","genres":["action"],"series":"Orbit","releaseDate":"2000"}}}"#,
         );
         Library::load(&paths).unwrap()
     }
@@ -455,6 +496,22 @@ mod tests {
         assert_eq!(passing(&both, Check::All), Vec::<String>::new());
         assert_eq!(passing(&both, Check::AllBut(Pick::Store)), ["Alpha"]);
         assert_eq!(passing(&both, Check::Only(Pick::Genre)), ["Alpha"]);
+    }
+
+    #[test]
+    fn a_shelf_uses_the_source_name_even_if_the_store_or_genre_facet_differs() {
+        let lib = library();
+        let org = Organize::default();
+        let epic = lib.get("legendary_delta").unwrap();
+        let mut f = Filters { store: Some("Epic".into()), shelf_pick: Some(Pick::Store), ..Default::default() };
+        assert!(Named::new(&f, Check::All).passes(epic, &org));
+        let local = lib.get("sideload_alpha").unwrap();
+        assert!(!Named::new(&f, Check::All).passes(local, &org));
+        assert!(Named::new(&f, Check::AllBut(Pick::Store)).passes(local, &org));
+        f = Filters { genre: Some("Action".into()), shelf_pick: Some(Pick::Genre), ..Default::default() };
+        assert!(!Named::new(&f, Check::All).passes(epic, &org));
+        f.shelf_pick = None;
+        assert!(Named::new(&f, Check::All).passes(epic, &org));
     }
 
     #[test]
@@ -557,6 +614,32 @@ mod tests {
             } else {
                 assert_eq!(smart, console, "smart category {name}");
             }
+        }
+    }
+
+    #[test]
+    fn series_sort_respects_the_current_shelf_and_its_default_order() {
+        let lib = library();
+        let extras = extras();
+        let org = Organize { extras: Some(&extras), ..Default::default() };
+        let mut f = Filters { sort: SORT_SERIES_RELEASE, ..Default::default() };
+        let games = || lib.games.iter().map(|g| g.as_ref()).collect();
+        // Alpha's saved date overrides its store date. Gamma has only a store date.
+        assert_eq!(ordered_keys(games(), &f, &org, ""), ["sideload_beta", "legendary_delta", "sideload_gamma", "sideload_alpha"]);
+        assert_eq!(ordered_keys(games(), &f, &org, "a")[0], "sideload_alpha");
+
+        // View all keeps a computed or published order, with no Beta on this shelf.
+        let keys = ["sideload_gamma", "sideload_alpha", "legendary_delta"];
+        let shelf = || keys.iter().map(|k| lib.get(k).unwrap().as_ref()).collect();
+        for kind in ["random", "ext:demo.list"] {
+            f.shelf = Some((kind.into(), "Picks".into()));
+            f.sort = f.shelf_sort().unwrap();
+            assert_eq!(f.sort, SORT.len());
+            assert_eq!(ordered_keys(shelf(), &f, &org, ""), keys);
+            f.sort = SORT_SERIES_RELEASE;
+            assert_eq!(ordered_keys(shelf(), &f, &org, ""), ["legendary_delta", "sideload_gamma", "sideload_alpha"]);
+            f.sort = f.shelf_sort().unwrap();
+            assert_eq!(ordered_keys(shelf(), &f, &org, ""), keys);
         }
     }
 

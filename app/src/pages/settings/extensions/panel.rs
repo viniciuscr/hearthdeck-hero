@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use heronite_data::ui_state::{ExtSlotPrefs, UiState};
@@ -853,6 +853,10 @@ impl ExtensionSettingsPanel {
                 self.ext_slots.remove(slot);
             }
         }
+        self.save_slot_preferences(cx);
+    }
+
+    pub(super) fn save_slot_preferences(&self, cx: &mut Context<Self>) {
         let slots = self.ext_slots.clone();
         crate::ui::hui::slots::set_prefs(slots.clone());
         let app_paths = self.app_paths.clone();

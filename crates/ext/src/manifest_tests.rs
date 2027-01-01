@@ -28,6 +28,21 @@ main = "main.js"
 "#;
 
 #[test]
+fn only_explicit_library_workflows_can_be_replaced_once() {
+    let command =
+        |id: &str, target: &str| format!("\n[[contributes.commands]]\nid = \"{id}\"\nlabel = \"Import\"\nreplaces = \"{target}\"\n");
+    for (target, _) in heronite_package::desktop_action::DesktopAction::REPLACEABLE {
+        let entry = command("start", target);
+        let m = parse(&format!("{MINIMAL}{entry}")).unwrap();
+        assert_eq!(m.contributes.commands[0].replaced().unwrap().workflow().unwrap().0, *target);
+        assert_refused(&format!("{MINIMAL}{entry}{}", command("again", target)), "contributes.commands.replaces");
+    }
+    for target in ["app.palette", "settings.extensions", "library.search", "game.settings", "game.play", "nav.settings", "exec", "*"] {
+        assert_refused(&format!("{MINIMAL}{}", command("bad", target)), "replaces must name");
+    }
+}
+
+#[test]
 fn unknown_permissions_are_refused() {
     for extra in [
         "[permissions]\ncamera = true",
@@ -192,6 +207,49 @@ fn unknown_contributions_and_keys_are_refused() {
     }
     assert_refused(&with(MINIMAL, "[contributes]\nwidgets = [{ id = \"w\", targets = [\"lockscreen\"] }]"), "unknown variant");
     assert_refused(&with(MINIMAL, "[platforms]\nos = [\"macos\"]"), "unknown variant");
+}
+
+#[test]
+fn desktop_bars_require_live_surfaces_and_unique_targets() {
+    let widget = r#"[[contributes.widgets]]
+id = "tools"
+surface = "controls"
+targets = ["toolbar", "footer", "focus"]"#;
+    let m = parse(&with(MINIMAL, widget)).unwrap();
+    let targets = &m.contributes.widgets[0].targets;
+    assert_eq!(targets, &[WidgetTarget::Toolbar, WidgetTarget::Footer, WidgetTarget::Focus]);
+    for target in targets {
+        assert_eq!(serde_json::to_value(target).unwrap(), target.text());
+    }
+    assert_refused(&with(MINIMAL, &widget.replace("surface = \"controls\"\n", "")), "surface is required");
+    assert_refused(&with(MINIMAL, &widget.replace("toolbar", "footer")), "\"footer\" is given twice");
+    assert!(parse(&with(MINIMAL, "[[contributes.widgets]]\nid = \"facts\"\ntargets = [\"focus\"]")).is_ok());
+}
+
+#[test]
+fn replacement_panels_are_live_unambiguous_and_limited_to_information() {
+    let widget = r#"[[contributes.widgets]]
+id = "reading"
+targets = ["focus", "drawer"]
+surface = "reading"
+replaces = "game.overview""#;
+    for panel in Widget::REPLACEABLE {
+        let m = parse(&with(MINIMAL, &widget.replace("game.overview", panel.id()))).unwrap();
+        assert_eq!(m.contributes.widgets[0].replaced(), Some(panel));
+    }
+    for id in ["action.play", "game.play", "game.action_buttons", "game.rating", "settings", "ext:other.panel", "overview", ""] {
+        assert_refused(&with(MINIMAL, &widget.replace("game.overview", id)), "replaces must name one");
+    }
+    for target in ["console", "shell", "toolbar", "footer"] {
+        assert_refused(&with(MINIMAL, &widget.replace("drawer", target)), "only for focus and drawer");
+    }
+    assert_refused(&with(MINIMAL, &widget.replace("surface = \"reading\"\n", "")), "needs a live surface");
+    assert_refused(&with(MINIMAL, &format!("{widget}\ndefault_anchor = \"after:game.details\"")), "cannot be combined");
+    assert_refused(&with(MINIMAL, &format!("{widget}\n[[contributes.hide]]\ntarget = \"game.overview\"")), "cannot also hide");
+    let second = widget.replace("reading", "summary").replace("\"focus\", ", "");
+    assert_refused(&with(MINIMAL, &format!("{widget}\n{second}")), "on drawer");
+    let focus = widget.replace(", \"drawer\"", "");
+    assert!(parse(&with(MINIMAL, &format!("{focus}\n{second}"))).is_ok());
 }
 
 #[test]
@@ -472,7 +530,9 @@ fn keybindings_run_its_own_commands_and_are_kept_in_one_order() {
     assert_refused(&keys(&["key = \"ctrl+alt\""]), "\"ctrl+alt\" has no key");
     // One of Heronite's own shortcuts still loads (it never fires): a later
     // release that takes a key must not stop an installed extension.
-    for own in ["ctrl+k", "ctrl+3", "ctrl+f", "ctrl+a", "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z", "ctrl+y", "shift+ctrl+z", "alt+f4"] {
+    for own in
+        ["ctrl+k", "ctrl+l", "ctrl+3", "ctrl+f", "ctrl+a", "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z", "ctrl+y", "shift+ctrl+z", "alt+f4"]
+    {
         let m = parse(&keys(&[&format!("key = \"{own}\"")])).unwrap();
         assert!(crate::keybinding::reserved(&m.contributes.keybindings[0].key).is_some(), "{own}");
     }

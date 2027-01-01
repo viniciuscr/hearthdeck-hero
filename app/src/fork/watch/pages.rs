@@ -11,13 +11,14 @@
 //! The home's rows are not here: `homeRails` in the Watch settings holds them,
 //! because the library's refresh asks the sources for them ([`Rails`]).
 
-use heronite_data::console_theme::{ConsolePrefs, Layout, TabSpec, MAX_TABS};
+use heronite_data::console_theme::{ConsolePrefs, Layout, TabSpec};
 use heronite_i18n::tr;
 use heronite_watch::settings::{CONTINUE_RAIL, LIST_RAIL};
 use serde_json::{json, Value as Json};
 
 use super::my_list::{List, SOURCE as MY_LIST};
-use super::space_theme::made_for;
+use super::space_theme::{layouts_in, made_for};
+use crate::collection::Space;
 use crate::console::list::{Row, Value};
 use crate::console::theme_rows::{layout_name, Arg, Command, Ctx};
 use crate::icons::Icon;
@@ -102,7 +103,12 @@ fn keep_lists(prefs: &mut ConsolePrefs, lists: &[Listed]) {
 /// was made for.
 fn theme_layout(prefs: &ConsolePrefs, source: &str) -> Layout {
     let given = prefs.extra.get(THEME_LAYOUTS).and_then(|layouts| layouts.get(source)?.as_str().and_then(Layout::parse));
-    given.filter(|layout| !was_our_default(source, *layout)).unwrap_or_else(|| made_for(source))
+    given.filter(|layout| layouts().any(|ours| ours == *layout) && !was_our_default(source, *layout)).unwrap_or_else(|| made_for(source))
+}
+
+/// The layouts a page can have.
+fn layouts() -> impl Iterator<Item = Layout> {
+    layouts_in(Space::Watch).iter().copied()
 }
 
 /// Whether `layout` is what the page was by default once (My list a grid; the
@@ -157,7 +163,6 @@ pub fn compose(prefs: &mut ConsolePrefs) {
     prefs.theme.tabs = pages
         .iter()
         .filter(|page| page.on)
-        .take(MAX_TABS)
         .map(|page| TabSpec::new(&page.label(), page.layout.unwrap_or_else(|| theme_layout(prefs, &page.source)), &page.source))
         .collect();
     keep_pages(prefs, &pages);
@@ -374,9 +379,9 @@ pub fn page_rows(cx: &Ctx) -> Vec<Row> {
     let pages = read(cx.prefs);
     let Some(page) = pages.iter().find(|page| page.source == panel.page) else { return Vec::new() };
     let theme = tr!("The theme's ({layout})", layout = tr(layout_name(theme_layout(cx.prefs, &page.source))));
-    let layouts = std::iter::once(theme).chain(Layout::ALL.iter().map(|layout| tr(layout_name(*layout)).to_owned()));
-    let at = page.layout.and_then(|layout| Layout::ALL.iter().position(|other| *other == layout)).map_or(0, |at| at + 1);
-    let mut rows = vec![Row::header(page.label()), Row::choice(LAYOUT, tr!("Layout"), layouts.map(Into::into).collect(), at)];
+    let names = std::iter::once(theme).chain(layouts().map(|layout| tr(layout_name(layout)).to_owned()));
+    let at = page.layout.and_then(|layout| layouts().position(|other| other == layout)).map_or(0, |at| at + 1);
+    let mut rows = vec![Row::header(page.label()), Row::choice(LAYOUT, tr!("Layout"), names.map(Into::into).collect(), at)];
     if page.source == HOME {
         rows.push(Row::header(tr!("Rows")));
         rows.extend(panel.rails.shown.iter().enumerate().map(|(i, rail)| Row::toggle(format!("{RAIL}{i}"), rail.title.clone(), rail.on)));
@@ -395,7 +400,6 @@ pub fn page_rows(cx: &Ctx) -> Vec<Row> {
 /// "Pages": which ones there are, and their order.
 pub fn pages_rows(cx: &Ctx) -> Vec<Row> {
     let pages = read(cx.prefs);
-    let full = pages.iter().filter(|page| page.on).count() >= MAX_TABS;
     pages
         .iter()
         .enumerate()
@@ -403,7 +407,6 @@ pub fn pages_rows(cx: &Ctx) -> Vec<Row> {
             let row = Row::toggle(format!("{PAGE}{i}"), page.label(), page.on);
             match (page.source.as_str(), page.on) {
                 (HOME, _) => row.desc(tr!("Always first.")).enabled(false),
-                (_, false) if full => row.enabled(false),
                 _ => row,
             }
         })
@@ -453,7 +456,7 @@ pub fn apply(prefs: &mut ConsolePrefs, cmd: &Command, panel: &Panel) -> bool {
     let mut pages = read(prefs);
     if let Some(page) = pages.iter_mut().find(|page| page.source == panel.page) {
         match &cmd.arg {
-            Arg::Value(Value::Choice { index, .. }) => page.layout = index.checked_sub(1).and_then(|at| Layout::ALL.get(at).copied()),
+            Arg::Value(Value::Choice { index, .. }) => page.layout = index.checked_sub(1).and_then(|at| layouts().nth(at)),
             Arg::Press => page.layout = None,
             _ => {}
         }
@@ -518,7 +521,7 @@ mod tests {
     #[test]
     fn a_layout_the_person_chose_outlives_the_theme_and_goes_with_a_reset() {
         let mut prefs = fresh();
-        let xbox = Layout::ALL.iter().position(|layout| *layout == Layout::Xbox).unwrap() + 1;
+        let xbox = layouts().position(|layout| layout == Layout::Xbox).unwrap() + 1;
         let choice = |index| Command::changed(LAYOUT, Value::Choice { options: Vec::new(), index });
         apply(&mut prefs, &choice(xbox), &on(HOME));
         take(&mut prefs, presets::cinema());
@@ -541,7 +544,7 @@ mod tests {
         prefs.extra.insert(THEME_LAYOUTS.into(), json!({ MY_LIST: "grid" }));
         compose(&mut prefs);
         assert_eq!(my_list(&prefs), Layout::Carousel);
-        let grid = Layout::ALL.iter().position(|layout| *layout == Layout::Grid).unwrap() + 1;
+        let grid = layouts().position(|layout| layout == Layout::Grid).unwrap() + 1;
         apply(&mut prefs, &Command::changed(LAYOUT, Value::Choice { options: Vec::new(), index: grid }), &on(MY_LIST));
         compose(&mut prefs);
         assert_eq!(my_list(&prefs), Layout::Grid);
@@ -560,7 +563,7 @@ mod tests {
         prefs.extra.insert(THEME_LAYOUTS.into(), looks.into());
         compose(&mut prefs);
         assert_eq!(layouts(&prefs), own);
-        let shelves = Layout::ALL.iter().position(|layout| *layout == Layout::Shelves).unwrap() + 1;
+        let shelves = layouts().position(|layout| layout == Layout::Shelves).unwrap() + 1;
         apply(&mut prefs, &Command::changed(LAYOUT, Value::Choice { options: Vec::new(), index: shelves }), &on("type:series"));
         compose(&mut prefs);
         assert_eq!(layouts(&prefs), [Layout::Grid, Layout::Shelves, Layout::Grid]);

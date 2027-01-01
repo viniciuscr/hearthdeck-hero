@@ -123,13 +123,22 @@ pub fn activate(id: &str, cx: &Ctx) -> Step {
         "theme.export" => return Step::Store(StoreOp::Export),
         "theme.import" => return Step::Store(StoreOp::Import),
         "theme.reset" | "tab.add" | crate::fork::watch::pages::RESET => return press(),
-        "shelf.add" => {
+        _ if matches!(shelves::parse(id), Some((_, "add"))) => {
             return Step::Pick { id: id.into(), title: tr!("Add a shelf").into(), rows: pick_rows(cx) };
         }
         "interface.accent_hex" => {
             return Step::Text { id: id.into(), title: tr!("Custom focus colour").into(), initial: p.theme.interface.accent.clone() };
         }
         _ => {}
+    }
+    if let Some((tab, item)) = shelves::parse(id) {
+        let rows = match tab {
+            Some(i) => p.theme.tabs.get(i).and_then(|t| t.shelves.as_deref()).unwrap_or_default(),
+            None => &p.theme.shelves,
+        };
+        if let Some(row) = item.parse::<usize>().ok().and_then(|i| rows.get(i)) {
+            return Step::Text { id: id.into(), title: tr!("Title").into(), initial: row.title.clone() };
+        }
     }
     if let Some(i) = tab_index(id, ".name") {
         return Step::Text {
@@ -156,11 +165,11 @@ pub fn activate(id: &str, cx: &Ctx) -> Step {
 
 /// Whether the row can be moved with X and ↑ ↓.
 pub fn movable(id: &str) -> bool {
-    flat_index(id, "shelf.").is_some() || flat_index(id, "menu.").is_some() || crate::fork::watch::pages::movable(id)
+    removable(id) || flat_index(id, "menu.").is_some() || crate::fork::watch::pages::movable(id)
 }
 
 pub fn removable(id: &str) -> bool {
-    flat_index(id, "shelf.").is_some()
+    shelves::parse(id).is_some_and(|(_, item)| item.parse::<usize>().is_ok())
 }
 
 /// Moves `v[i]` one place; gives its new index.
@@ -172,8 +181,8 @@ pub fn shift<T>(v: &mut [T], i: usize, dir: i32) -> Option<usize> {
     })
 }
 
-fn first_unused_layout(tabs: &[TabSpec]) -> Layout {
-    Layout::ALL.iter().copied().find(|l| tabs.iter().all(|t| t.layout != *l)).unwrap_or(Layout::Shelves)
+fn first_unused_layout(tabs: &[TabSpec], space: crate::collection::Space) -> Layout {
+    layouts_in(space).iter().copied().find(|l| tabs.iter().all(|t| t.layout != *l)).unwrap_or(Layout::Shelves)
 }
 
 /// Applies `cmd` to the prefs; whether anything changed.
@@ -238,10 +247,16 @@ fn apply(prefs: &mut ConsolePrefs, cmd: &Command, data: &Data) {
             taken(prefs, data.space);
         }
         ("tab.add", Arg::Press) => {
-            if t.tabs.len() < MAX_TABS {
-                let layout = first_unused_layout(&t.tabs);
-                t.tabs.push(TabSpec { name: tr(layout_name(layout)).to_string(), layout, source: "all".into() });
+            let layout = first_unused_layout(&t.tabs, data.space);
+            let label = tr(layout_name(layout));
+            let mut name = label.to_owned();
+            let mut n = 2;
+            let used: BTreeSet<_> = t.tabs.iter().map(|tab| tr(&tab.name)).collect();
+            while used.contains(name.as_str()) {
+                name = format!("{label} {n}");
+                n += 1;
             }
+            t.tabs.push(TabSpec::new(&name, layout, "all"));
         }
         ("interface.accent", Arg::Value(Value::Choice { index, .. })) => {
             t.interface.accent = match ACCENTS.get(*index) {
@@ -264,11 +279,6 @@ fn apply(prefs: &mut ConsolePrefs, cmd: &Command, data: &Data) {
             }
         }
         ("colors.readable", Arg::Press) => make_readable(t),
-        ("shelf.add", Arg::Pick(kind)) => {
-            if !t.shelves.iter().any(|s| s.kind == *kind) {
-                t.shelves.push(ShelfSpec::new(kind, true));
-            }
-        }
         _ => apply_indexed(prefs, cmd, data),
     }
 }
@@ -282,12 +292,12 @@ fn apply_indexed(prefs: &mut ConsolePrefs, cmd: &Command, data: &Data) {
         }
     } else if let Some(i) = tab_index(id, ".layout") {
         if let (Arg::Value(Value::Choice { index, .. }), Some(tab)) = (&cmd.arg, t.tabs.get_mut(i)) {
-            if let Some(l) = Layout::ALL.get(*index) {
+            if let Some(l) = layouts_in(data.space).get(*index).copied() {
                 // A tab still called by its layout's name follows it.
                 if tr(&tab.name) == tr(layout_name(tab.layout)) {
-                    tab.name = tr(layout_name(*l)).to_string();
+                    tab.name = tr(layout_name(l)).to_string();
                 }
-                tab.layout = *l;
+                tab.layout = l;
             }
         }
     } else if let Some(i) = tab_index(id, ".source") {
@@ -302,26 +312,8 @@ fn apply_indexed(prefs: &mut ConsolePrefs, cmd: &Command, data: &Data) {
         if t.tabs.len() > 1 && i < t.tabs.len() {
             t.tabs.remove(i);
         }
-    } else if let Some(i) = flat_index(id, "shelf.") {
-        match &cmd.arg {
-            Arg::Value(Value::Toggle(on)) => {
-                if let Some(s) = t.shelves.get_mut(i) {
-                    s.on = *on;
-                }
-            }
-            Arg::Text(title) => {
-                if let Some(s) = t.shelves.get_mut(i) {
-                    s.title = title.trim().chars().take(32).collect();
-                }
-            }
-            Arg::Move(dir) => {
-                shift(&mut t.shelves, i, *dir);
-            }
-            Arg::Remove if i < t.shelves.len() => {
-                t.shelves.remove(i);
-            }
-            _ => {}
-        }
+    } else if let Some((tab, item)) = shelves::parse(id) {
+        shelves::apply(t, tab, item, &cmd.arg);
     } else if let Some(i) = flat_index(id, "menu.") {
         match &cmd.arg {
             Arg::Value(Value::Toggle(on)) => {

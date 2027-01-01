@@ -8,7 +8,7 @@ use crate::paths::DataPaths;
 
 /// Set (`true`) in the overlay meta of the Steam entries this app adds by
 /// itself (library import, games installed outside the Collection). Such an
-/// entry, while untouched, gives way to a twin from another source.
+/// entry, while untouched, gives way to a matching local executable.
 pub const AUTO_KEY: &str = "heroniteSteamAuto";
 
 /// Set (`true`) in the overlay meta of the Steam entries the library import
@@ -32,11 +32,17 @@ pub fn account_id(steamid64: &str) -> Option<u32> {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SteamOwnedFile {
+    /// Identifies the account whose private library details can be reused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steam_id: Option<String>,
     #[serde(default)]
     pub games: Vec<SteamOwnedGame>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub family: Vec<SteamOwnedGame>,
-    /// When the client was last read (RFC 3339).
+    /// Earlier versions skipped Steam entries for games owned in other stores.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub store_copies: bool,
+    /// When the library was last read (RFC 3339).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -51,7 +57,7 @@ pub struct SteamOwnedFile {
 pub enum SteamSource {
     #[default]
     Client,
-    /// The account signed in with a QR code, through Steam's Web API.
+    /// The account's own games, read through Steam's Web API.
     Account,
 }
 
@@ -67,6 +73,9 @@ pub struct SteamOwnedGame {
     pub playtime_minutes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_played: Option<i64>,
+    /// When the account got the game (Unix seconds): never set on a shared game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purchased: Option<i64>,
     /// Who shares the game: only set on the games of [`SteamOwnedFile::family`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share: Option<FamilyShare>,
@@ -108,7 +117,7 @@ impl SteamOwnedFile {
         })
     }
 
-    /// Whether the client was ever read (until then nothing counts as owned).
+    /// Whether the library was ever read (until then nothing counts as owned).
     pub fn known(&self) -> bool {
         self.updated_at.is_some()
     }
@@ -200,6 +209,30 @@ pub fn twins(candidates: &[Candidate<'_>], owned: &SteamOwnedFile) -> HashMap<St
     out
 }
 
+/// A local executable can be the Steam installation itself. A different
+/// store or launcher has its own install and launch actions.
+pub fn separate_store(runner: &str, meta: Option<&LocalGameMeta>) -> bool {
+    runner != "sideload"
+        || meta.is_some_and(|m| {
+            m.source.starts_with("ext:")
+                || matches!(m.source.as_str(), "epic" | "gog" | "amazon" | "itch" | "xbox")
+                || matches!(m.launch_kind.as_str(), crate::clients::LAUNCH_KIND | crate::xbox::LAUNCH_KIND | crate::launchers::LAUNCH_KIND)
+        })
+}
+
+/// A status can have created a placeholder before the library entry
+/// existed. Fill in its Steam launch details without losing the status.
+pub fn insert_meta(file: &mut LocalMetaFile, meta: &LocalGameMeta) {
+    let saved = file.games.entry(meta.app_name.clone()).or_insert_with(|| meta.clone());
+    if saved.launch_kind == "unavailable" && saved.source == "manual" && saved.steam_app_id.is_none() {
+        let status = saved.completion_status_id.take();
+        *saved = meta.clone();
+        if status.is_some() {
+            saved.completion_status_id = status;
+        }
+    }
+}
+
 /// Whether this app added the entry by itself: a Steam game from the library
 /// or found installed. A Steam game the user added, or a Playnite import's,
 /// is not.
@@ -229,6 +262,7 @@ pub fn forget(paths: &DataPaths) -> anyhow::Result<()> {
         f.family.clear();
         f.updated_at = None;
         f.source = None;
+        f.steam_id = None;
         Ok(())
     })
 }
@@ -343,7 +377,7 @@ mod tests {
         let old = r#"{"games":[{"appId":"620","name":"Portal 2","installed":true,"playtimeMinutes":5}],"updatedAt":"x","zz":1}"#;
         let f: SteamOwnedFile = serde_json::from_str(old).unwrap();
         assert!(f.family.is_empty());
-        assert_eq!((&f.games[0].share, f.games[0].hidden), (&None, false));
+        assert_eq!((&f.games[0].share, f.games[0].hidden, f.games[0].purchased), (&None, false, None));
         let back: serde_json::Value = serde_json::to_value(&f).unwrap();
         assert_eq!(back, serde_json::from_str::<serde_json::Value>(old).unwrap());
     }

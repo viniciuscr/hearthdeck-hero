@@ -115,7 +115,7 @@ impl CollectionView {
                 .gap(px(8.))
                 .w_full()
                 .h(px(46.))
-                .rounded_full()
+                .map(theme::control_corners)
                 .bg(theme::play_fill())
                 .hover(|s| s.bg(theme::play_fill_hover()))
                 .text_color(theme::play_text())
@@ -269,7 +269,7 @@ impl CollectionView {
                 .items_center()
                 .h(px(26.))
                 .px(px(10.))
-                .rounded_full()
+                .map(theme::control_corners)
                 .cursor_pointer()
                 .text_size(px(12.))
                 .font_weight(theme::W_500)
@@ -391,7 +391,7 @@ impl CollectionView {
             .h(px(36.))
             .pl(px(14.))
             .pr(px(10.))
-            .rounded_full()
+            .map(theme::control_corners)
             .cursor_pointer()
             .bg(theme::round_fill(if open { 0.9 } else { 0.72 }))
             .hover(|s| s.bg(theme::round_fill_hover()))
@@ -439,7 +439,7 @@ impl CollectionView {
             let active = current.as_deref() == Some(st.id.as_str());
             menu = menu.child(
                 crate::ui::dropdown::menu_item(SharedString::from(format!("focus-st-{}", st.id)), active)
-                    .child(div().size(px(10.)).flex_none().rounded_full().bg(theme::status_color(&st.slug)))
+                    .child(div().size(px(10.)).flex_none().rounded_full().bg(theme::status_color_of(st)))
                     .child(heronite_data::status::status_label(&st.name).to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.facts.status_open = false;

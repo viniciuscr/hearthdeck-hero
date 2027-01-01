@@ -92,7 +92,7 @@ TMDB has one season, and absolute episode numbers.
 - **Tabs** are a theme's `TabSpec`s whose `source` picks a feed:
   `type:movie` / `type:series` → `watch_catalog::feed_kind`.
   `space_theme::present` adds what Watch needs.
-  `MAX_TABS` is six (F-015), and Watch uses four, so an Anime tab fits.
+  A theme has as many tabs as it wants, so an Anime tab fits.
 - **Identity:** `TitleKey { kind: Movie|Series, id: TitleId { space: Imdb |
   Provider(..) } }`. IMDb is the canonical space.
 - **Catalogue requests** know `kind` = `movie` | `series`.

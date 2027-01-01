@@ -3,22 +3,28 @@ mod commands;
 mod host;
 mod labels;
 mod options;
+mod shelves;
+mod tabs;
+pub use tabs::{follow_tab, group_tabs, tab_move};
 
 pub use changes::*;
 pub use commands::*;
 pub use host::*;
 use options::*;
+use shelves::{editable_shelves, shelf_rows};
+pub use shelves::{shelf_editor, shelf_id, shelf_preview_tab, ShelfEditor};
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use gpui_kit::SharedString;
+use heronite_data::appearance::CoverFit;
 use heronite_data::categories::{Categories, UNCATEGORIZED};
 use heronite_data::console_theme::{
     parse_hex, presets, slug, AButton, AutoConsole, BackgroundMotion, BackgroundSource, Badges, Clock, ConfirmButton, ConsoleButton,
     ConsoleFont, ConsolePrefs, ConsoleTheme, Corners, DashboardArt, FactStyle, FocusStyle, GamePage, Glyphs, GridPanel, GridPanelArt,
     Headings, HeroAlign, HeroTitle, Hints, Idle, LaunchScreen, LaunchShade, Layout, MenuStyle, Motion, OpenIn, ShelfSpec, Side, Size3,
-    SoundStyle, SpotActions, StartOn, TabBar, TabSpec, TileShape, TileSize, TileTitles, WheelItems, MAX_TABS, MENU_LOCKED,
+    SoundStyle, SpotActions, StartOn, TabBar, TabSpec, TileShape, TileSize, TileTitles, WheelItems, MENU_LOCKED,
 };
 use heronite_data::smart_groups::SmartGroups;
 use heronite_data::{CollectionGame, Library};
@@ -28,6 +34,7 @@ pub use heronite_themes::console::InstalledLook;
 use super::list::{Row, Value};
 use super::look::ACCENTS;
 use crate::collection::Space;
+use crate::fork::watch::space_theme::layouts_in;
 use crate::fork::watch::videos;
 use crate::icons::Icon;
 use labels::*;
@@ -87,6 +94,8 @@ impl Facts {
 #[derive(Clone, Debug, Default)]
 pub struct Data {
     pub facts: Facts,
+    /// Which rows the editor is showing. Changing this never modifies a theme.
+    pub shelf_tab: Option<usize>,
     pub saved: Vec<ConsoleTheme>,
     /// The space being edited: its sources, shelves and words. `Default` is
     /// Games, which is what an editor reading no space means.
@@ -209,7 +218,7 @@ pub fn rows(card: Card, cx: &Ctx) -> Vec<Row> {
 
 /// The rows of a group of the Customize panel: its cards under their titles (a group of one card has no title).
 pub fn group_rows(group: usize, cx: &Ctx) -> Vec<Row> {
-    cards_rows(PANEL[group.min(PANEL.len() - 1)].1, cx)
+    group_tabs(cards_rows(PANEL[group.min(PANEL.len() - 1)].1, cx))
 }
 
 /// Every card, for the Settings page in console mode.
@@ -252,6 +261,9 @@ fn opt_row(o: &Opt, cx: &Ctx) -> Row {
     }
     if matches!(o.id, "controls.sound_style" | "controls.sound_volume") {
         row = row.enabled(p.theme.controls.sounds);
+    }
+    if o.id == "tiles.compact_grid" {
+        row = row.enabled(p.theme.tiles.whole_covers());
     }
     if o.id == "layouts.grid_panel_art" {
         row = row.enabled(p.theme.layouts.grid_panel == GridPanel::Right);
@@ -386,8 +398,8 @@ pub fn theme_note(p: &ConsolePrefs, data: &Data, edited: bool) -> String {
     }
 }
 
-fn layout_names() -> Vec<&'static str> {
-    names(Layout::ALL, layout_name)
+fn layout_names(space: Space) -> Vec<&'static str> {
+    names(layouts_in(space), layout_name)
 }
 
 fn tab_rows(cx: &Ctx) -> Vec<Row> {
@@ -399,8 +411,8 @@ fn tab_rows(cx: &Ctx) -> Vec<Row> {
         v.push(Row::choice(
             format!("tab.{i}.layout"),
             tr!("Layout"),
-            layout_names().into_iter().map(SharedString::from).collect(),
-            index(Layout::ALL, t.layout),
+            layout_names(cx.data.space).into_iter().map(SharedString::from).collect(),
+            index(layouts_in(cx.data.space), t.layout),
         ));
         let sources = source_options(&cx.data.facts, cx.data.space, &t.source);
         let at = sources.iter().position(|(v, _)| *v == t.source).unwrap_or(0);
@@ -417,9 +429,7 @@ fn tab_rows(cx: &Ctx) -> Vec<Row> {
             v.push(Row::action(format!("tab.{i}.remove"), tr!("Remove this tab")).icon(Icon::Close).danger());
         }
     }
-    if tabs.len() < MAX_TABS {
-        v.push(Row::action("tab.add", tr!("Add a tab")).icon(Icon::Add));
-    }
+    v.push(Row::action("tab.add", tr!("Add a tab")).icon(Icon::Add));
     v
 }
 
@@ -468,7 +478,19 @@ pub fn source_options(facts: &Facts, space: Space, current: &str) -> Vec<(String
         Space::Youtube => v.extend(facts.genres.iter().map(|g| (format!("genre:{g}"), tr!("Channel: {name}", name = g)))),
     }
     if !v.iter().any(|(k, _)| k == current) {
-        v.push((current.to_string(), current.to_string()));
+        // An imported theme can name a system or genre that is not in
+        // this library yet. Keep its choice readable in the tab summary.
+        let label = match current.split_once(':') {
+            Some(("platform", name)) => tr!("System: {name}", name = name),
+            Some(("genre", name)) if space == Space::Youtube => tr!("Channel: {name}", name = name),
+            Some(("genre", name)) => tr!("Genre: {name}", name = name),
+            Some(("store", name)) if space == Space::Watch => tr!("Provider: {name}", name = name),
+            Some(("store", name)) => tr!("Store: {name}", name = name),
+            Some(("category", name)) => tr!("Category: {name}", name = name),
+            Some(("status", name)) => tr!("Status: {name}", name = name),
+            _ => current.to_owned(),
+        };
+        v.push((current.to_owned(), label));
     }
     v
 }
@@ -539,26 +561,11 @@ pub fn shelf_title(space: Space, s: &ShelfSpec, status_name: impl Fn(&str) -> St
     kind_label(&s.kind, status_name)
 }
 
-fn shelf_rows(cx: &Ctx) -> Vec<Row> {
-    let space = cx.data.space;
-    let mut v: Vec<Row> = cx
-        .prefs
-        .theme
-        .shelves
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            Row::toggle(format!("shelf.{i}"), shelf_title(space, s, |k| cx.data.facts.status_name(k)), s.on).desc(kind_group(&s.kind))
-        })
-        .collect();
-    v.push(Row::action("shelf.add", tr!("Add a shelf…")).icon(Icon::Add));
-    v
-}
-
 /// The shelf kinds that are not in the theme yet, grouped, for the picker: `(group, kind, name)`. Each space offers the kinds it can draw.
 pub fn addable_kinds(cx: &Ctx) -> Vec<(&'static str, String, String)> {
     let f = &cx.data.facts;
-    let have: BTreeSet<&str> = cx.prefs.theme.shelves.iter().map(|s| s.kind.as_str()).collect();
+    let Some(rows) = editable_shelves(cx) else { return Vec::new() };
+    let have: BTreeSet<&str> = rows.iter().map(|s| s.kind.as_str()).collect();
     let mut out = Vec::new();
     match cx.data.space {
         Space::Games => {

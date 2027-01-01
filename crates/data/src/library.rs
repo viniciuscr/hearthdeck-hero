@@ -32,6 +32,7 @@ pub struct CollectionGame {
     pub app_name: String,
     pub title: String,
     pub sort_key: String,
+    pub series_sort_key: Option<Box<str>>,
     pub source_label: &'static str,
     pub installed: bool,
     pub status_raw: Option<String>,
@@ -47,6 +48,8 @@ pub struct CollectionGame {
     pub steam_launch_id: Option<String>,
     /// The same game owned on Steam, for an entry of another source.
     pub steam_link: Option<Box<SteamLink>>,
+    /// Key of a separate Steam copy. It has its own launch action and store facet.
+    pub steam_copy_key: Option<Box<str>>,
     pub family: Option<Box<FamilyShare>>,
     pub via_steam: bool,
     pub facets: GameFacets,
@@ -138,6 +141,7 @@ fn source_label(meta: Option<&LocalGameMeta>, runner: &str) -> &'static str {
             "bottles" => return "Bottles",
             "faugus" => return "Faugus",
             "playnite" => return "Playnite",
+            "galaxy" => return "GOG Galaxy",
             "itch" => return "itch.io",
             crate::software::SOURCE => return tr!("Software"),
             crate::sideload::RECOMP_SOURCE => return tr!("Recomps"),
@@ -254,6 +258,10 @@ impl CollectionGame {
             runner: game.runner.clone(),
             app_name: game.app_name.clone(),
             sort_key: crate::organize::sort_name(sorting_name(metadata.as_deref()).unwrap_or(&title)),
+            // The folded facet keeps spellings together. sort_name recognises uppercase Roman numerals.
+            series_sort_key: facets[FacetKind::Series.index()]
+                .first()
+                .map(|s| crate::organize::sort_name(&s.key.to_ascii_uppercase()).into_boxed_str()),
             title,
             source_label: if family.is_some() { FAMILY_LABEL } else { source_label(meta.as_deref(), &game.runner) },
             installed: game.is_installed || via_steam,
@@ -269,6 +277,7 @@ impl CollectionGame {
             steam_app_id,
             steam_launch_id,
             steam_link: steam.map(Box::new),
+            steam_copy_key: None,
             family: family.map(Box::new),
             via_steam,
             facets,
@@ -402,6 +411,15 @@ impl CollectionGame {
         self.installed && !self.via_steam
     }
 
+    /// A local Galaxy library entry, including games from its linked platforms.
+    pub fn galaxy_release_key(&self) -> Option<&str> {
+        let meta = self.meta.as_deref()?;
+        if meta.source != crate::launchers::Launcher::Galaxy.id() || meta.launch_kind != crate::launchers::LAUNCH_KIND {
+            return None;
+        }
+        meta.store_game_id.as_deref()
+    }
+
     /// The store records the game's own install at a folder that is no
     /// longer there (deleted, moved or renamed outside the app). One `stat`.
     pub fn install_folder_missing(&self) -> bool {
@@ -497,6 +515,8 @@ struct RawGame {
     folder_name: Option<String>,
     /// Epic: a game and its DLCs have the same one.
     namespace: Option<String>,
+    #[serde(default, rename = "catalogItemId", deserialize_with = "crate::models::lenient::opt_string")]
+    catalog_item_id: Option<String>,
     is_linux_native: Option<bool>,
     description: Option<String>,
     extra: Option<Value>,
@@ -518,6 +538,8 @@ struct RawGame {
     /// Kept in `GameInfo::rest`: [`crate::models::OTHER_INSTALLS`].
     #[serde(rename = "heroniteOtherInstalls")]
     other_installs: Option<Value>,
+    #[serde(default, rename = "heroniteGalaxyAbsent")]
+    galaxy_absent: bool,
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -527,6 +549,9 @@ struct RawInstall {
     is_dlc: Option<bool>,
     install_path: Option<String>,
     install_size: Option<String>,
+    /// Kept in `InstallInfo::rest`: [`crate::models::ITCH_APP`].
+    #[serde(rename = "itchApp")]
+    itch_app: Option<Value>,
 }
 
 impl From<RawGame> for GameInfo {
@@ -547,7 +572,7 @@ impl From<RawGame> for GameInfo {
                 is_dlc: g.install.is_dlc,
                 install_path: g.install.install_path,
                 install_size: g.install.install_size,
-                rest: Default::default(),
+                rest: g.install.itch_app.map(|mark| (crate::models::ITCH_APP.to_string(), mark)).into_iter().collect(),
             },
             folder_name: g.folder_name,
             is_linux_native: g.is_linux_native,
@@ -556,6 +581,11 @@ impl From<RawGame> for GameInfo {
             acquired: g.acquired,
             rest: {
                 let mut rest = crate::models::Extra::new();
+                // Epic's protocol addresses a game by namespace, item and app.
+                if let (Some(namespace), Some(item)) = (g.namespace, g.catalog_item_id) {
+                    rest.insert("namespace".into(), Value::String(namespace));
+                    rest.insert("catalogItemId".into(), Value::String(item));
+                }
                 if let Some(b) = g.cloud_save_enabled {
                     rest.insert("cloud_save_enabled".to_string(), Value::Bool(b));
                 }
@@ -576,6 +606,9 @@ impl From<RawGame> for GameInfo {
                 }
                 if let Some(folders) = g.other_installs {
                     rest.insert(crate::models::OTHER_INSTALLS.to_string(), folders);
+                }
+                if g.galaxy_absent {
+                    rest.insert(crate::launchers::GALAXY_ABSENT_KEY.into(), Value::Bool(true));
                 }
                 rest
             },
@@ -699,6 +732,8 @@ struct SteamJoins {
     links: HashMap<String, SteamLink>,
     /// Steam entries added by this app, never used, whose game has a twin.
     gone: HashSet<String>,
+    /// A store and its Steam entry remain two actionable copies.
+    pairs: HashMap<String, String>,
 }
 
 /// Whether the record's Steam id is a link to a Steam page: pinned by the user, or found by the
@@ -723,7 +758,7 @@ fn steam_entry_id<'a>(game: &'a GameInfo, meta: Option<&'a LocalGameMeta>) -> Op
 }
 
 fn steam_joins(
-    games: &[&GameInfo],
+    games: &[GameInfo],
     owned: &SteamOwnedFile,
     metas: &HashMap<String, Arc<LocalGameMeta>>,
     metadatas: &HashMap<String, Arc<CollectionGameMetadata>>,
@@ -760,36 +795,53 @@ fn steam_joins(
                 title: &titles[i],
                 steam_ids,
                 steam_entry: steam_entry_id(g, meta),
+                // Galaxy's linked games are mirrors. Let copies::groups
+                // keep the real Steam entry and its tracked Play action.
                 joinable: !browser
                     && !unlinked
-                    && meta.is_none_or(|m| m.launch_kind != "emulator" && m.launch_kind != crate::software::LAUNCH_KIND),
+                    && meta.is_none_or(|m| {
+                        m.launch_kind != "emulator"
+                            && m.launch_kind != crate::software::LAUNCH_KIND
+                            && m.source != crate::launchers::Launcher::Galaxy.id()
+                    }),
                 year,
             }
         })
         .collect();
+    let mut joins = SteamJoins::default();
     let mut twins = steam_owned::twins(&candidates, owned);
-    let mut gone = HashSet::new();
+    let stores: HashSet<_> = games
+        .iter()
+        .zip(&keys)
+        .filter(|(g, _)| steam_owned::separate_store(&g.runner, metas.get(&g.app_name).map(AsRef::as_ref)))
+        .map(|(_, key)| key.as_str())
+        .collect();
     for (g, c) in games.iter().zip(&candidates) {
-        let Some(id) = c.steam_entry.filter(|id| twins.contains_key(*id)) else { continue };
+        let Some(id) = c.steam_entry else { continue };
+        let Some(key) = twins.remove(id) else { continue };
         let auto = metas.get(&g.app_name).is_some_and(|m| m.extra.get(steam_owned::AUTO_KEY) == Some(&Value::Bool(true)));
+        if !auto {
+            // A Steam entry added by hand or by a launcher stays independent.
+            continue;
+        }
+        if stores.contains(key.as_str()) {
+            joins.pairs.insert(key, c.key.to_string());
+            continue;
+        }
         let played = timestamps.get(&g.app_name).is_some_and(|t| t.total_played.get() > 0.0)
             || sessions.get(&g.app_name).is_some_and(|s| !s.is_empty())
             || favourites.contains(g.app_name.as_str());
-        if auto && !played {
-            gone.insert(c.key.to_string());
-        } else {
-            // A Steam entry in use stays the Steam copy; the other entry stays apart.
-            twins.remove(id);
+        if !played {
+            joins.gone.insert(c.key.to_string());
+            twins.insert(id.to_owned(), key);
         }
     }
-    let links = twins
-        .into_iter()
-        .map(|(id, key)| {
-            let installed = owned.get(&id).is_some_and(|g| g.installed);
-            (key, SteamLink { app_id: id, installed })
-        })
-        .collect();
-    SteamJoins { links, gone }
+    for game in &owned.games {
+        if let Some(key) = twins.remove(&game.app_id) {
+            joins.links.insert(key, SteamLink { app_id: game.app_id.clone(), installed: game.installed });
+        }
+    }
+    joins
 }
 
 impl Library {
@@ -885,17 +937,14 @@ impl Library {
             .chain(zoom_games);
 
         let mut seen: HashSet<String> = HashSet::new();
-        let (kept, left_out): (Vec<GameInfo>, Vec<GameInfo>) = all
-            .filter(|game| game.install.is_dlc != Some(true) && seen.insert(format!("{}_{}", game.runner, game.app_name)))
-            .partition(|game| include_hidden || !hidden.contains(game.app_name.as_str()));
+        let all: Vec<_> =
+            all.filter(|game| game.install.is_dlc != Some(true) && seen.insert(format!("{}_{}", game.runner, game.app_name))).collect();
         let owned = SteamOwnedFile::read(paths);
-        let join = |games: Vec<&GameInfo>| steam_joins(&games, &owned, &metas, &metadatas, &overrides, &timestamps, &sessions, &favourites);
-        let mut joins = join(kept.iter().collect());
-        // The Steam entry a hidden game stands in for stays out with it:
-        // hiding a game does not bring its Steam copy back.
-        if !left_out.is_empty() {
-            joins.gone.extend(join(kept.iter().chain(&left_out).collect()).gone);
-        }
+        // Match before filtering hidden games. Otherwise a hidden Steam entry looks
+        // missing and the other store can pick up its Steam install and badge again.
+        let mut joins = steam_joins(&all, &owned, &metas, &metadatas, &overrides, &timestamps, &sessions, &favourites);
+        let (kept, left_out): (Vec<_>, Vec<_>) =
+            all.into_iter().partition(|game| include_hidden || !hidden.contains(game.app_name.as_str()));
 
         let names = NameRules::load(paths);
         let custom_fields = CustomFields::load(paths);
@@ -919,19 +968,20 @@ impl Library {
         } else {
             HashMap::new()
         };
+        let purchased: HashMap<&str, i64> = owned.games.iter().filter_map(|g| Some((g.app_id.as_str(), g.purchased?))).collect();
         let mut games: Vec<Arc<CollectionGame>> = Vec::with_capacity(kept.len().saturating_sub(joins.gone.len()));
-        for game in kept {
+        for mut game in kept {
             let key = format!("{}_{}", game.runner, game.app_name);
             if joins.gone.contains(&key) {
                 continue;
             }
             let app = game.app_name.clone();
             let runner = game.runner.clone();
-            let family = (!family_shares.is_empty())
-                .then(|| steam_entry_id(&game, metas.get(&app).map(|m| &**m)))
-                .flatten()
-                .and_then(|id| family_shares.get(id).copied().cloned());
-            let built = CollectionGame::build_with(
+            let steam_id = steam_entry_id(&game, metas.get(&app).map(|m| &**m));
+            let family = steam_id.and_then(|id| family_shares.get(id).copied().cloned());
+            let bought = steam_id.and_then(|id| purchased.get(id)).and_then(|at| steam_owned::unix_to_iso(*at));
+            game.acquired = game.acquired.or(bought);
+            let mut built = CollectionGame::build_with(
                 BuildInputs {
                     steam: joins.links.get(&key).cloned(),
                     family,
@@ -953,6 +1003,7 @@ impl Library {
                 Some(&tags),
                 Some(&names),
             );
+            built.steam_copy_key = joins.pairs.remove(&key).map(String::into_boxed_str);
             games.push(Arc::new(built));
         }
 
@@ -1027,10 +1078,9 @@ impl Library {
     }
 }
 
-/// Reads only the `app_name`s of visible (non-hidden, non-DLC) games across
-/// every store. Used by the Linux system tray so refreshing the tray menu does
-/// not load the full library, metadata, sessions, or Steam tags into memory.
-pub fn load_app_names(paths: &DataPaths) -> Result<HashSet<String>> {
+/// Games that can appear in the Collection, including hidden ones. The
+/// sideload list is the only one that needs no cache timestamp.
+pub(crate) fn store_names(file: &std::path::Path, key: Option<&str>) -> Result<impl Iterator<Item = String>> {
     #[derive(Debug, Default, serde::Deserialize)]
     struct SlimInstall {
         is_dlc: Option<bool>,
@@ -1051,6 +1101,7 @@ pub fn load_app_names(paths: &DataPaths) -> Result<HashSet<String>> {
         #[serde(default, rename = "__timestamp")]
         timestamp: Option<Value>,
     }
+
     fn slim_cache(file: SlimStore, key: &str) -> Vec<SlimGame> {
         let stamped = file.timestamp.as_ref().and_then(|t| t.get(key)).and_then(Value::as_str).is_some_and(|s| !s.is_empty());
         if !stamped {
@@ -1063,28 +1114,37 @@ pub fn load_app_names(paths: &DataPaths) -> Result<HashSet<String>> {
         }
     }
 
+    let store: SlimStore = json_store::read(file)?;
+    let list = match key {
+        Some(key) => slim_cache(store, key),
+        None => store.games,
+    };
+    Ok(list.into_iter().filter(|g| g.install.is_dlc != Some(true) && !g.app_name.is_empty()).map(|g| g.app_name))
+}
+
+/// Reads only the `app_name`s of visible (non-hidden, non-DLC) games across
+/// every store. Used by the Linux system tray so refreshing the tray menu does
+/// not load the full library, metadata, sessions, or Steam tags into memory.
+pub fn load_app_names(paths: &DataPaths) -> Result<HashSet<String>> {
     let config: StoreConfigFile = json_store::read(&paths.store_config())?;
     let zoom_enabled =
         config.settings.as_ref().and_then(|s| s.get("experimentalFeatures")).and_then(|e| e.get("zoomPlatform")).is_some_and(js_truthy);
     let hidden: HashSet<String> = config.games.unwrap_or_default().hidden.into_iter().map(|g| g.app_name).collect();
 
     let mut names = HashSet::new();
-    let mut push = |list: Vec<SlimGame>| {
-        for g in list {
-            if g.install.is_dlc != Some(true) && !g.app_name.is_empty() && !hidden.contains(&g.app_name) {
-                names.insert(g.app_name);
-            }
-        }
-    };
-    let sideload: SlimStore = json_store::read(&paths.sideload_library())?;
-    push(sideload.games);
-    push(slim_cache(json_store::read(&paths.legendary_library())?, "library"));
-    push(slim_cache(json_store::read(&paths.gog_library())?, "games"));
-    push(slim_cache(json_store::read(&paths.nile_library())?, "library"));
-    push(slim_cache(json_store::read(&paths.itch_library())?, "library"));
-    if zoom_enabled {
-        push(slim_cache(json_store::read(&paths.zoom_library())?, "games"));
+    names.extend(store_names(&paths.sideload_library(), None)?);
+    for (file, key) in [
+        (paths.legendary_library(), "library"),
+        (paths.gog_library(), "games"),
+        (paths.nile_library(), "library"),
+        (paths.itch_library(), "library"),
+    ] {
+        names.extend(store_names(&file, Some(key))?);
     }
+    if zoom_enabled {
+        names.extend(store_names(&paths.zoom_library(), Some("games"))?);
+    }
+    names.retain(|app| !hidden.contains(app));
     Ok(names)
 }
 
@@ -1147,6 +1207,8 @@ pub(crate) mod tests_support {
         pub developers: Vec<String>,
         pub genres: Vec<String>,
         pub game_modes: Vec<String>,
+        pub supported_languages: Option<crate::models::SupportedLanguages>,
+        pub custom: Vec<String>,
         pub series: Option<String>,
         pub sort_name: Option<String>,
         pub status: Option<String>,
@@ -1176,6 +1238,7 @@ pub(crate) mod tests_support {
         let has_metadata = !spec.developers.is_empty()
             || !spec.genres.is_empty()
             || !spec.game_modes.is_empty()
+            || spec.supported_languages.is_some()
             || spec.series.is_some()
             || spec.sort_name.is_some();
         let metadata = has_metadata.then(|| {
@@ -1185,6 +1248,7 @@ pub(crate) mod tests_support {
                 developers: spec.developers.clone(),
                 genres: spec.genres.clone(),
                 game_modes: spec.game_modes.clone(),
+                supported_languages: spec.supported_languages,
                 series: spec.series.clone(),
                 sort_name: spec.sort_name.clone(),
                 ..Default::default()
@@ -1222,7 +1286,7 @@ pub(crate) mod tests_support {
             hidden: false,
             statuses: &statuses,
             age_order: &crate::age_rating::board_order(crate::age_rating::AUTO, heronite_i18n::Lang::En),
-            custom: Vec::new(),
+            custom: spec.custom,
         }))
     }
 }
@@ -1339,6 +1403,45 @@ mod tests {
     }
 
     #[test]
+    fn steam_store_copies_can_be_separated_before_either_has_been_played() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::at(dir.path().join("data"));
+        let w = |p: PathBuf, s: &str| {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, s).unwrap();
+        };
+        w(
+            paths.legendary_library(),
+            r#"{"library":[{"runner":"legendary","app_name":"Salt","title":"Celeste"}],"__timestamp":{"library":"x"}}"#,
+        );
+        w(paths.steam_owned(), r#"{"games":[{"appId":"504230","name":"Celeste"}],"updatedAt":"x"}"#);
+        w(paths.sideload_library(), r#"{"games":[{"runner":"sideload","app_name":"steam_504230","title":"Celeste"}]}"#);
+        w(
+            paths.local_meta(),
+            r#"{"games":{"steam_504230":{"appName":"steam_504230","runner":"sideload","source":"steam","launchKind":"steam-uri","steamAppId":"504230","heroniteSteamAuto":true}}}"#,
+        );
+
+        let (epic, steam) = ("legendary_Salt", "sideload_steam_504230");
+        let lib = Library::load(&paths).unwrap();
+        assert_eq!(lib.games.len(), 2);
+        assert_eq!(lib.copies.collapse(lib.games.clone()).len(), 1);
+        assert!(lib.get(epic).unwrap().steam_link.is_none());
+        assert_eq!(lib.get(steam).unwrap().steam_launch_id.as_deref(), Some("504230"));
+
+        crate::copies::unlink(&paths, &lib.copies.get(epic).unwrap().members).unwrap();
+        let lib = Library::load(&paths).unwrap();
+        assert_eq!(lib.copies.collapse(lib.games.clone()).len(), 2);
+        crate::config_games::add_favourite(&paths, "steam_504230", "Celeste").unwrap();
+        crate::config_games::set_hidden(&paths, &[("Salt".into(), "Celeste".into(), true)]).unwrap();
+        let lib = Library::load(&paths).unwrap();
+        assert!(lib.get(steam).unwrap().favourite);
+        assert!(lib.get(epic).is_none());
+        let lib = Library::load_with(&paths, true).unwrap();
+        assert!(lib.get(epic).unwrap().hidden && !lib.get(epic).unwrap().favourite);
+        assert!(lib.copies.is_empty());
+    }
+
+    #[test]
     fn steam_twins_join_other_sources() {
         let dir = tempfile::tempdir().unwrap();
         let paths = DataPaths::at(dir.path());
@@ -1377,16 +1480,27 @@ mod tests {
         );
         let lib = Library::load(&paths).unwrap();
         let keys: Vec<_> = lib.games.iter().map(|g| g.key.as_str()).collect();
-        assert_eq!(keys, ["sideload_steam_3", "sideload_manual", "sideload_portal", "legendary_ctl", "legendary_hds"]);
+        assert_eq!(
+            keys,
+            [
+                "sideload_steam_1",
+                "sideload_steam_2",
+                "sideload_steam_3",
+                "sideload_manual",
+                "sideload_portal",
+                "legendary_ctl",
+                "legendary_hds"
+            ]
+        );
         let ctl = lib.get("legendary_ctl").unwrap();
-        assert_eq!(ctl.steam_link.as_deref(), Some(&SteamLink { app_id: "1".into(), installed: true }));
-        assert!(ctl.via_steam && ctl.installed && !ctl.store_installed());
-        assert_eq!(ctl.launch_kind.as_deref(), Some("steam-uri"));
-        assert_eq!(ctl.steam_launch_id.as_deref(), Some("1"));
+        assert!(!ctl.installed && !ctl.via_steam && ctl.steam_link.is_none());
+        let launch = lib.launch_copy("legendary_ctl").unwrap();
+        assert!(launch.installed && launch.store_installed());
+        assert_eq!(launch.launch_kind.as_deref(), Some("steam-uri"));
+        assert_eq!(launch.steam_launch_id.as_deref(), Some("1"));
         let hds = lib.get("legendary_hds").unwrap();
-        assert_eq!(hds.steam_link.as_deref(), Some(&SteamLink { app_id: "2".into(), installed: false }));
         assert!(!hds.installed && hds.steam_launch_id.is_none());
-        assert_eq!(hds.steam_app_id.as_deref(), Some("2"));
+        assert_eq!(lib.copies.get("legendary_hds").unwrap().members, ["legendary_hds", "sideload_steam_2"]);
         assert!(lib.get("sideload_manual").unwrap().steam_link.is_none());
         let portal = lib.get("sideload_portal").unwrap();
         assert!(portal.installed && !portal.via_steam && portal.store_installed());
@@ -1395,7 +1509,8 @@ mod tests {
         let stores = |key: &str| {
             lib.get(key).unwrap().facets[crate::collection::FacetKind::Store.index()].iter().map(|i| i.value.as_ref()).collect::<Vec<_>>()
         };
-        assert_eq!(stores("legendary_ctl"), ["Epic Games", "Steam"]);
+        assert_eq!(stores("legendary_ctl"), ["Epic Games"]);
+        assert_eq!(stores("sideload_steam_1"), ["Steam"]);
         assert_eq!(stores("sideload_steam_3"), ["Steam"]);
         assert_eq!(stores("sideload_portal"), ["Added manually", "Steam"]);
         let only_manual = crate::collection::filter_games(
@@ -1415,10 +1530,52 @@ mod tests {
         w(paths.store_config(), r#"{"games":{"hidden":[{"appName":"ctl","title":"Control Ultimate Edition"}]}}"#);
         let lib = Library::load(&paths).unwrap();
         assert!(lib.get("legendary_ctl").is_none());
-        assert!(lib.get("sideload_steam_1").is_none());
+        assert!(lib.get("sideload_steam_1").is_some());
         let lib = Library::load_with(&paths, true).unwrap();
-        assert!(lib.get("legendary_ctl").is_some_and(|g| g.hidden && g.steam_link.is_some()));
-        assert!(lib.get("sideload_steam_1").is_none());
+        assert!(lib.get("legendary_ctl").unwrap().hidden);
+        assert_eq!(lib.copies_of("legendary_ctl").len(), 2);
+    }
+
+    #[test]
+    fn steam_entries_get_the_purchase_time_and_games_linked_to_steam_do_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::at(dir.path());
+        let w = |p: PathBuf, s: &str| {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, s).unwrap();
+        };
+        w(
+            paths.sideload_library(),
+            r#"{"games":[
+              {"runner":"sideload","app_name":"steam_1","title":"Hades","install":{}},
+              {"runner":"sideload","app_name":"steam_2","title":"Celeste","install":{}},
+              {"runner":"sideload","app_name":"portal","title":"Portal","install":{}}]}"#,
+        );
+        w(
+            paths.legendary_library(),
+            r#"{"library":[{"runner":"legendary","app_name":"ctl","title":"Control","install":{},"acquired":"2022-06-01T12:00:00Z"}],
+                "__timestamp":{"library":"x"}}"#,
+        );
+        w(
+            paths.local_meta(),
+            r#"{"games":{
+              "steam_1":{"appName":"steam_1","runner":"sideload","launchKind":"steam-uri","steamAppId":"1"},
+              "steam_2":{"appName":"steam_2","runner":"sideload","launchKind":"steam-uri","steamAppId":"2"}}}"#,
+        );
+        w(
+            paths.steam_owned(),
+            r#"{"games":[{"appId":"1","name":"Hades","purchased":1303214400},{"appId":"2","name":"Celeste"},
+                         {"appId":"3","name":"Portal","purchased":1303214400},{"appId":"4","name":"Control","purchased":1303214400}],
+                "updatedAt":"2026-10-13T00:00:00Z"}"#,
+        );
+        let lib = Library::load(&paths).unwrap();
+        let acquired = |key: &str| lib.get(key).unwrap().game.acquired.as_deref();
+        assert_eq!(acquired("sideload_steam_1"), Some("2011-04-19T12:00:00.000Z"));
+        assert_eq!(acquired("sideload_steam_2"), None, "cached without a purchase time");
+        for (key, own) in [("sideload_portal", None), ("legendary_ctl", Some("2022-06-01T12:00:00Z"))] {
+            assert!(lib.get(key).unwrap().steam_link.is_some(), "{key}");
+            assert_eq!(acquired(key), own, "{key}");
+        }
     }
 
     #[test]

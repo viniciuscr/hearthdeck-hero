@@ -65,6 +65,7 @@ impl CollectionView {
 
     fn on_ext_action(&mut self, action: ExtAppAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
+            ExtAppAction::Desktop { ext_id, request, reply } => reply.send(self.desktop_request(Some(&ext_id), request, window, cx)),
             ExtAppAction::OpenMetadataEditor(key) => self.open_metadata_for(&key, window, cx),
             ExtAppAction::OpenCovers(key) => self.open_covers_for(&key, window, cx),
             ExtAppAction::OpenGameSettings { key, .. } => {
@@ -128,7 +129,7 @@ impl CollectionView {
             ExtAppAction::OpenSurface(surface_id) => self.open_ext_surface(surface_id, window, cx),
             ExtAppAction::CloseSurface(surface_id) => self.close_ext_surface(surface_id, cx),
             ExtAppAction::RequestWebLogin { ext_id, spec } => self.start_ext_web_login(ext_id, spec, cx),
-            ExtAppAction::RequestPermission { ext_id, req, reply } => self.ask_ext_permission(&ext_id, req, reply, cx),
+            ExtAppAction::RequestPermission { ext_id, req, reply } => self.ask_ext_permission(&ext_id, req, reply, window, cx),
             ExtAppAction::AskUser { ext_id, question, reply } => self.ask_ext_question(&ext_id, question, reply, window, cx),
             // The service answers these itself.
             ExtAppAction::OpenSurfaceFor { .. }
@@ -160,9 +161,9 @@ impl CollectionView {
         self.grid.drawer_closed = false;
     }
 
-    fn ask_ext_permission(&mut self, ext_id: &str, req: PermissionRequest, reply: Reply<bool>, cx: &mut Context<Self>) {
+    fn ask_ext_permission(&mut self, ext_id: &str, req: PermissionRequest, reply: Reply<bool>, window: &Window, cx: &mut Context<Self>) {
         let prompt = cx.new(|cx| PermissionPromptDialog::new(ext_id, req, reply, cx));
-        self.open_over(prompt, cx);
+        self.open_over(prompt, window, cx);
     }
 
     fn ask_ext_question(
@@ -174,25 +175,32 @@ impl CollectionView {
         cx: &mut Context<Self>,
     ) {
         let dialog = cx.new(|cx| ExtQuestionDialog::new(ext_id, question, reply, window, cx));
-        self.open_over(dialog, cx);
+        self.open_over(dialog, window, cx);
     }
 
     /// Opens `prompt` (a question for the user) over the dialog that is open, which comes back once it closes.
-    fn open_over<V>(&mut self, prompt: Entity<V>, cx: &mut Context<Self>)
+    fn open_over<V>(&mut self, prompt: Entity<V>, window: &Window, cx: &mut Context<Self>)
     where
         V: Render + EventEmitter<crate::dialogs::DialogEvent>,
     {
+        // A prompt can open its own keyboard over a page or another dialog's editor.
+        let editing = crate::console::active() && crate::console::input::text_entry_focused(&window.context_stack(), self.dialog.is_some());
+        let focus = window.focused(cx).filter(|_| editing).map(|f| f.downgrade());
         let behind = (self.dialog.take(), self.dialog_sub.take(), self.dialog_hook.take());
         self.open_dialog(prompt.clone(), cx);
         let mut behind = Some(behind).filter(|(dialog, ..)| dialog.is_some());
-        cx.observe_release(&prompt, move |this, _, cx| {
+        cx.observe_release_in(&prompt, window, move |this, _, window, cx| {
             // Closed (answered, Esc or X): what was open before comes back,
             // unless something else was opened meanwhile.
+            if this.dialog.is_some() {
+                return;
+            }
             if let Some((dialog, sub, hook)) = behind.take() {
-                if this.dialog.is_none() {
-                    (this.dialog, this.dialog_sub, this.dialog_hook) = (dialog, sub, hook);
-                    cx.notify();
-                }
+                (this.dialog, this.dialog_sub, this.dialog_hook) = (dialog, sub, hook);
+                cx.notify();
+            }
+            if let Some(focus) = focus.as_ref().and_then(WeakFocusHandle::upgrade) {
+                window.focus(&focus, cx);
             }
         })
         .detach();
@@ -238,6 +246,23 @@ impl CollectionView {
             let view = cx.new(|cx| HuiSurfaceView::new(surface_id, window, cx));
             self.open_dialog(view, cx);
         }
+    }
+
+    /// Only the extension currently handling its own dialog can hand off
+    /// to a native action. A permission prompt, another extension or a
+    /// system dialog always stays in front.
+    pub(super) fn release_desktop_dialog(&mut self, owner: &str, cx: &mut Context<Self>) -> bool {
+        let Some(view) = self.dialog.clone().and_then(|view| view.downcast::<HuiSurfaceView>().ok()) else {
+            return false;
+        };
+        let id = view.read(cx).surface_id();
+        let Some(service) = extensions::extensions_started(cx) else { return false };
+        if !service.read(cx).surface(id).is_some_and(|s| s.can_handoff(owner)) {
+            return false;
+        }
+        self.close_ext_surface(id, cx);
+        service.update(cx, |s, cx| s.close_surface(id, cx));
+        true
     }
 
     fn close_ext_surface(&mut self, surface_id: ActiveSurfaceId, cx: &mut Context<Self>) {
@@ -306,7 +331,7 @@ impl CollectionView {
         use heronite_ext::manifest::GameFieldTarget;
 
         Rc::new(cx.listener(|this, action: &GameFieldAction, _, cx| {
-            if !this.list_free() || (this.ui.grid_view && !this.drawer_open()) {
+            if !this.list_free() || (this.ui.mode.uses_drawer() && !this.drawer_open()) {
                 return;
             }
             let shown = match action.target {

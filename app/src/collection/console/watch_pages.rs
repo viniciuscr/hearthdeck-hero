@@ -35,11 +35,11 @@ impl CollectionView {
     pub(super) fn watch_home_empty(&self) -> bool {
         let (_, spec) = self.console_tab_spec();
         self.space == Space::Watch
-            && !self.console.results
+            && self.console.results.is_none()
             && spec.source == pages::HOME
             && matches!(spec.layout, Layout::Shelves | Layout::Cinema)
             && self.lib.is_some()
-            && self.console_shelves(&spec.source).is_empty()
+            && self.console_shelves(self.console.tab, &spec.source).is_empty()
     }
 
     /// An empty home shows no title's art: the last one would stay behind the
@@ -49,10 +49,10 @@ impl CollectionView {
         let rows = !matches!(spec.layout, Layout::Grid | Layout::Wheel | Layout::Carousel);
         let empty_page = rows
             && self.space == Space::Watch
-            && !self.console.results
+            && self.console.results.is_none()
             && spec.source.starts_with("type:")
             && self.lib.is_some()
-            && self.console_shelves(&spec.source).is_empty();
+            && self.console_shelves(self.console.tab, &spec.source).is_empty();
         if self.watch_home_empty() || empty_page {
             self.watch_clear_art(cx);
         }

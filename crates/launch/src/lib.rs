@@ -1,6 +1,7 @@
 //! Launching games and tracking playtime.
 
 pub mod actions;
+pub mod amazon_games;
 pub mod anticheat_data;
 pub mod antimicrox;
 mod args;
@@ -13,6 +14,7 @@ pub mod diagnose;
 pub mod dxvk;
 pub mod emulators;
 pub mod env;
+pub mod epic_launcher;
 pub mod epic_native_setup;
 pub mod fake_epic;
 pub mod ffmpeg_install;
@@ -30,12 +32,14 @@ pub mod host;
 #[cfg(target_os = "linux")]
 pub mod input_setup;
 pub mod install_state;
+pub mod itch_launcher;
 pub mod keep_awake;
 pub mod known_fixes;
 pub mod launch_option;
 pub mod legendary;
 pub mod legendary_install;
 pub mod legendary_windows;
+mod link_handler;
 pub mod live_fps;
 pub mod log_reader;
 pub mod log_writer;
@@ -47,6 +51,7 @@ pub mod native_setup;
 pub mod net;
 pub mod nile;
 pub mod nixos;
+pub mod outside;
 pub mod plan;
 pub mod playtime_watch;
 pub mod prepare;
@@ -65,6 +70,7 @@ pub mod steam;
 pub mod steam_command;
 pub mod steam_extras;
 pub mod steam_launcher;
+pub mod store_launcher;
 pub mod store_tools;
 pub mod system_packages;
 pub mod tools;
@@ -86,3 +92,11 @@ pub use runtime::{
     failed_launch, AdoptedGame, AppliedMods, ExitInfo, GameMods, HandoffConfig, LaunchError, LaunchEvent, LaunchRequest, Launcher,
     LauncherConfig, ProcessHandle, Spawner, StopOptions, SystemSpawner,
 };
+
+// Built into this crate's own test program: a separate one would compile the
+// library a second time and link again.
+#[cfg(test)]
+extern crate self as heronite_launch;
+#[cfg(test)]
+#[path = "../tests/integration/main.rs"]
+mod integration;

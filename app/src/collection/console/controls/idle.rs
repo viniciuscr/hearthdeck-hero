@@ -89,12 +89,8 @@ impl CollectionView {
 
     /// The games of `games` that have art, shuffled.
     fn idle_order(&self, games: IdleGames) -> Vec<SharedString> {
-        let mut keys: Vec<SharedString> = self
-            .console_games(games.as_str())
-            .iter()
-            .map(|g| SharedString::from(g.key.clone()))
-            .filter(|k| self.art.has_stage(k))
-            .collect();
+        let mut keys: Vec<SharedString> =
+            self.idle_games(games.as_str()).iter().map(|g| SharedString::from(g.key.clone())).filter(|k| self.art.has_stage(k)).collect();
         keys.sort();
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
         shuffled(keys, seed)
@@ -121,7 +117,12 @@ impl CollectionView {
             .inset_0()
             .occlude()
             .bg(theme::black_a(if mode == IdleMode::Dim { 0.92 } else { 1. }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.console_pointer_used(cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.console_activity(cx);
+                }),
+            )
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.console_pointer_moved(e.position, cx)));
         let layer = match (mode, key) {
             (IdleMode::Attract, Some(key)) => {

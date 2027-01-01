@@ -42,9 +42,14 @@ contents:
     dst: /usr/share/doc/hearthdeck-hero/LICENSE
   - src: THIRD-PARTY-NOTICES.md
     dst: /usr/share/doc/hearthdeck-hero/THIRD-PARTY-NOTICES.md
+  # Let nFPM expand the directory as files. A tree keeps the source
+  # timestamps even when the Arch build sets SOURCE_DATE_EPOCH.
   - src: licenses
     dst: /usr/share/doc/hearthdeck-hero/licenses
-    type: tree
+  # nFPM omits implicit directories from the RPM file list.
+  - dst: /usr/share/doc/hearthdeck-hero/licenses
+    type: dir
+    packager: rpm
   - src: LICENSE
     dst: /usr/share/licenses/hearthdeck-hero/LICENSE
     packager: archlinux
@@ -102,7 +107,7 @@ overrides:
   archlinux:
     depends:
       - glibc
-      - gcc-libs
+      - libgcc
       - systemd-libs
       - libxcb
       - libxkbcommon
@@ -111,6 +116,7 @@ overrides:
       - wayland
       - fontconfig
       - webkit2gtk-4.1
+      - hicolor-icon-theme
     recommends:
       - "vulkan-driver: GPU rendering"
       - "xdg-utils: open links and folders"
@@ -119,8 +125,8 @@ overrides:
 
 rpm:
   group: Amusements/Games
-  compression: zstd
+  compression: xz
 deb:
-  compression: zstd
+  compression: xz
 archlinux:
   packager: Vinicius <viniciuscr@users.noreply.github.com>

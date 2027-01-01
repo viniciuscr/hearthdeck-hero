@@ -1,6 +1,5 @@
 {
   "Add the games the Epic Games Launcher installed on this PC, without downloading them again. Its files are not moved or deleted.": "Fügt die Spiele hinzu, die der Epic Games Launcher auf diesem PC installiert hat, ohne sie erneut herunterzuladen. Seine Dateien werden weder verschoben noch gelöscht.",
-  "Epic Games Launcher": "Epic Games Launcher",
   "Games it installed on this PC, without downloading them again": "Die Spiele, die er auf diesem PC installiert hat, ohne sie erneut herunterzuladen",
   "Games that use Epic Online Services show it with Shift+F3.": "Spiele, die Epic Online Services nutzen, zeigen es mit Umschalt+F3.",
   "Import its games": "Seine Spiele importieren",
@@ -9,6 +8,7 @@
   "Importing...": "Wird importiert...",
   "Importing…": "Wird importiert…",
   "Logging in to Epic Games...": "Anmeldung bei Epic Games...",
+  "Open the Epic Games Launcher to uninstall \"{title}\"?": "Den Epic Games Launcher öffnen, um „{title}“ zu deinstallieren?",
   "No new games from the Epic Games Launcher": "Keine neuen Spiele aus dem Epic Games Launcher",
   "On Windows the overlay is on or off for every game at once.": "Unter Windows ist das Overlay für alle Spiele zugleich an oder aus.",
   "Play opens the game in {store}, which installs and runs it: sign in to {store} there. When {store} is not on this PC, its installer is downloaded and runs the first time you play.": "Spielen öffnet das Spiel in {store}, das es installiert und startet: Melde dich dort bei {store} an. Ist {store} nicht auf diesem PC, wird sein Installationsprogramm heruntergeladen und beim ersten Spielen ausgeführt.",

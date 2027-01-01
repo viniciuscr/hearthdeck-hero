@@ -54,7 +54,7 @@ impl CollectionView {
     }
 
     pub(in crate::collection::console) fn on_video_search(&self) -> bool {
-        self.is_youtube() && !self.console.results && self.console_tab_spec().1.source == videos::SEARCH
+        self.is_youtube() && self.console.results.is_none() && self.console_tab_spec().1.source == videos::SEARCH
     }
 
     fn video_query(&self) -> Query {

@@ -50,6 +50,12 @@ pub(crate) struct Nav {
     screen: Glide,
 }
 
+impl Nav {
+    pub(super) fn on_row(&self) -> bool {
+        self.group.is_none()
+    }
+}
+
 impl Default for Nav {
     fn default() -> Self {
         Self {
@@ -122,7 +128,7 @@ impl CollectionView {
             lead.truncate(RECENT);
             return (games, lead);
         }
-        let fresh: Vec<SharedString> = top_recent(&games, RECENT).into_iter().map(|g| SharedString::from(g.key.clone())).collect();
+        let fresh = self.browse_keys(spec, top_recent(&games, RECENT).iter().map(|g| g.as_ref()).collect());
         let space = self.space;
         let nav = &mut self.tab_nav(tab).xbox;
         if nav.row_for.as_deref() != Some(spec.source.as_str()) {
@@ -139,10 +145,15 @@ impl CollectionView {
             return super::no_games();
         }
         let theme = look::theme();
-        let shelves = if theme.layouts.xbox_groups { self.shelves_under_lead(&spec.source) } else { Vec::new() };
+        let shelves = if theme.layouts.xbox_groups { self.shelves_under_lead(tab, &spec.source) } else { Vec::new() };
         let m = self.xbox_metrics(window);
 
-        let nav = &mut self.tab_nav(tab).xbox;
+        let tab_nav = self.tab_nav(tab);
+        if let Some(i) = tab_nav.sorted_position(&recent, tab_nav.xbox.col) {
+            tab_nav.xbox.col = i;
+            tab_nav.xbox.row.jump(Goal::Start(i.saturating_sub(1)));
+        }
+        let nav = &mut tab_nav.xbox;
         // A reload rebuilds the row: the focus follows the **title** it was on;
         // "My games" is the last tile and stays there when the row grows.
         if nav.mine {
@@ -160,10 +171,10 @@ impl CollectionView {
         let (row, screen) = (nav.row.clone(), nav.screen.clone());
 
         let focused = match group {
-            Some(g) => Some(shelves[g].keys[cols[g]].clone()),
+            Some(g) => Some(shelves[g].keys()[cols[g]].clone()),
             None => recent.get(col).cloned(),
         };
-        // "My games" keeps the latest game's art behind it.
+        // "My games" keeps the first game's art behind it.
         self.console_focus_game(focused.clone().or_else(|| recent.first().cloned()), cx);
 
         let scale = kit::scale();
@@ -241,7 +252,7 @@ impl CollectionView {
                 .pb(u(PAD + label_room()))
                 .overflow_x_scroll()
                 .track_scroll(rows[g].handle());
-            for (c, key) in shelf.keys.iter().enumerate() {
+            for (c, key) in shelf.keys().iter().enumerate() {
                 let load = in_sight && super::loads(&seen, c, cols[g]);
                 // Portrait covers, so a game in the row above and in a shelf never share a tile's animation.
                 let tile = self.console_tile_shaped(key, TileShape::Portrait, sw, sh, group == Some(g) && c == cols[g], load, window);
@@ -250,7 +261,7 @@ impl CollectionView {
             let caption =
                 div().flex_none().h(u(CAPTION)).px(u(SIDE)).flex().items_end().text_color(theme::text_primary()).child(shelf_heading(
                     &shelf.title,
-                    Some(shelf.keys.len()),
+                    Some(shelf.keys().len()),
                     17.,
                 ));
             let section = div().flex_none().h(u(m.shelf)).flex().flex_col().child(caption).child(line.child(rows[g].driver()));
@@ -326,7 +337,7 @@ impl CollectionView {
         if games.is_empty() && recent.is_empty() {
             return false;
         }
-        let shelves = if look::theme().layouts.xbox_groups { self.shelves_under_lead(&spec.source) } else { Vec::new() };
+        let shelves = if look::theme().layouts.xbox_groups { self.shelves_under_lead(tab, &spec.source) } else { Vec::new() };
         let m = self.xbox_metrics(window);
         let wrap = look::theme().nav.wrap;
         let nav = &mut self.tab_nav(tab).xbox;
@@ -345,7 +356,7 @@ impl CollectionView {
                 nav.row.go(Goal::Start(nav.col.saturating_sub(1)));
             }
             (Pad::Left | Pad::Right, Some(g)) => {
-                let n = shelves[g].keys.len();
+                let n = shelves[g].keys().len();
                 let cols = &mut nav.lines.cols;
                 cols[g] = super::step(cols[g].min(n - 1), n, pad.dir(), wrap);
                 nav.lines.glides[g].go(Goal::Start(nav.lines.cols[g].saturating_sub(1)));
@@ -366,7 +377,7 @@ impl CollectionView {
             }
             (Pad::A | Pad::X, group) => {
                 let key = match group {
-                    Some(g) => shelves[g].keys.get(nav.lines.cols[g]),
+                    Some(g) => shelves[g].keys().get(nav.lines.cols[g]),
                     None => recent.get(nav.col),
                 };
                 if let Some(key) = key.cloned() {

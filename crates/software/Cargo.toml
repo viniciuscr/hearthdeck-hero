@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Finding the programs installed on the computer (Start menu and Microsoft Store apps on Windows, .desktop entries on Linux) and drawing their icons, for the software tools the user adds"
 
+[lib]
+doctest = false
+
 [dependencies]
 fork-brand = { path = "../fork-brand" }
 heronite-data = { path = "../data" }
@@ -19,6 +22,7 @@ serde_json.workspace = true
 shlex.workspace = true
 
 [dev-dependencies]
+heronite-testing = { path = "../testing" }
 tempfile.workspace = true
 
 [lints]

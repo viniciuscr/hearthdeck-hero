@@ -4,7 +4,7 @@ use heronite_data::ui_state::{DrawerMode, FocusCoverSize, GridPolicy, GRID_COVER
 
 use super::grid_policy;
 use super::vm::ListItem;
-use super::CollectionView;
+use super::{CollectionMode, CollectionView};
 use crate::theme;
 
 const GRID_PAD: f32 = 22.;
@@ -34,6 +34,7 @@ pub(super) struct GridUi {
     pub drawer_closed: bool,
     /// Transient: closing the bar or leaving its layout returns it to compact mode.
     pub bar_expanded: bool,
+    pub bar_size: std::rc::Rc<super::grid_bar::BarSize>,
     pub menu_press: bool,
     /// Scroll the selected card into view once the new columns are laid out.
     pub reveal: bool,
@@ -67,7 +68,9 @@ pub(super) fn drawer_min_width(viewport_w: f32) -> f32 {
 impl CollectionView {
     pub(super) fn list_metrics(&self) -> ListMetrics {
         let k = if theme::appearance().density == heronite_data::appearance::Density::Compact { 0.5 } else { 1. };
-        if self.ui.grid_view {
+        if self.ui.mode == CollectionMode::List {
+            ListMetrics { pad_l: 12., pad_r: 12., gap_x: 0., gap_y: 0. }
+        } else if self.ui.mode.uses_drawer() {
             let k = k * grid_policy::gap_factor(self.grid_policy().gap);
             ListMetrics { pad_l: GRID_PAD, pad_r: GRID_PAD, gap_x: GRID_GAP_X * k, gap_y: GRID_GAP_Y * k }
         } else {
@@ -92,11 +95,11 @@ impl CollectionView {
 
     pub(super) fn drawer_open(&self) -> bool {
         // While selecting several games the dock acts on them: the grid takes the whole width.
-        self.ui.grid_view && self.focus.is_some() && !self.grid.drawer_closed && !self.sel.active()
+        self.ui.mode.uses_drawer() && self.focus.is_some() && !self.grid.drawer_closed && !self.sel.active()
     }
 
     pub(super) fn list_layout(&mut self, viewport_w: f32) -> (f32, usize) {
-        if !self.ui.grid_view {
+        if !self.ui.mode.uses_drawer() {
             let (w, cols) = self.focus_list_layout(viewport_w);
             let m = self.list_metrics();
             if self.ui.focus_list {
@@ -114,6 +117,10 @@ impl CollectionView {
         } else {
             viewport_w
         };
+        if self.ui.mode == CollectionMode::List {
+            self.card_w = w;
+            return (w, 1);
+        }
         let gap = self.list_metrics().gap_x;
         let widen = self.card_widen();
         let fixed = policy.columns.and_then(|n| {
@@ -142,19 +149,21 @@ impl CollectionView {
         (cols, ((room - m.gap_x * (cols - 1) as f32) / cols as f32).floor())
     }
 
-    /// Focus (list + details) or Grid.
-    pub(super) fn set_grid_view(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.show_grid_view(on, cx) {
+    pub(super) fn set_mode(&mut self, mode: CollectionMode, cx: &mut Context<Self>) {
+        if self.show_mode(mode, cx) {
             self.save_ui();
         }
     }
 
-    pub(super) fn show_grid_view(&mut self, on: bool, cx: &mut Context<Self>) -> bool {
-        if self.ui.grid_view == on {
+    pub(super) fn show_mode(&mut self, mode: CollectionMode, cx: &mut Context<Self>) -> bool {
+        if self.ui.mode == mode {
             return false;
         }
-        self.ui.grid_view = on;
-        self.grid.drawer_closed = !self.ui.grid_open_on_select;
+        self.ui.mode = mode;
+        self.table.clear_cursor();
+        // Enter List with the columns in view. Selecting a row opens the drawer.
+        self.grid.drawer_closed = mode == CollectionMode::List || !self.ui.grid_open_on_select;
+        self.row_heights.clear_core();
         self.grid.bar_expanded = false;
         self.grid.reveal = true;
         self.focus_scroll.set_offset(point(px(0.), px(0.)));
@@ -163,12 +172,12 @@ impl CollectionView {
     }
 
     pub(super) fn start_theme(&mut self, start: heronite_themes::manifest::StartView, cx: &mut Context<Self>) {
-        let (grid, rows) = (self.ui.grid_view, self.ui.focus_list);
-        self.ui.start_theme(start.grid, start.rows);
-        let (to_grid, to_rows) = (self.ui.grid_view, self.ui.focus_list);
-        if to_grid != grid {
-            self.ui.grid_view = grid;
-            self.show_grid_view(to_grid, cx);
+        let (mode, rows) = (self.ui.mode, self.ui.focus_list);
+        self.ui.start_theme(start.mode, start.rows);
+        let (to_mode, to_rows) = (self.ui.mode, self.ui.focus_list);
+        if to_mode != mode {
+            self.ui.mode = mode;
+            self.show_mode(to_mode, cx);
         }
         if to_rows != rows {
             // The rows change height even when the columns stay the same.
@@ -200,7 +209,7 @@ impl CollectionView {
             "enter" => {
                 let Some(key) = self.selected.clone() else { return false };
                 // In the grid the drawer shows the game the key acts on.
-                if self.ui.grid_view {
+                if self.ui.mode.uses_drawer() {
                     self.grid.drawer_closed = false;
                 }
                 self.enter_primary(&key, window, cx);
@@ -288,53 +297,75 @@ impl CollectionView {
     pub(super) fn build_ext_widgets(
         &self,
         target: heronite_ext::manifest::WidgetTarget,
-        game_key: &str,
+        vm: &super::vm::FocusVm,
+        layout: Option<(&heronite_themes::layout::LayoutNode, bool)>,
         cx: &mut Context<Self>,
-    ) -> std::collections::HashMap<String, ExtWidgetPart> {
+    ) -> super::game_panels::GameWidgetSet {
         use crate::ui::hui::{contribution_slot, Contribution};
+        let game_key = vm.key.as_ref();
         let mut slot_key = "";
         let mut items = Vec::new();
-        for m in crate::ui::hui::cached_manifests() {
+        let manifests = crate::ui::hui::cached_manifests();
+        for m in &manifests {
             for w in &m.contributes.widgets {
                 if w.targets.contains(&target) {
                     let (slot, item_id) = contribution_slot(Contribution::Widget(target), &m.id, &w.id);
                     slot_key = slot;
-                    items.push((item_id, (m.clone(), w.clone())));
+                    items.push((item_id, (m, w)));
                 }
             }
         }
+        // Preferences win. Use the full id to break ties, independent of installation order.
+        items.sort_by(|a, b| a.0.cmp(&b.0));
         let ordered = crate::ui::hui::slots::filter_and_order(slot_key, items);
-        crate::ui::hui::pictures::sync_library(self.lib.as_ref(), &self.art, cx);
         if ordered.is_empty() {
-            return std::collections::HashMap::new();
+            return Default::default();
         }
-        let ext_data = crate::services::extensions::theme_data(Some(game_key));
-        let mut out = std::collections::HashMap::with_capacity(ordered.len());
+        let ext_data = std::cell::LazyCell::new(|| crate::services::extensions::theme_data(Some(game_key)));
+        let mut out = super::game_panels::GameWidgetSet::default();
+        let mut claimed = Vec::new();
         let places = crate::theme::ext_sections();
         for (full_id, (manifest, spec)) in ordered {
             // Switched off in Settings → Appearance → Game sections: not run.
-            if matches!(target, heronite_ext::manifest::WidgetTarget::Focus | heronite_ext::manifest::WidgetTarget::Drawer)
-                && places.hidden(&full_id)
-            {
+            let panel = spec.replaced();
+            if let Some(panel) = panel {
+                if claimed.contains(&panel) || !super::game_panels::eligible(panel, vm, layout, &full_id) {
+                    continue;
+                }
+                claimed.push(panel);
+            } else if places.hidden(&full_id) {
                 continue;
             }
             // The widget's own surface, live.
-            use crate::ui::hui::widgets::{widget_view, WidgetShown};
+            use crate::ui::hui::widgets::{widget_view_for, WidgetShown};
             let live = match spec.surface.as_deref() {
-                Some(surf) => widget_view(&manifest.id, &spec.id, surf, target, Some(game_key), cx),
+                Some(surf) => widget_view_for(&manifest.id, &spec.id, surf, target, Some(game_key), panel, cx),
                 None => WidgetShown::Pending,
             };
             let (body, actions) = match live {
                 WidgetShown::Live { body, actions } => (body, actions),
                 // Nothing for this game: no room taken.
                 WidgetShown::Empty => continue,
+                // Published extension data is not a successful replacement frame.
+                WidgetShown::Pending if panel.is_some() => continue,
                 WidgetShown::Pending => match ext_data_rows(&manifest.id, ext_data.as_deref()) {
                     Some(rows) => (rows, Vec::new()),
                     None => continue,
                 },
             };
             let title = spec.label.clone().unwrap_or_else(|| manifest.name.clone()).into();
-            out.insert(full_id, ExtWidgetPart { title, body, actions });
+            let source = panel.map(|_| {
+                let owner = heronite_i18n::tr!("Extension · {name}", name = &manifest.name);
+                div()
+                    .id(SharedString::from(format!("panel-source-{full_id}")))
+                    .flex_none()
+                    .aria_label(owner.clone())
+                    .child(crate::ui::icon(crate::icons::Icon::Extension, px(15.), theme::text_muted()))
+                    .tooltip(crate::ui::tooltip(owner))
+                    .into_any_element()
+            });
+            let part = ExtWidgetPart { title, source, body, actions };
+            out.insert(full_id, panel, layout.is_none_or(|(_, auto)| auto), part);
         }
         out
     }
@@ -342,6 +373,8 @@ impl CollectionView {
 
 pub(super) struct ExtWidgetPart {
     pub title: SharedString,
+    /// Host attribution beside the title when taking over a native panel.
+    pub source: Option<AnyElement>,
     pub body: AnyElement,
     /// Its title's icon buttons (a refresh), at the title's right.
     pub actions: Vec<AnyElement>,

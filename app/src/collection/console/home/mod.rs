@@ -64,7 +64,7 @@ impl CollectionView {
             self.console.home.view = Some(view);
         }
         self.console.home.back = false;
-        self.console.results = false;
+        self.console.close_results();
         self.console.screen = Screen::Home;
         cx.notify();
     }

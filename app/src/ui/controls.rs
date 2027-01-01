@@ -147,7 +147,7 @@ pub fn icon_badge(ic: Icon) -> Div {
 /// Least width of a [`row`]'s label before its control goes under it.
 pub const ROW_LABEL_MIN_W: f32 = 200.;
 
-fn row_with(label: SharedString, description: Option<&str>, after_label: Option<AnyElement>, control: impl IntoElement) -> Div {
+pub(crate) fn row_with(label: SharedString, description: Option<&str>, after_label: Option<AnyElement>, control: impl IntoElement) -> Div {
     div()
         .relative()
         .children(super::find::flash(&label, 8.))
@@ -349,7 +349,7 @@ pub fn panel_button(id: impl Into<ElementId>, ic: Icon, icon_size: f32) -> State
         .items_center()
         .justify_center()
         .size(px(32.))
-        .rounded_full()
+        .map(theme::control_corners)
         .bg(theme::ink_a(0.08))
         .cursor_pointer()
         .hover(|s| s.bg(theme::ink_a(0.14)))
@@ -424,7 +424,7 @@ fn button_base(
         .gap(px(6.))
         .h(px(if small { theme::BUTTON_H_SM } else { theme::BUTTON_H }))
         .px(px(if small { 12. } else { 16. }))
-        .rounded_full()
+        .map(theme::control_corners)
         .whitespace_nowrap()
         .text_size(px(13.))
         .when_some(ic, |b, ic| {
@@ -534,7 +534,7 @@ pub fn icon_tabs<T: Copy + PartialEq + 'static, L: Clone + Into<SharedString>>(
     on_select: impl Fn(T, &mut Window, &mut App) + 'static,
 ) -> Div {
     let items = items.iter().map(|(value, label, ic)| (*value, label.clone(), Some(*ic)));
-    segments(id, items, active, true, on_select)
+    segments(id, items, active, true, None, on_select)
 }
 
 /// [`tabs`] that can be switched off (`enabled` false: dimmed, nothing happens on a click).
@@ -546,7 +546,20 @@ pub fn segmented<T: Copy + PartialEq + 'static, L: Clone + Into<SharedString>>(
     on_select: impl Fn(T, &mut Window, &mut App) + 'static,
 ) -> Div {
     let items = items.iter().map(|(value, label)| (*value, label.clone(), None));
-    segments(id, items, active, enabled, on_select)
+    segments(id, items, active, enabled, None, on_select)
+}
+
+/// [`segmented`] with one item (`locked`) that cannot be chosen now: it is dimmed, and a click on
+/// it still reaches `on_select`, which says why.
+pub fn segmented_locked<T: Copy + PartialEq + 'static, L: Clone + Into<SharedString>>(
+    id: &str,
+    items: &[(T, L)],
+    active: T,
+    locked: Option<T>,
+    on_select: impl Fn(T, &mut Window, &mut App) + 'static,
+) -> Div {
+    let items = items.iter().map(|(value, label)| (*value, label.clone(), None));
+    segments(id, items, active, true, locked, on_select)
 }
 
 fn segments<T: Copy + PartialEq + 'static, L: Into<SharedString>>(
@@ -554,6 +567,7 @@ fn segments<T: Copy + PartialEq + 'static, L: Into<SharedString>>(
     items: impl Iterator<Item = (T, L, Option<Icon>)>,
     active: T,
     enabled: bool,
+    locked: Option<T>,
     on_select: impl Fn(T, &mut Window, &mut App) + 'static,
 ) -> Div {
     let on_select = std::rc::Rc::new(on_select);
@@ -565,11 +579,12 @@ fn segments<T: Copy + PartialEq + 'static, L: Into<SharedString>>(
         .p(px(4.))
         .flex_wrap()
         .max_w_full()
-        .rounded(px(18.))
+        .rounded(px(theme::control_radius().unwrap_or(18.)))
         .bg(theme::seg_track())
         .when(!enabled, |d| d.opacity(0.45));
     for (i, (v, label, ic)) in items.enumerate() {
         let is_active = v == active;
+        let is_locked = locked == Some(v);
         let cb = on_select.clone();
         track = track.child(
             div()
@@ -580,13 +595,14 @@ fn segments<T: Copy + PartialEq + 'static, L: Into<SharedString>>(
                 .gap(px(7.))
                 .px(px(12.))
                 .py(px(6.))
-                .rounded_full()
+                .map(theme::control_corners)
                 .text_size(px(13.))
                 .whitespace_nowrap()
                 .text_color(if is_active { theme::text_bright() } else { theme::seg_text().into() })
                 .when(is_active, |d| d.bg(theme::seg_active()))
+                .when(is_locked, |d| d.opacity(0.45))
                 .when(enabled, |d| d.cursor_pointer().on_click(move |_, w, cx| cb(v, w, cx)))
-                .when(enabled && !is_active, |d| d.hover(|s| s.text_color(theme::text_bright())))
+                .when(enabled && !is_active && !is_locked, |d| d.hover(|s| s.text_color(theme::text_bright())))
                 .children(ic.map(|ic| icon(ic, px(15.), if is_active { theme::accent() } else { theme::seg_text() })))
                 .child(label.into()),
         );
@@ -596,7 +612,7 @@ fn segments<T: Copy + PartialEq + 'static, L: Into<SharedString>>(
 
 /// The track of a segmented control in a popover, `h` px tall ([`tabs`] in a page): its [`seg_item`]s share the width.
 pub fn seg_track(id: impl Into<ElementId>, h: f32) -> Stateful<Div> {
-    div().id(id).flex().gap(px(2.)).h(px(h)).p(px(3.)).rounded_full().bg(theme::seg_track())
+    div().id(id).flex().gap(px(2.)).h(px(h)).p(px(3.)).map(theme::control_corners).bg(theme::seg_track())
 }
 
 /// One choice of a [`seg_track`].
@@ -610,7 +626,7 @@ pub fn seg_item(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         .justify_center()
         .gap(px(6.))
         .px(px(10.))
-        .rounded_full()
+        .map(theme::control_corners)
         .text_size(px(13.))
         .whitespace_nowrap()
         .cursor_pointer()
@@ -628,7 +644,7 @@ pub fn icon_button(id: impl Into<ElementId>, ic: Icon, size: f32, enabled: bool)
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .map(theme::control_corners)
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(theme::ink_a(0.08))))
         .when(!enabled, |d| d.opacity(0.3))
         .child(icon(ic, px(size), theme::text_muted()))

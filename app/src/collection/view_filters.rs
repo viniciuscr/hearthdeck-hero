@@ -115,7 +115,20 @@ impl CollectionView {
         self.reload_categories(cx);
     }
 
-    pub(super) fn open_manage_categories(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn native_categories(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_categories_dialog(None, window, cx);
+    }
+
+    pub(super) fn debug_manage_categories(&mut self, spec: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (mode, name) = match spec.split_once(':') {
+            Some((m, n)) => (m, (!n.is_empty()).then_some(n)),
+            None => (spec, None),
+        };
+        let open = matches!(mode, "pick" | "custom").then_some((name, mode == "custom"));
+        self.open_categories_dialog(open, window, cx);
+    }
+
+    fn open_categories_dialog(&mut self, debug_pick: Option<(Option<&str>, bool)>, window: &mut Window, cx: &mut Context<Self>) {
         use crate::dialogs::manage_categories::{CategoryAction, Looks, ManageCategoriesDialog, SmartRow};
         let Some(ctx) = self.dialog_ctx() else { return };
         self.open_menu = None;
@@ -133,7 +146,13 @@ impl CollectionView {
             })
             .collect();
         let looks = Looks { manual: self.ui.category_looks.clone(), smart };
-        let view = cx.new(|cx| ManageCategoriesDialog::new(ctx, looks, window, cx));
+        let view = cx.new(|cx| {
+            let mut dlg = ManageCategoriesDialog::new(ctx, looks, window, cx);
+            if let Some((name, custom)) = debug_pick {
+                dlg.debug_open_picker(name, custom, window, cx);
+            }
+            dlg
+        });
         cx.subscribe_in(&view, window, |this, _, ev: &CategoryAction, window, cx| match ev {
             CategoryAction::Colour { name, colour } => this.set_manual_colour(name, colour.clone(), cx),
             CategoryAction::Pin { smart, key, pinned } => {
@@ -161,6 +180,12 @@ impl CollectionView {
 
     /// The library fields manager, on `field` (companies by default).
     pub(super) fn open_manage_fields(&mut self, field: Option<Field>, window: &mut Window, cx: &mut Context<Self>) {
+        if field.is_some() || !self.try_workflow(heronite_package::desktop_action::DesktopAction::Fields, window, cx) {
+            self.native_fields(field, window, cx);
+        }
+    }
+
+    pub(super) fn native_fields(&mut self, field: Option<Field>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ctx) = self.dialog_ctx() else { return };
         self.open_menu = None;
         self.context_menu = None;

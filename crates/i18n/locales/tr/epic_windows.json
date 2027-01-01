@@ -1,6 +1,5 @@
 {
   "Add the games the Epic Games Launcher installed on this PC, without downloading them again. Its files are not moved or deleted.": "Epic Games Launcher’ın bu bilgisayara yüklediği oyunları tekrar indirmeden ekleyin. Dosyaları taşınmaz veya silinmez.",
-  "Epic Games Launcher": "Epic Games Launcher",
   "Games it installed on this PC, without downloading them again": "Bu bilgisayara yüklediği oyunları yeniden indirmeden kullanın",
   "Games that use Epic Online Services show it with Shift+F3.": "Epic Online Services kullanan oyunlar, Shift+F3 ile overlay’i gösterir.",
   "Import its games": "Oyunlarını içe aktar",
@@ -9,6 +8,7 @@
   "Importing...": "İçe aktarılıyor…",
   "Importing…": "İçe aktarılıyor…",
   "Logging in to Epic Games...": "Epic Games oturumu açılıyor...",
+  "Open the Epic Games Launcher to uninstall \"{title}\"?": "“{title}” oyununu kaldırmak için Epic Games Launcher açılsın mı?",
   "No new games from the Epic Games Launcher": "Epic Games Launcher’da yeni oyun yok",
   "On Windows the overlay is on or off for every game at once.": "Windows’ta overlay tüm oyunlar için birlikte açılır veya kapanır.",
   "Play opens the game in {store}, which installs and runs it: sign in to {store} there. When {store} is not on this PC, its installer is downloaded and runs the first time you play.": "Oyna düğmesi oyunu, onu kurup çalıştıran {store} uygulamasında açar. Orada {store} oturumunu açın. {store} bu bilgisayarda yoksa, ilk oynayışınızda yükleyici indirilip çalıştırılır.",

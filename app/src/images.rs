@@ -4,11 +4,15 @@ use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 use gpui_kit::{RenderImage, SharedString, Window};
+use heronite_data::cover_family::CoverFamily;
 use heronite_data::AppPaths;
 use heronite_images::{Decoded, ImageError, Loader, LoaderConfig, Opts, Request, RequestKey, Variant};
 
-/// A finished load: texture id, request generation, result.
-pub type Loaded = (SharedString, u64, Result<Arc<Decoded>, ImageError>);
+mod fronts;
+use fronts::Fronts;
+
+/// A finished load and, for a measured front, the game and its source dimensions.
+pub type Loaded = (SharedString, u64, Result<Arc<Decoded>, ImageError>, Option<(SharedString, Option<(u32, u32)>)>);
 
 /// Converts the data layer's chain (which ends with the bundled placeholder marker) to the loader's.
 pub fn to_chain(chain: &[heronite_data::ImageRef]) -> Vec<heronite_images::ImageRef> {
@@ -80,13 +84,35 @@ impl ArtChains {
         heronite_data::art::has_stage_art(&self.ctx(lib), g)
     }
 
-    pub fn family_own(&self, family: heronite_data::cover_family::CoverFamily, key: &str) -> Vec<heronite_images::ImageRef> {
+    /// A cover and its fallbacks, shared by the picture and its reflection.
+    pub fn family(&self, family: CoverFamily, key: &str, cover_key: &str) -> Vec<heronite_images::ImageRef> {
+        let tall = self.cover(cover_key);
+        if family == CoverFamily::Tall {
+            return tall;
+        }
+        let own = self.family_own(family, cover_key);
+        let stage = if family == CoverFamily::Wide { self.stage(key) } else { Vec::new() };
+        heronite_data::art::pick_family(family, &own, &stage, &tall).0
+    }
+
+    pub fn family_own(&self, family: CoverFamily, key: &str) -> Vec<heronite_images::ImageRef> {
         let Some(lib) = self.lib.as_deref() else { return Vec::new() };
         let Some(g) = lib.get(key) else { return Vec::new() };
         to_chain(&heronite_data::art::family_art(&self.ctx(lib), g, family))
     }
 
-    pub fn has_family_own(&self, family: heronite_data::cover_family::CoverFamily, key: &str) -> bool {
+    /// Dedicated front covers only. A wide cover's usual chain can include a background.
+    pub fn append_fronts(&self, key: &str, chain: &mut Vec<heronite_images::ImageRef>) {
+        for family in [CoverFamily::Square, CoverFamily::Wide] {
+            for picture in self.family_own(family, key) {
+                if !chain.contains(&picture) {
+                    chain.push(picture);
+                }
+            }
+        }
+    }
+
+    pub fn has_family_own(&self, family: CoverFamily, key: &str) -> bool {
         let Some(lib) = self.lib.as_deref() else { return false };
         let Some(g) = lib.get(key) else { return false };
         heronite_data::art::has_family_art(&self.ctx(lib), g, family)
@@ -152,6 +178,7 @@ fn kept_by_count(id: &str) -> bool {
 
 pub struct ImageStore {
     loader: Loader,
+    pub(crate) fronts: Fronts,
     tx: UnboundedSender<Loaded>,
     ready: HashMap<SharedString, (Arc<RenderImage>, usize)>,
     order: VecDeque<SharedString>,
@@ -177,10 +204,12 @@ impl ImageStore {
     }
 
     fn with_opts(opts: Opts) -> (Self, UnboundedReceiver<Loaded>) {
+        let fronts = Fronts::new(opts.images_cache_dir.clone());
         let loader = Loader::new(LoaderConfig { threads: 3, opts });
         let (tx, rx) = unbounded();
         let store = Self {
             loader,
+            fronts,
             tx,
             ready: HashMap::new(),
             order: VecDeque::new(),
@@ -206,6 +235,20 @@ impl ImageStore {
         variant: Variant,
         priority: i32,
     ) -> Option<Arc<RenderImage>> {
+        self.request(id, chain, width, height, variant, priority, None)
+    }
+
+    /// A compact row also needs the original proportions of the picture that loaded.
+    pub(crate) fn request(
+        &mut self,
+        id: &SharedString,
+        chain: impl FnOnce() -> Vec<heronite_images::ImageRef>,
+        width: u32,
+        height: u32,
+        variant: Variant,
+        priority: i32,
+        front: Option<&SharedString>,
+    ) -> Option<Arc<RenderImage>> {
         let mut chain = Some(chain);
         let mut fresh = None;
         if self.recheck.remove(id) {
@@ -216,6 +259,14 @@ impl ImageStore {
             fresh = Some(next);
         }
         if let Some((img, _)) = self.ready.get(id) {
+            // A matching Whole texture can predate the switch to compact rows.
+            if let Some(game) = front {
+                let source = self.sources.get(id).copied();
+                if self.fronts.measured(game, source).is_none() {
+                    let s = img.size(0);
+                    self.fronts.record(game.clone(), id.clone(), source, (s.width.0 as u32, s.height.0 as u32));
+                }
+            }
             self.used.insert(id.clone(), Instant::now());
             if self.order.back() != Some(id) {
                 if let Some(pos) = self.order.iter().position(|k| k == id) {
@@ -245,8 +296,10 @@ impl ImageStore {
         log::debug!("image request {id}");
         let tx = self.tx.clone();
         let key = id.clone();
-        let req_key = self.loader.submit(Request { chain, width, height, variant, priority }, move |res| {
-            let _ = tx.unbounded_send((key, generation, res));
+        let measure = front.map(|game| (game.clone(), self.fronts.cache.clone()));
+        let req_key = self.loader.submit_with_source(Request { chain, width, height, variant, priority }, move |res, source| {
+            let size = measure.zip(source).map(|((game, cache), source)| (game, fronts::original(source, &cache)));
+            let _ = tx.unbounded_send((key, generation, res, size));
         });
         self.pending.insert(id.clone(), (generation, req_key));
         None
@@ -264,7 +317,7 @@ impl ImageStore {
         self.evicted.push(img);
     }
 
-    pub fn on_loaded(&mut self, (id, generation, res): Loaded) {
+    pub fn on_loaded(&mut self, (id, generation, res, front): Loaded) {
         log::debug!("image loaded {id}: {}", if res.is_ok() { "ok" } else { "err" });
         if self.pending.get(&id).map(|(g, _)| *g) != Some(generation) {
             return;
@@ -272,6 +325,14 @@ impl ImageStore {
         self.pending.remove(&id);
         match res {
             Ok(decoded) => {
+                if let Some((game, original)) = front {
+                    // A thumbnail may outlive the original. Keep a known measurement
+                    // for the same source before using the rounded, fitted dimensions.
+                    let source = self.sources.get(&id).copied();
+                    let known = original.or_else(|| self.fronts.measured(&game, source));
+                    let size = fronts::displayed_size(known, (decoded.width, decoded.height));
+                    self.fronts.record(game, id.clone(), source, size);
+                }
                 let decoded = Decoded::from_shared(decoded);
                 let size = decoded.byte_len();
                 let frame = image::Frame::new(decoded.into_image_buffer());
@@ -387,6 +448,7 @@ impl ImageStore {
     /// [`invalidate`](Self::invalidate) for the ids `hit` says yes to.
     fn invalidate_matching(&mut self, hit: impl Fn(&str) -> bool) {
         let hit = |k: &SharedString| hit(k.as_ref());
+        self.fronts.invalidate(hit);
         let ids: Vec<SharedString> = self.ready.keys().filter(|k| hit(k)).cloned().collect();
         for id in &ids {
             self.remove(id);
@@ -418,6 +480,17 @@ impl ImageStore {
     /// same pictures, another one once they change.
     pub fn source(&self, id: &SharedString) -> Option<u64> {
         self.sources.get(id).copied()
+    }
+
+    /// Whether a picture is ready or has a source left to try. A layout may
+    /// consult this without displaying the picture, so never queue a load.
+    pub fn has_source(&self, id: &SharedString, chain: impl FnOnce() -> Vec<heronite_images::ImageRef>) -> bool {
+        if self.sources.contains_key(id) && !self.recheck.contains(id) {
+            return !self.is_failed(id);
+        }
+        // As in get_or_request, a changed chain gets a fresh try on reload.
+        let next = chain();
+        !next.is_empty() && (!self.is_failed(id) || self.source(id) != Some(chain_hash(&next)))
     }
 
     /// Every source of `id` failed: there is no image to wait for.
@@ -457,8 +530,138 @@ mod tests {
         s.next_gen += 1;
         let generation = s.next_gen;
         s.pending.insert(id.into(), (generation, RequestKey(0)));
-        s.on_loaded((id.into(), generation, Ok(Arc::new(decoded))));
+        s.on_loaded((id.into(), generation, Ok(Arc::new(decoded)), None));
         s.used.insert(id.into(), Instant::now() - IN_USE * 2);
+    }
+
+    #[test]
+    fn compact_front_measures_the_winner_and_outlives_texture_eviction() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, mut rx) = store(dir.path());
+        let id = SharedString::from("c:g:40x36:whole");
+        let game = SharedString::from("g");
+        let broken = dir.path().join("bad.png");
+        let good = dir.path().join("box.png");
+        std::fs::write(&broken, b"not a picture").unwrap();
+        image::RgbaImage::new(701, 499).save(&good).unwrap();
+        let request = |s: &mut ImageStore| {
+            s.request(
+                &id,
+                || vec![heronite_images::ImageRef::File(broken.clone()), heronite_images::ImageRef::File(good.clone())],
+                40,
+                36,
+                Variant::Fit { ink: None },
+                1,
+                Some(&game),
+            )
+        };
+        assert_eq!(s.fronts.size(&game), None);
+        assert!(request(&mut s).is_none());
+        assert!(request(&mut s).is_none());
+        assert_eq!(s.pending.len(), 1);
+        s.on_loaded(futures::executor::block_on(rx.next()).unwrap());
+        assert_eq!(s.fronts.size(&game), Some((701, 499)));
+        let revision = s.fronts.revision;
+        assert!(request(&mut s).is_some());
+        s.forget_prefix("c:g:");
+        assert!(!s.ready.contains_key(&id));
+        assert_eq!(s.fronts.size(&game), Some((701, 499)));
+        assert!(request(&mut s).is_none());
+        s.on_loaded(futures::executor::block_on(rx.next()).unwrap());
+        assert_eq!(s.fronts.revision, revision);
+        assert_eq!(s.fronts.size(&game), Some((701, 499)));
+        s.invalidate(&["c:g:".into()]);
+        assert_eq!(s.fronts.size(&game), None);
+        assert_ne!(s.fronts.revision, revision);
+    }
+
+    #[test]
+    fn a_cached_thumbnail_does_not_replace_a_known_exact_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("images");
+        std::fs::create_dir(&cache).unwrap();
+        let mut opts = Opts::new(cache.clone(), Some(dir.path().join("thumbs")));
+        opts.allow_network = false;
+        let (mut s, mut rx) = ImageStore::with_opts(opts);
+        let url = "https://example.invalid/front.png";
+        let file = heronite_images::cache_path(&cache, url);
+        image::RgbaImage::new(401, 281).save_with_format(&file, image::ImageFormat::Png).unwrap();
+        let game: SharedString = "warm".into();
+        let id: SharedString = "c:warm:55x55:whole".into();
+        for _ in 0..2 {
+            let chain = || vec![heronite_images::ImageRef::Url(url.into())];
+            assert!(s.request(&id, chain, 55, 55, Variant::Fit { ink: None }, 1, Some(&game)).is_none());
+            s.on_loaded(futures::executor::block_on(rx.next()).unwrap());
+            assert!(s.ready.contains_key(&id));
+            assert_eq!(s.fronts.size(&game), Some((401, 281)));
+            s.forget_prefix("c:warm:");
+            if file.exists() {
+                std::fs::remove_file(&file).unwrap();
+            }
+        }
+        assert_eq!(s.fronts.revision, 1);
+    }
+
+    #[test]
+    fn a_dedicated_front_stays_measured_while_the_primary_retries_at_a_new_scale() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, mut rx) = store(dir.path());
+        let path = dir.path().join("wide.png");
+        image::RgbaImage::new(280, 200).save(&path).unwrap();
+        let game = SharedString::from("wide-only");
+        let size = Some((280, 200));
+        for side in [40, 55] {
+            let primary = format!("c:wide-only:{side}x{side}:whole").into();
+            let family = format!("c:wide-only:{side}x{side}:families:whole").into();
+            let variant = Variant::Fit { ink: None };
+            let revision = s.fronts.revision;
+            s.request(&primary, Vec::new, side, side, variant, 1, Some(&game));
+            assert!(s.is_failed(&primary));
+            let chain = || vec![heronite_images::ImageRef::File(path.clone())];
+            s.request(&family, chain, side, side, variant, 1, Some(&game));
+            if side == 55 {
+                assert_eq!(s.fronts.size(&game), size);
+                assert_eq!(s.fronts.revision, revision);
+            }
+            s.on_loaded(futures::executor::block_on(rx.next()).unwrap());
+            assert_eq!(s.fronts.size(&game), size);
+            s.forget_prefix("c:wide-only:");
+        }
+        assert_eq!(s.fronts.revision, 1);
+    }
+
+    #[test]
+    fn failed_and_stale_front_requests_cannot_set_geometry() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, mut rx) = store(dir.path());
+        let id: SharedString = "c:k:32x32:whole".into();
+        let game: SharedString = "k".into();
+        let path = dir.path().join("front.png");
+        let chain = || vec![heronite_images::ImageRef::File(path.clone())];
+        let request = |s: &mut ImageStore| s.request(&id, chain, 32, 32, Variant::Fit { ink: None }, 1, Some(&game));
+        std::fs::write(&path, b"broken").unwrap();
+        assert!(request(&mut s).is_none());
+        s.on_loaded(futures::executor::block_on(rx.next()).unwrap());
+        assert!(s.is_failed(&id));
+        assert_eq!(s.fronts.size(&game), None);
+        s.invalidate(&["c:k:".into()]);
+        image::RgbaImage::new(30, 40).save(&path).unwrap();
+        assert!(request(&mut s).is_none());
+        let old = futures::executor::block_on(rx.next()).unwrap();
+        assert!(old.2.is_ok());
+        s.invalidate(&["c:k:".into()]);
+        image::RgbaImage::new(140, 100).save(&path).unwrap();
+        assert!(request(&mut s).is_none());
+        s.on_loaded(old);
+        assert_eq!(s.fronts.size(&game), None);
+        s.on_loaded(futures::executor::block_on(rx.next()).unwrap());
+        assert_eq!(s.fronts.size(&game), Some((140, 100)));
+        s.forget_prefix("c:k:");
+        s.recheck_sources();
+        assert!(s.request(&id, Vec::new, 32, 32, Variant::Fit { ink: None }, 1, Some(&game)).is_none());
+        assert_eq!(s.fronts.measured(&game, s.source(&id)), None);
+        s.fronts.missing(&game);
+        assert_eq!(s.fronts.size(&game), None);
     }
 
     #[test]
@@ -476,6 +679,39 @@ mod tests {
         }
         ready(&mut s, "s:e:art", 1 << 20);
         assert!(!s.ready.contains_key("s:a:art") && s.ready.contains_key("s:e:art"));
+    }
+
+    #[test]
+    fn checking_a_cover_queues_nothing_and_tracks_failures_and_replacements() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, mut rx) = store(dir.path());
+        let id: SharedString = "c:a:10x10".into();
+        let missing = || vec![heronite_images::ImageRef::File(dir.path().join("missing.png"))];
+        assert!(!s.has_source(&id, || to_chain(&[heronite_data::ImageRef::Fallback])));
+        assert!(s.has_source(&id, missing));
+        assert!(s.pending.is_empty() && s.sources.is_empty());
+
+        request(&mut s, dir.path(), &id);
+        assert!(s.has_source(&id, || panic!("already pending")));
+        s.on_loaded(futures::executor::block_on(rx.next()).unwrap());
+        assert!(!s.has_source(&id, || panic!("already failed")));
+        s.recheck_sources();
+        assert!(!s.has_source(&id, missing));
+        let replacement = dir.path().join("replacement.png");
+        image::RgbaImage::from_pixel(10, 10, image::Rgba([10, 20, 30, 255])).save(&replacement).unwrap();
+        let with_fallback = || {
+            let mut chain = missing();
+            chain.push(heronite_images::ImageRef::File(replacement.clone()));
+            chain
+        };
+        assert!(s.has_source(&id, with_fallback));
+        assert!(s.pending.is_empty() && s.recheck.contains(&id));
+        assert!(s.get_or_request(&id, with_fallback, 10, 10, Variant::Cover, 1).is_none());
+        s.on_loaded(futures::executor::block_on(rx.next()).unwrap());
+        assert!(s.loaded(&id).is_some());
+        assert!(s.has_source(&id, || panic!("already loaded")));
+        s.recheck_sources();
+        assert!(!s.has_source(&id, Vec::new));
     }
 
     #[test]

@@ -310,7 +310,9 @@ impl CollectionView {
                 Item::Go(Page::Collection) => {
                     self.set_space(Space::Games, cx);
                     self.navigate(Page::Collection, window, cx);
-                    if self.console.screen != Screen::Tabs {
+                    if matches!(self.console.screen, Screen::Game(_)) {
+                        self.close_game_page();
+                    } else if self.console.screen != Screen::Tabs {
                         self.console.screen = Screen::Tabs;
                     }
                 }

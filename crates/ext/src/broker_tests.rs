@@ -82,8 +82,15 @@ impl LibraryHost for Fake {
     fn game_sessions(&self, _: &str) -> Result<Vec<SessionRecord>, String> {
         Ok(Vec::new())
     }
-    fn game_achievements(&self, _: &str) -> Result<Vec<AchievementRecord>, String> {
-        Ok(Vec::new())
+    fn game_achievements(&self, _: &str, source: Option<&str>) -> Result<Vec<AchievementRecord>, String> {
+        Ok(vec![AchievementRecord {
+            source: source.unwrap_or("primary").to_string(),
+            id: "A".into(),
+            name: "Alpha".into(),
+            progress: Some((3, 4)),
+            unlocked: false,
+            unlocked_at: None,
+        }])
     }
     fn stats_period(&self, days: u32) -> Result<PeriodStats, String> {
         Ok(PeriodStats { days, ..Default::default() })
@@ -284,6 +291,17 @@ impl LibraryHost for Fake {
     }
     fn navigate(&self, route: &str) -> Result<(), String> {
         self.opened.lock().push(format!("navigate:{route}"));
+        Ok(())
+    }
+    fn desktop_view(&self) -> Result<Option<crate::desktop::DesktopView>, String> {
+        Ok(Some((&heronite_data::ui_state::UiState::default()).into()))
+    }
+    fn run_action(&self, id: &str, action: heronite_package::desktop_action::DesktopAction) -> Result<(), String> {
+        self.opened.lock().push(format!("{id}:{action:?}"));
+        Ok(())
+    }
+    fn set_view(&self, id: &str, patch: crate::desktop::ViewPatch) -> Result<(), String> {
+        self.opened.lock().push(format!("{id}:{:?}", patch.mode));
         Ok(())
     }
     fn set_grid_policy(&self, _: &str, _: GridPolicyPatch) -> Result<(), String> {
@@ -715,6 +733,31 @@ fn emulators_list_needs_its_read_scope_and_names_no_path() {
         &permissions::granted_modules(&parse(&format!("{BASE}\n[permissions.library]\nread = [\"games\"]\n")).unwrap()),
         "emulators.list"
     ));
+}
+
+#[test]
+fn desktop_controls_require_a_new_grant_and_a_gesture_but_discovery_is_public() {
+    let denied = rig("");
+    let advertised = denied.call("app.capabilities", Value::Null, 0).unwrap();
+    assert!(advertised["desktopActions"].as_array().unwrap().contains(&json!("view.grid")));
+    assert!(denied.call("app.view", Value::Null, 0).is_err());
+    denied.with_gesture(1);
+    let grid_only = rig("[permissions.ui]\nlayout = true\n");
+    assert!(grid_only.call("app.view", Value::Null, 0).is_err());
+    grid_only.with_gesture(1);
+    let r = rig("[permissions.ui]\ndesktop = true\n");
+    assert!(r.call("app.view", Value::Null, 0).unwrap().get("list").is_some());
+    for (op, args) in [("app.runAction", json!({"id":"view.grid"})), ("app.setView", json!({"mode":"grid","sort":"playtime"}))] {
+        assert!(denied.call(op, args.clone(), 1).unwrap_err().contains("ui.desktop"));
+        assert!(grid_only.call(op, args.clone(), 1).unwrap_err().contains("ui.desktop"));
+        assert!(r.call(op, args.clone(), 0).unwrap_err().contains("user gesture"));
+        r.with_gesture(3);
+        assert_eq!(r.call(op, args, 3).unwrap(), json!(true));
+    }
+    assert!(r.call("app.runAction", json!({"id":"launch.start"}), 3).is_err());
+    assert!(r.call("app.setView", json!({"mode":"grid","showHidden":true}), 3).is_err());
+    assert_eq!(r.host.opened.lock().as_slice(), ["gate-demo:Grid", "gate-demo:Some(Grid)"]);
+    assert!(denied.host.opened.lock().is_empty());
 }
 
 #[test]
@@ -1181,6 +1224,19 @@ fn importer() -> Rig {
 
 fn achievements(n: usize) -> Value {
     json!((0..n).map(|i| json!({ "id": format!("a{i}"), "name": format!("A {i}"), "unlocked": i == 0 })).collect::<Vec<_>>())
+}
+
+#[test]
+fn reading_an_achievement_list_keeps_the_games_and_hidden_permission_checks() {
+    let args = json!({ "key": "alpha", "source": "local" });
+    assert!(rig("").call("games.achievements", args.clone(), 0).unwrap_err().contains("library.read.games"));
+    let r = importer();
+    let got = r.call("games.achievements", args, 0).unwrap();
+    assert_eq!(got[0]["source"], "local");
+    assert_eq!(got[0]["progress"], json!([3, 4]));
+    assert_eq!(r.call("library.achievements", json!({ "key": "alpha" }), 0).unwrap()[0]["source"], "primary");
+    assert_eq!(r.call("games.achievements", json!({ "key": "secret", "source": "imported" }), 0).unwrap(), json!([]));
+    assert!(r.call("games.achievements", json!({ "key": "alpha", "source": 42 }), 0).is_err());
 }
 
 #[test]

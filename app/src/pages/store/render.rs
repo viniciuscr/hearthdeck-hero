@@ -6,7 +6,7 @@ use heronite_i18n::tr;
 
 use super::{StoreKind, StorePage, Then};
 use crate::icons::Icon;
-use crate::pages::shelf::{covers_width, games_card};
+use crate::pages::shelf::covers_width;
 use crate::pages::{columns, stores};
 use crate::services::downloads::{Store, StoreState};
 use crate::ui::controls::{action_button, button, button_sm, caption, card, icon_button_sm, row, toggle_row, ButtonKind};
@@ -73,7 +73,7 @@ impl<K: StoreKind> StorePage<K> {
                 .into_any_element(),
             );
         }
-        if self.amazon_app {
+        if self.amazon_app && self.reading.enabled(cx) {
             let busy = self.svc.read(cx).amazon_app_importing();
             rows.push(
                 row(
@@ -90,7 +90,7 @@ impl<K: StoreKind> StorePage<K> {
                 .into_any_element(),
             );
         }
-        if self.galaxy {
+        if self.galaxy && self.reading.enabled(cx) {
             let busy = self.svc.read(cx).gog_galaxy_importing();
             rows.push(
                 row(
@@ -106,14 +106,46 @@ impl<K: StoreKind> StorePage<K> {
                 )
                 .into_any_element(),
             );
-            rows.push(
-                toggle_row(self.id("galaxy-launch"), tr!("Start with GOG Galaxy"), Some(tr!("The games GOG Galaxy installed start through GOG Galaxy, as with its own Play button: some games start only this way. Off, Heronite starts them itself.")), self.galaxy_launch)
+            if !self.official(cx) {
+                rows.push(
+                    toggle_row(self.id("galaxy-launch"), tr!("Start with GOG Galaxy"), Some(tr!("The games GOG Galaxy installed start through GOG Galaxy, as with its own Play button: some games start only this way. Off, Heronite starts them itself.")), self.galaxy_launch)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_galaxy_launch(cx)))
-                    .into_any_element(),
+                        .into_any_element(),
+                );
+            }
+        }
+        if store == Store::Itch && self.reading.enabled(cx) && !self.official(cx) {
+            let busy = self.svc.read(cx).itch_scanning();
+            rows.push(
+                row(
+                    tr!("Games installed by the itch app"),
+                    Some(tr!("Choose your itch games folder below to add games automatically. The itch app handles updates.")),
+                    action_button(
+                        self.id("itch-scan"),
+                        ButtonKind::Glass,
+                        if busy { tr!("Scanning…") } else { tr!("Scan folder") },
+                        !busy,
+                        cx.listener(|this, _, _, cx| this.svc.update(cx, |s, cx| s.itch_scan_folder(false, cx))),
+                    ),
+                )
+                .into_any_element(),
+            );
+        }
+        if store == Store::Itch && state.account.logged_in && self.reading.enabled(cx) {
+            rows.push(
+                toggle_row(
+                    self.id("collection-games"),
+                    tr!("Include games from your collections"),
+                    Some(tr!("Also show the games in your itch.io collections that you have not bought or claimed. A paid game still has to be bought on itch.io before you can install it.")),
+                    self.collection_games,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_collection_games(cx)))
+                .into_any_element(),
             );
         }
         let updates = self.svc.read(cx).store_updates_count(store);
         let actions = div()
+            .flex_wrap()
             .flex()
             .items_center()
             .gap(px(8.))
@@ -122,7 +154,7 @@ impl<K: StoreKind> StorePage<K> {
                 ButtonKind::Glass,
                 Icon::Refresh,
                 if state.refreshing { tr!("Refreshing...") } else { tr!("Refresh library") },
-                !state.refreshing,
+                !state.refreshing && self.reading.enabled(cx),
                 cx.listener(|this, _, _, cx| {
                     let store = this.store();
                     this.svc.update(cx, |s, cx| s.store_refresh(store, false, false, cx));
@@ -138,7 +170,7 @@ impl<K: StoreKind> StorePage<K> {
             });
         let line = stores::library_line(state.owned, state.installed, self.shelf.count(cx), updates);
         let covers = self.shelf.render(covers_width(stores::content_width(window)), window, cx);
-        games_card(tr!("Your games"), line, actions, covers, rows)
+        self.reading.card(line, if state.account.logged_in { actions } else { div() }, covers, rows, cx)
     }
 
     fn render_login(&mut self, state: &StoreState, cx: &mut Context<Self>) -> Div {
@@ -242,8 +274,8 @@ impl<K: StoreKind> StorePage<K> {
     }
 
     /// Under the title: before the login, how the store works here.
-    fn lead(&self, logged_in: bool) -> &'static str {
-        if logged_in {
+    fn lead(&self, logged_in: bool, cx: &App) -> &'static str {
+        if logged_in || self.official(cx) || !self.reading.enabled(cx) {
             return tr!("Your account and library.");
         }
         match self.store() {
@@ -310,26 +342,33 @@ impl<K: StoreKind> Render for StorePage<K> {
         }
         let state = self.svc.read(cx).store(self.store()).clone();
         let logged_in = state.account.logged_in;
-        let games = logged_in.then(|| self.render_library(&state, window, cx));
+        let games = if logged_in || (self.store() == Store::Itch && self.reading.enabled(cx)) {
+            self.render_library(&state, window, cx)
+        } else {
+            self.reading.inactive(tr!("Not logged in"), cx)
+        };
         let column = if logged_in { self.render_account(&state, cx) } else { self.render_login(&state, cx) };
         // Wide: the account and where the games go beside what the store
         // does while they run, under the library.
         let wide = stores::content_width(window) >= 910.;
-        let folder = self.folder.clone();
+        let folder = (!self.official(cx)).then(|| self.folder.clone());
         let extras: Vec<Div> =
             if logged_in { self.render_comet(cx).into_iter().chain(self.render_playtime_sync(cx)).collect() } else { Vec::new() };
-        let (column, side) = if extras.is_empty() { (column, div().child(folder)) } else { (column.child(folder), div().children(extras)) };
+        let (column, side) =
+            if extras.is_empty() { (column, div().children(folder)) } else { (column.children(folder), div().children(extras)) };
         let body = div()
             .flex()
             .flex_col()
             .children(stores::notes(self.notice.clone(), state.last_error.as_deref()))
-            .children(games)
+            .child(games)
+            .children(self.launcher.clone())
             .child(columns(wide, [column, side]));
         div()
             .size_full()
             .relative()
-            .child(stores::sheet(self.id("page"), self.page(), self.lead(logged_in), window, cx, body))
+            .child(stores::sheet(self.id("page"), self.page(), self.lead(logged_in, cx), window, cx, body))
             .children(self.dialog.clone())
+            .children(self.reading.dialog(cx))
             .into_any_element()
     }
 }

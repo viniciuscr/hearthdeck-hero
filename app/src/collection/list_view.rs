@@ -23,7 +23,7 @@ type OnHover = Box<dyn Fn(&bool, &mut Window, &mut App)>;
 /// Backdrop style of the list column.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ListSurface {
-    /// Built-in Focus / Grid list column (paints the default stage gradient in Focus).
+    /// Built-in Focus, Grid or List surface (paints the default stage gradient in Focus).
     Default,
     /// Placed inside a desktop theme's opaque `<panel>` (`library.panel`).
     ThemedSolid,
@@ -61,7 +61,7 @@ impl CollectionView {
 
     /// The Focus list shows one game per row (`focusList`), not covers.
     pub(super) fn focus_rows(&self) -> bool {
-        !self.ui.grid_view && self.ui.focus_list
+        !self.ui.mode.uses_drawer() && self.ui.focus_list
     }
 
     pub(super) fn cover_h(&self) -> f32 {
@@ -83,7 +83,7 @@ impl CollectionView {
         if self.focus_rows() {
             return (list_row::THUMB_W, list_row::THUMB_W * self.cover_aspect);
         }
-        if !self.ui.grid_view {
+        if !self.ui.mode.uses_drawer() {
             return (self.card_w, self.cover_h());
         }
         let w = (self.card_w / 16.).ceil() * 16.;
@@ -136,6 +136,16 @@ impl CollectionView {
                 let stuck = self.stuck_group == Some(group);
                 div().pl(px(m.pad_l)).pr(px(m.pad_r)).when(stuck, |d| d.opacity(0.)).child(header).into_any_element()
             }
+            ListItem::Row { group, start } if self.ui.mode == super::CollectionMode::List => {
+                let g = &self.groups[group];
+                let c = g.cards[start].clone();
+                let spot = CardSpot { group: g.id.clone(), key: c.key.clone() };
+                let (pt, pb) = self.row_padding(group, start);
+                let (on_select, on_hover, _) = self.card_listeners(&spot, cx);
+                let row = self.table_row(&c, window.scale_factor()).id(("table-row", ix)).on_click(on_select).on_hover(on_hover);
+                let el = self.with_context_menu(spot, row.into_any_element(), cx);
+                div().pt(px(pt)).pb(px(pb)).child(el).into_any_element()
+            }
             ListItem::Row { group, start } if self.focus_rows() => {
                 let g = &self.groups[group];
                 let c = g.cards[start].clone();
@@ -166,14 +176,15 @@ impl CollectionView {
                 // "Whole cover": the row's covers of a family share a height.
                 let shelf =
                     whole_cover::on().then(|| whole_cover::Shelf::of(arts.iter().map(|a| a.0.as_ref()), self.card_w, self.cover_h()));
-                // The desktop theme's card plan, cached per (theme, width, flags and, for a
+                // The desktop theme's card plan, cached per (theme, geometry, flags and, for a
                 // layout that reads extension data, the game's signature).
-                let vw = f32::from(crate::ui::content_size(window).width);
-                let has_theme_card = self.theme_card_cache.sync(self.card_w, vw, self.ui.grid_view, card_look().radius);
+                let area = crate::ui::content_size(window);
+                let viewport = (f32::from(area.width), f32::from(area.height));
+                let has_theme_card = self.theme_card_cache.sync(self.card_w, viewport, self.ui.mode.uses_drawer(), card_look().radius);
                 for (c, (cover, no_art)) in cards.into_iter().zip(arts) {
                     let cover_box = shelf.map_or((self.card_w, self.cover_h()), |s| s.cover_box(cover.as_ref()));
                     let spot = CardSpot { group: gid.clone(), key: c.key.clone() };
-                    row = row.child(self.render_card(c, spot, cover, no_art, cover_box, scale, has_theme_card.then_some(vw), cx));
+                    row = row.child(self.render_card(c, spot, cover, no_art, cover_box, scale, has_theme_card.then_some(viewport), cx));
                 }
                 row.into_any_element()
             }
@@ -192,7 +203,7 @@ impl CollectionView {
         (cover, failed)
     }
 
-    /// `theme_vw`: `Some(vw)` when the active desktop theme provides a card layout.
+    /// `theme_viewport`: the window's content size when the theme provides a card layout.
     #[allow(clippy::too_many_arguments, reason = "the card's picture and place, as the row has them")]
     fn render_card(
         &mut self,
@@ -202,7 +213,7 @@ impl CollectionView {
         no_art: bool,
         cover_box: (f32, f32),
         scale: f32,
-        theme_vw: Option<f32>,
+        theme_viewport: Option<(f32, f32)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = c.key.clone();
@@ -210,7 +221,7 @@ impl CollectionView {
         let mut look = card_look();
         let a = theme::appearance();
         // The grid's own choice of what goes under the covers.
-        let title = if self.ui.grid_view {
+        let title = if self.ui.mode.uses_drawer() {
             look.caption = self.ui.grid_label.info();
             self.ui.grid_label.title()
         } else {
@@ -238,8 +249,19 @@ impl CollectionView {
             look,
             scale,
         };
-        let el = match theme_vw.and_then(|vw| {
-            self.theme_card_cache.plan(&key, self.card_w, vw, self.ui.grid_view, look.radius, selected, c.installed, c.playing, c.favourite)
+        let el = match theme_viewport.and_then(|viewport| {
+            self.theme_card_cache.plan(
+                &key,
+                self.card_w,
+                viewport,
+                self.ui.mode.uses_drawer(),
+                look.radius,
+                selected,
+                c.installed,
+                c.playing,
+                c.favourite,
+                !no_art,
+            )
         }) {
             Some((drawn, plan)) => {
                 let status = if plan.has_status_dot { self.card_status_colour(&key) } else { None };
@@ -268,7 +290,7 @@ impl CollectionView {
         let lib = self.lib.as_ref()?;
         let game = lib.get(key)?;
         let status = heronite_data::status::display_status(game.status_raw.as_deref(), &lib.statuses)?;
-        Some(theme::status_color(&status.slug).into())
+        Some(theme::status_color_of(status).into())
     }
 
     fn card_stores(&self, key: &str) -> Vec<Icon> {
@@ -384,12 +406,17 @@ impl CollectionView {
         let themed = surface != ListSurface::Default;
         // The list's padding lives inside each row: GPUI clips list content to
         // the list bounds, and the selection ring sits 2px outside the cover.
-        let list_el = div().size_full().child(list(self.list_state.clone(), cx.processor(Self::render_item)).size_full());
+        // GPUI uses the list's trailing padding for both its scroll limit
+        // and scroll_to_reveal_item, while still painting the rows behind
+        // the overlay. Opening the panel does not request a reveal.
+        let overlap = self.grid_bar_overlap();
+        let rows = list(self.list_state.clone(), cx.processor(Self::render_item)).size_full().when(overlap > px(0.), |l| l.pb(overlap));
+        let list_el = div().size_full().child(rows);
         let wheel_layer = self.wheel_layer(cx);
         let list_scrollbar = crate::ui::scrollbar_draggable(
             "list-scrollbar",
             self.list_state.scroll_px_offset_for_scrollbar().y,
-            self.list_state.max_offset_for_scrollbar().y,
+            self.list_scroll_max(),
             self.list_state.viewport_bounds().size.height,
             {
                 let (state, weak) = (self.list_state.clone(), cx.entity().downgrade());
@@ -412,7 +439,7 @@ impl CollectionView {
         // Games exist, but the search and the filters leave none.
         let no_match = self.lib.as_ref().is_some_and(|lib| !lib.games.is_empty()) && self.groups.iter().all(|g| g.cards.is_empty());
         let m = self.list_metrics();
-        let grid = self.ui.grid_view;
+        let grid = self.ui.mode.uses_drawer();
         let rows = self.focus_rows();
         let sticky = self.sticky();
         self.stuck_group = sticky.map(|(g, _)| g);
@@ -433,7 +460,9 @@ impl CollectionView {
                 .right_0()
                 .pl(px(m.pad_l))
                 .pr(px(m.pad_r))
-                .child(if surface == ListSurface::ThemedGlass && !grid {
+                .child(if self.ui.mode == super::CollectionMode::List {
+                    div().absolute().inset_0().bg(theme::glass_fill_solid())
+                } else if surface == ListSurface::ThemedGlass && !grid {
                     list::stuck_scrim_glass()
                 } else if surface == ListSurface::ThemedSolid && !grid {
                     list::stuck_scrim_themed()
@@ -571,7 +600,7 @@ pub(super) fn card_aspect(shape: CoverAspect) -> f32 {
 }
 
 /// Image id of a cover at a size (one texture per size), cropped or `whole`.
-fn cover_id(key: &SharedString, w: f32, h: f32, scale: f32, whole: bool) -> SharedString {
+pub(super) fn cover_id(key: &SharedString, w: f32, h: f32, scale: f32, whole: bool) -> SharedString {
     let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
     format!("c:{key}:{pw}x{ph}{}", whole_cover::variant(whole).1).into()
 }

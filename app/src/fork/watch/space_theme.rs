@@ -13,13 +13,13 @@
 //! - [`present`] runs when a theme is **taken** (selected, imported, reset, or
 //!   the space's first run). It validates, then adds the tabs and rails the
 //!   space needs to be usable (My list, Movies, Series, Anime),
-//!   fitted to `MAX_TABS`. It never renames or reorders what the theme already
+//!   It never renames or reorders what the theme already
 //!   brought (but for the space's own old names, [`renew_tabs`]), and it keeps **one** tab of everything: the presets carry two
 //!   (`Home` and `Library`), and in a space of films the second is the games'
 //!   library grid under another name, where `Movies` and `Series` are what a
 //!   person pages.
 
-use heronite_data::console_theme::{ConsoleTheme, Layout, MenuItemSpec, ShelfSpec, TabSpec, TileShape, MAX_TABS};
+use heronite_data::console_theme::{ConsoleTheme, Layout, MenuItemSpec, ShelfSpec, TabSpec, TileShape};
 use heronite_i18n::tr;
 
 use super::my_list::SOURCE;
@@ -81,7 +81,7 @@ pub fn validate(mut theme: ConsoleTheme, space: Space) -> ConsoleTheme {
             theme.menu.items.retain(|item| !matches!(item.item.as_str(), "watch" | "games"));
             // A Watch theme's tabs and rails are not games'.
             theme.tabs.retain(|tab| !tab.source.starts_with("type:") && tab.source != "shelf" && !videos::is_own(&tab.source));
-            theme.shelves.retain(|shelf| !shelf.kind.starts_with("provider:") && !videos::is_own(&shelf.kind));
+            keep_shelves(&mut theme, |kind| !kind.starts_with("provider:") && !videos::is_own(kind));
             // A Watch hint does not belong in the games' copy.
             super::page_config::strip_hint(&mut theme);
             theme
@@ -114,6 +114,9 @@ pub fn validate(mut theme: ConsoleTheme, space: Space) -> ConsoleTheme {
             // extension's own switch (Settings → Extensions) hides it wherever it
             // is drawn.
             theme.shelves.retain(|shelf| heronite_data::console_theme::parse_ext_ref(&shelf.kind).is_some());
+            // For the same reason no page has rows of its own.
+            theme.tabs.iter_mut().for_each(|tab| tab.shelves = None);
+            no_worlds(&mut theme);
             theme
         }
         Space::Youtube => {
@@ -127,12 +130,34 @@ pub fn validate(mut theme: ConsoleTheme, space: Space) -> ConsoleTheme {
             if theme.tabs.is_empty() {
                 theme.tabs.push(watch_home());
             }
-            theme
-                .shelves
-                .retain(|shelf| videos::has_shelf(&shelf.kind) || heronite_data::console_theme::parse_ext_ref(&shelf.kind).is_some());
+            keep_shelves(&mut theme, |kind| videos::has_shelf(kind) || heronite_data::console_theme::parse_ext_ref(kind).is_some());
+            no_worlds(&mut theme);
             super::page_config::strip_hint(&mut theme);
             theme
         }
+    }
+}
+
+/// The theme's rows, and those a tab has of its own, that the space can show.
+fn keep_shelves(theme: &mut ConsoleTheme, can_show: impl Fn(&str) -> bool) {
+    let rows = theme.tabs.iter_mut().filter_map(|tab| tab.shelves.as_mut()).chain(std::iter::once(&mut theme.shelves));
+    for shelves in rows {
+        shelves.retain(|shelf| can_show(&shelf.kind));
+    }
+}
+
+/// The layouts a tab of `space` can have. Worlds picks a system or a genre of games, so only they have it.
+pub fn layouts_in(space: Space) -> &'static [Layout] {
+    match Layout::ALL.split_last() {
+        Some((Layout::Worlds, others)) if space != Space::Games => others,
+        _ => Layout::ALL,
+    }
+}
+
+/// A page of what is watched that came as Worlds takes the layout it has of its own.
+fn no_worlds(theme: &mut ConsoleTheme) {
+    for tab in theme.tabs.iter_mut().filter(|tab| tab.layout == Layout::Worlds) {
+        tab.layout = made_for(&tab.source);
     }
 }
 
@@ -155,7 +180,6 @@ fn watch_menu(theme: &mut ConsoleTheme) {
 /// and covers as wide as a video's picture.
 fn present_videos(theme: &mut ConsoleTheme) {
     if !theme.tabs.iter().any(|tab| tab.layout == Layout::Grid) {
-        theme.tabs.truncate(MAX_TABS - 1);
         theme.tabs.push(TabSpec::new(tr!("Videos"), Layout::Grid, "all"));
     }
     for tab in &mut theme.tabs {
@@ -163,7 +187,7 @@ fn present_videos(theme: &mut ConsoleTheme) {
             tab.name = tr!("Videos").to_string();
         }
     }
-    if theme.tabs.len() < MAX_TABS && !theme.tabs.iter().any(|tab| tab.source == videos::SEARCH) {
+    if !theme.tabs.iter().any(|tab| tab.source == videos::SEARCH) {
         theme.tabs.push(TabSpec::new(tr!("Search"), Layout::Grid, videos::SEARCH));
     }
     // A theme made here has its own; one of games brings at most "Continue watching".
@@ -197,29 +221,25 @@ pub fn present(theme: ConsoleTheme, space: Space) -> ConsoleTheme {
     // hand survives the next load.
     theme.tabs = one_tab_of_everything(theme.tabs);
     // The catalogues are how a person finds something to watch; a theme that
-    // brings neither gets them, if the tabs it brought leave room.
+    // brings neither gets them.
     for (source, name) in [("type:movie", tr!("Movies")), ("type:series", tr!("Series"))] {
-        if theme.tabs.len() >= MAX_TABS {
-            break;
-        }
         if !theme.tabs.iter().any(|tab| tab.source == source) {
             theme.tabs.push(TabSpec::new(name, made_for(source), source));
         }
     }
-    if theme.tabs.len() < MAX_TABS && !theme.tabs.iter().any(|tab| tab.source == "shelf") {
+    if !theme.tabs.iter().any(|tab| tab.source == "shelf") {
         add_my_list(&mut theme);
     }
-    // Anime comes after My list: a theme short of room keeps the person's own
-    // list before a third catalogue (docs/WATCH-ANIME.md).
+    // Anime comes last, after the other catalogues (docs/WATCH-ANIME.md).
     add_anime_tab(&mut theme);
     // No shelves: Settings → Watch → Home owns the first page's rails, and a
     // theme brought here has none of them.
     theme
 }
 
-/// Adds the Anime tab when the theme has none and there is room.
+/// Adds the Anime tab when the theme has none.
 pub(super) fn add_anime_tab(theme: &mut ConsoleTheme) {
-    if theme.tabs.len() < MAX_TABS && !theme.tabs.iter().any(|tab| tab.source == "type:anime") {
+    if !theme.tabs.iter().any(|tab| tab.source == "type:anime") {
         theme.tabs.push(TabSpec::new(tr!("Anime"), made_for("type:anime"), "type:anime"));
     }
 }
@@ -273,7 +293,7 @@ mod tests {
         for preset in presets::all().into_iter().chain([own]) {
             let theme = present(preset.clone().normalized(), Space::Youtube);
             assert!(theme.tabs.iter().any(|tab| tab.layout == Layout::Grid), "{} has no grid to filter", preset.id);
-            assert!(theme.tabs.iter().all(|tab| videos::has_source(&tab.source)) && theme.tabs.len() <= MAX_TABS, "{}", preset.id);
+            assert!(theme.tabs.iter().all(|tab| videos::has_source(&tab.source)), "{}", preset.id);
             let kinds: Vec<&str> = theme.shelves.iter().map(|shelf| shelf.kind.as_str()).collect();
             assert_eq!(kinds, ["recent", "new", "channels"], "{}", preset.id);
             assert_eq!(validate(theme.clone().normalized(), Space::Youtube), theme, "{}", preset.id);
@@ -293,20 +313,45 @@ mod tests {
         assert_eq!(theme.tabs.iter().filter(|tab| tab.source == "type:movie").count(), 1);
         assert_eq!(theme.tabs.iter().filter(|tab| tab.source == "type:series").count(), 1);
         assert_eq!(theme.tabs.iter().filter(|tab| tab.source == "shelf").count(), 1);
-        assert_eq!(theme.tabs.iter().filter(|tab| tab.source == "type:anime").count(), 1, "room left: the Anime tab comes too");
-        assert!(theme.tabs.len() <= MAX_TABS);
+        assert_eq!(theme.tabs.iter().filter(|tab| tab.source == "type:anime").count(), 1, "the Anime tab comes too");
         assert!(theme.shelves.is_empty(), "the first page's rails are Settings', not a theme's");
     }
 
     #[test]
-    fn the_anime_tab_is_kept_and_yields_to_the_shelf() {
+    fn a_theme_of_many_tabs_still_gets_the_spaces_own() {
         let tab = TabSpec::new("Anime", Layout::Grid, "type:anime");
         assert_eq!(watch_tab(&tab), Some(tab.clone()), "validate keeps it");
         let mut full = presets::cinema();
-        full.tabs = (0..MAX_TABS - 3).map(|n| TabSpec::new(&format!("Genre {n}"), Layout::Grid, &format!("genre:{n}"))).collect();
+        full.tabs = (0..12).map(|n| TabSpec::new(&format!("Genre {n}"), Layout::Grid, &format!("genre:{n}"))).collect();
         let theme = present(full, Space::Watch);
-        assert!(theme.tabs.iter().any(|tab| tab.source == "shelf"), "the Shelf before Anime: {:?}", theme.tabs);
-        assert!(!theme.tabs.iter().any(|tab| tab.source == "type:anime"), "no room left for Anime");
+        assert_eq!(theme.tabs.len(), 16, "its twelve, and ours: {:?}", theme.tabs);
+        for source in ["shelf", "type:movie", "type:series", "type:anime"] {
+            assert!(theme.tabs.iter().any(|tab| tab.source == source), "{source}");
+        }
+    }
+
+    #[test]
+    fn worlds_is_a_layout_of_games() {
+        assert!(layouts_in(Space::Games).contains(&Layout::Worlds));
+        for space in [Space::Watch, Space::Youtube] {
+            assert!(!layouts_in(space).contains(&Layout::Worlds), "{space:?}: it is looked for at the end of the list");
+        }
+    }
+
+    #[test]
+    fn a_tabs_own_rows_are_the_spaces_too() {
+        let row = |kind: &str| ShelfSpec::new(kind, true);
+        let mut theme = presets::classic();
+        theme.tabs = vec![TabSpec::new("Home", Layout::Worlds, "all")];
+        theme.tabs[0].shelves = Some(vec![row("recent"), row("provider:top-movies"), row(videos::CHANNELS), row("installed")]);
+        let rows = |space| {
+            let tab = validate(theme.clone(), space).tabs.remove(0);
+            (tab.layout, tab.shelves.map(|rows| rows.into_iter().map(|row| row.kind).collect::<Vec<_>>()))
+        };
+        let kinds = |kinds: &[&str]| Some(kinds.iter().map(|kind| kind.to_string()).collect::<Vec<String>>());
+        assert_eq!(rows(Space::Games), (Layout::Worlds, kinds(&["recent", "installed"])));
+        assert_eq!(rows(Space::Watch), (Layout::Shelves, None), "Settings has the home's rows, and nothing here has a system");
+        assert_eq!(rows(Space::Youtube), (Layout::Shelves, kinds(&["recent", videos::CHANNELS])));
     }
 
     #[test]
@@ -371,7 +416,6 @@ mod tests {
             assert!(theme.tabs.iter().any(|tab| tab.source == "type:movie"), "{} loses Movies", preset.id);
             assert!(theme.tabs.iter().any(|tab| tab.source == "type:series"), "{} loses Series", preset.id);
             assert!(theme.tabs.iter().any(|tab| tab.source == "shelf"), "{} loses the Shelf", preset.id);
-            assert!(theme.tabs.len() <= MAX_TABS);
         }
     }
 

@@ -35,12 +35,14 @@ pub(super) const TOPICS: &[(Section, Topic, &[&str])] = &[
         &[
             "When a game starts and ends",
             "Minimize when a game starts",
+            "Close Heronite when a game starts",
             "Stay hidden when a shortcut starts a game",
             "Start Steam in the background",
             "Close Steam when the game ends",
             "Steam launch command",
             "Count play time only while the game is in focus",
             "Count games started outside Heronite",
+            "Also check running programs",
             "Game shortcuts",
             "Add desktop shortcuts automatically",
             "Add games to start menu automatically",
@@ -79,6 +81,7 @@ pub(super) const TOPICS: &[(Section, Topic, &[&str])] = &[
             "Good to know",
         ],
     ),
+    (Section::Overlay, Topic::Audio, &["Audio mixer", "Add channel", "Show playing apps"]),
     (
         Section::General,
         Topic::Wine,
@@ -102,6 +105,7 @@ pub(super) const TOPICS: &[(Section, Topic, &[&str])] = &[
             "Open the Collection in",
             "Open with the last game selected",
             "Switch with the window's width",
+            "List row height",
             "Panel widths",
             "Game sections",
             "Store media",
@@ -158,7 +162,12 @@ pub(super) const TOPICS: &[(Section, Topic, &[&str])] = &[
     (
         Section::Achievements,
         Topic::Files,
-        &["Game files", "Read achievements from game files", "Emulator trophies", "Read trophies from emulators"],
+        &["Game files", "Read achievements from game files", "Local achievements", "Emulator trophies", "Read trophies from emulators"],
+    ),
+    (
+        Section::Achievements,
+        Topic::Moments,
+        &["Achievement moments", "Automatic capture", "Screenshot method on niri", "Rare achievements only"],
     ),
     (
         Section::Achievements,
@@ -203,6 +212,8 @@ const INDEX: &[(Section, &[&str])] = &[
         Section::ConsoleMode,
         &[
             "The theme in use",
+            "Cover fit",
+            "Whole cover",
             "Startup",
             "Open the app",
             "Open console mode in fullscreen",
@@ -228,7 +239,14 @@ const INDEX: &[(Section, &[&str])] = &[
             "Automatically update games",
         ],
     ),
-    (Section::Launchers, if cfg!(windows) { &["Heroic", "Playnite"] } else { &["Heroic", "Lutris", "Bottles", "Faugus"] }),
+    (
+        Section::Launchers,
+        if cfg!(windows) {
+            &["Heroic", "GOG Galaxy", "Playnite ZIP backup", "Playnite"]
+        } else {
+            &["Heroic", "Playnite ZIP backup", "Lutris", "Bottles", "Faugus"]
+        },
+    ),
     (
         Section::Integrations,
         &[
@@ -263,6 +281,7 @@ const INDEX: &[(Section, &[&str])] = &[
             "Download a shape as soon as a view starts using it",
             "When details arrive",
             "Fill missing metadata in the background",
+            "Use metadata titles for emulated games",
             "Copy covers to disk",
             "Allow adult covers",
             "Show age ratings",
@@ -346,6 +365,9 @@ const INDEX: &[(Section, &[&str])] = &[
             "Room for the panel",
             "Sound",
             "Microphone too",
+            "Audio tracks",
+            "Add track",
+            "Add source",
             "Saved in",
             "Status",
         ],
@@ -635,6 +657,8 @@ fn settings_of(section: Section) -> Vec<Setting> {
         .flat_map(|(_, labels)| labels.iter().copied())
         .filter(|label| *label != labels::REPLAY && *label != "Save the replay" || Section::Replay.available())
         .filter(|label| *label != "Controller button" || super::overlay::pad_choosable())
+        .filter(|label| *label != "Screenshot method on niri" || heronite_platform::features::niri_session())
+        .filter(|label| *label != "Close Heronite when a game starts" || crate::system::settings::can_close_on_launch())
         .map(|label| Setting { label, tab: None })
         .collect();
     if section == Section::Metadata {
@@ -734,6 +758,10 @@ mod tests {
     #[test]
     fn finds_the_settings_inside_a_section() {
         assert_eq!(labels("inputplumber", Section::Controls), ["Install InputPlumber"]);
+        assert_eq!(
+            labels("close heronite", Section::General).contains(&"Close Heronite when a game starts"),
+            crate::system::settings::can_close_on_launch()
+        );
         let language = search("language");
         assert_eq!(language[0].section, Section::General);
         assert_eq!(
@@ -764,6 +792,15 @@ mod tests {
     }
 
     #[test]
+    fn niri_screenshot_method_is_searchable_in_moments_only_on_niri() {
+        use super::{settings_of, Section, Topic, TOPICS};
+        let label = "Screenshot method on niri";
+        assert!(TOPICS.iter().any(|(s, t, labels)| *s == Section::Achievements && *t == Topic::Moments && labels.contains(&label)));
+        let found = settings_of(Section::Achievements).iter().any(|s| s.label == label);
+        assert_eq!(found, heronite_platform::features::niri_session());
+    }
+
+    #[test]
     fn every_indexed_label_is_still_drawn() {
         fn sources(dir: &std::path::Path, out: &mut String) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {
@@ -788,7 +825,13 @@ mod tests {
             .flat_map(|(_, l)| l.iter())
             .chain(super::TOPICS.iter().flat_map(|(_, _, l)| l.iter()))
             .chain(DEFAULTS_INDEX.iter().flat_map(|(_, l)| l.iter()));
-        let missing: Vec<&str> = labels.filter(|l| !all.contains(&format!("{l:?}"))).copied().collect();
+        // The pieces between quotes, read once: a search of every source per label took seconds.
+        let quoted: std::collections::HashSet<&str> = all.split('"').collect();
+        let drawn = |l: &str| match format!("{l:?}").trim_matches('"') {
+            escaped if escaped.contains('"') => all.contains(&format!("{l:?}")),
+            escaped => quoted.contains(escaped),
+        };
+        let missing: Vec<&str> = labels.filter(|l| !drawn(l)).copied().collect();
         assert!(missing.is_empty(), "labels no longer drawn: {missing:?}");
     }
 }

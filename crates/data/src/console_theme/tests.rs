@@ -21,6 +21,70 @@ fn unknown_keys_and_values_are_kept_or_defaulted() {
 }
 
 #[test]
+fn cover_fit_defaults_to_crop_and_round_trips_with_the_theme() {
+    for tiles in [json!({}), json!({"fit": "unknown"}), json!({"fit": null})] {
+        let theme = ConsoleTheme::from_json(&json!({"format": 1, "tiles": tiles}).to_string()).unwrap();
+        assert_eq!(theme.tiles.fit, CoverFit::Crop);
+    }
+    let mut theme = presets::classic();
+    theme.tiles.fit = CoverFit::Whole;
+    let saved = theme.to_json().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&saved).unwrap()["tiles"]["fit"], "whole");
+    assert!(ConsoleTheme::from_json(&saved).unwrap().tiles.whole_covers());
+}
+
+#[test]
+fn compact_grid_is_opt_in_and_remembers_the_choice_when_cropped() {
+    let mut theme = presets::classic();
+    theme.tabs = vec![TabSpec::new("Library", Layout::Grid, "all")];
+    theme.tiles.fit = CoverFit::Whole;
+    let legacy = theme.to_json().unwrap();
+    assert!(!legacy.contains("compactGrid"));
+    assert!(!ConsoleTheme::from_json(&legacy).unwrap().compact_grid(0));
+    theme.tiles.compact_grid = true;
+    theme.tiles.fit = CoverFit::Crop;
+    let mut reloaded = ConsoleTheme::from_json(&theme.to_json().unwrap()).unwrap();
+    assert!(!reloaded.compact_grid(0));
+    reloaded.tiles.fit = CoverFit::Whole;
+    assert!(reloaded.compact_grid(0));
+}
+
+#[test]
+fn borrowed_grids_keep_their_normal_slots() {
+    let mut theme = presets::classic();
+    theme.tiles.fit = CoverFit::Whole;
+    theme.tiles.compact_grid = true;
+    theme.tabs = vec![
+        TabSpec::new("Worlds", Layout::Worlds, "all"),
+        TabSpec::new("Library", Layout::Grid, "all"),
+        TabSpec::new("Home", Layout::Shelves, "all"),
+    ];
+    assert!(!theme.compact_grid(0));
+    assert!(theme.compact_grid(1));
+    assert!(!theme.compact_grid(2));
+    assert!(!theme.compact_grid(theme.tabs.len()));
+}
+
+#[test]
+fn worlds_is_opt_in_and_picker_preferences_round_trip() {
+    let default = presets::default_theme();
+    assert!(!default.uses(Layout::Worlds));
+    let mut t = presets::by_id("worlds").unwrap();
+    assert_eq!(t.tabs.len(), 1);
+    assert_eq!(t.tabs[0].layout, Layout::Worlds);
+    assert_eq!(t.layouts.world_axis, WorldAxis::Systems);
+    assert_eq!(t.layouts.world_style, WorldStyle::Panorama);
+    t.layouts.world_axis = WorldAxis::Genres;
+    t.layouts.world_style = WorldStyle::Gallery;
+    let saved = t.to_json().unwrap();
+    let value: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(value["tabs"][0]["layout"], "worlds");
+    assert_eq!(value["layouts"]["worldAxis"], "genres");
+    assert_eq!(value["layouts"]["worldStyle"], "gallery");
+    assert_eq!(ConsoleTheme::from_json(&saved).unwrap(), t.normalized());
+}
+
+#[test]
 fn normalized_clamps_and_repairs() {
     let mut t = ConsoleTheme { tabs: (0..9).map(|_| TabSpec::default()).collect(), ..ConsoleTheme::default() };
     t.interface.scale = 400;
@@ -28,7 +92,7 @@ fn normalized_clamps_and_repairs() {
     t.menu.items.retain(|m| m.item != "settings");
     t.menu.items.iter_mut().for_each(|m| m.on = false);
     let t = t.normalized();
-    assert_eq!(t.tabs.len(), MAX_TABS);
+    assert_eq!(t.tabs.len(), 9);
     assert!(t.tabs.iter().all(|t| !t.name.is_empty()));
     assert_eq!(t.interface.scale, SCALE_RANGE.1);
     assert_eq!(t.background.dim, DIM_MAX);
@@ -37,6 +101,50 @@ fn normalized_clamps_and_repairs() {
     }
     let empty = ConsoleTheme { tabs: vec![], ..ConsoleTheme::default() }.normalized();
     assert_eq!(empty.tabs.len(), 2);
+}
+
+#[test]
+fn a_broken_shelf_in_a_theme_does_not_lose_the_tabs() {
+    let saved = json!({ "format": 1, "tabs": [
+        {"name": "First", "shelves": ["recent"]},
+        {"name": "Second", "shelves": [false, {"kind":"added"}]},
+        {"name": "Third", "shelves": []},
+        {"name": "Fourth", "shelves": [{"Kind": "recent"}, {"kind": "  "}]}
+    ]});
+    let t = ConsoleTheme::from_json(&saved.to_string()).unwrap();
+    assert_eq!(t.tabs.len(), 4);
+    assert_eq!(t.tabs[0].shelves, None);
+    assert_eq!(t.shelves_for(1), [ShelfSpec::new("added", true)]);
+    assert_eq!(t.tabs[2].shelves, Some(Vec::new()));
+    assert_eq!(t.tabs[3].shelves, None);
+}
+
+#[test]
+fn each_tab_inherits_or_replaces_the_shared_shelves_and_round_trips() {
+    let text = json!({
+        "format": 1,
+        "tabs": [
+            {"name": "Shared"},
+            {"name": "Local", "shelves": [
+                {"kind": "genre:RPG", "title": "Quests"},
+                {"kind": "genre:RPG"}, {"kind": "  "}, {"kind": "ext:invalid"}
+            ]},
+            {"name": "No rows", "shelves": []}
+        ],
+        "shelves": [{"kind": "installed"}]
+    })
+    .to_string();
+    let mut theme = ConsoleTheme::from_json(&text).unwrap();
+    theme.shelves.push(ShelfSpec::new("added", true));
+    assert_eq!(theme.shelves_for(0), theme.shelves);
+    assert_eq!(theme.shelves_for(1).len(), 1);
+    assert_eq!(theme.shelves_for(1)[0].title, "Quests");
+    assert!(theme.shelves_for(2).is_empty());
+    let saved = theme.to_json().unwrap();
+    let json: Value = serde_json::from_str(&saved).unwrap();
+    assert!(json["tabs"][0].get("shelves").is_none());
+    assert_eq!(json["tabs"][2]["shelves"], json!([]));
+    assert_eq!(ConsoleTheme::from_json(&saved).unwrap(), theme);
 }
 
 #[test]
@@ -138,6 +246,43 @@ fn the_classic_and_first_cinema_of_1_7_0_become_cinema() {
 }
 
 #[test]
+fn audio_output_button_is_opt_in_and_stays_out_of_shared_themes() {
+    let mut p: ConsolePrefs = lenient(json!({"fullscreen": false})).unwrap();
+    assert!(!p.audio_output_button);
+    p.audio_output_button = true;
+    let saved = serde_json::to_value(p).unwrap();
+    assert_eq!(saved["audioOutputButton"], true);
+    assert!(saved["theme"].get("audioOutputButton").is_none());
+    assert!(lenient::<ConsolePrefs>(saved).unwrap().audio_output_button);
+}
+
+#[test]
+fn series_choices_survive_restart_without_inheriting_the_library_sort() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths { config: dir.path().join("config"), cache: dir.path().join("cache") };
+    let mut p = ConsolePrefs {
+        kept_filters: serde_json::from_value(json!({"sort": SORT_SERIES_RELEASE, "carousel": 2})).unwrap(),
+        ..Default::default()
+    };
+    let cinema = TabSpec::new("Cinema", Layout::Cinema, "all");
+    let xbox = TabSpec::new("Home", Layout::Xbox, "all");
+    assert!(serde_json::to_value(&p.kept_filters).unwrap().get("seriesTabs").is_none());
+    assert!(!p.kept_filters.series_in(&cinema));
+    assert!(!p.kept_filters.series_in(&xbox));
+    p.kept_filters.set_series_in(&cinema, true);
+    p.kept_filters.set_series_in(&xbox, true);
+    p.kept_filters.set_series_in(&xbox, false);
+    p.save(&paths).unwrap();
+    let saved = ConsolePrefs::load(&paths).kept_filters;
+    assert_eq!((saved.sort, saved.carousel), (SORT_SERIES_RELEASE, 2));
+    assert!(saved.series_in(&cinema));
+    assert!(!saved.series_in(&xbox));
+    assert!(!saved.series_in(&TabSpec::new("Cinema", Layout::Cinema, "installed")));
+    assert!(!saved.series_in(&TabSpec::new("Home", Layout::Cinema, "all")));
+    assert!(!saved.series_in(&TabSpec::new("Cinema", Layout::Carousel, "all")));
+}
+
+#[test]
 fn prefs_and_store_on_disk() {
     let dir = tempfile::tempdir().unwrap();
     let paths = AppPaths { config: dir.path().join("config"), cache: dir.path().join("cache") };
@@ -145,9 +290,11 @@ fn prefs_and_store_on_disk() {
     let p = ConsolePrefs { theme: presets::cinema(), based_on: "cinema".into(), ..ConsolePrefs::default() };
     p.save(&paths).unwrap();
     assert_eq!(ConsolePrefs::load(&paths).theme.tabs[0].layout, Layout::Cinema);
-    let kept = KeptFilters { show: 1, sort: 2, favourites: true, carousel: 1 };
-    ConsolePrefs { kept_filters: kept, ..p.clone() }.save(&paths).unwrap();
-    assert_eq!(ConsolePrefs::load(&paths).kept_filters, kept);
+    for sort in 0..=SORT_SERIES_RELEASE {
+        let kept = KeptFilters { show: 1, sort, favourites: true, carousel: 1, ..Default::default() };
+        ConsolePrefs { kept_filters: kept.clone(), ..p.clone() }.save(&paths).unwrap();
+        assert_eq!(ConsolePrefs::load(&paths).kept_filters, kept);
+    }
 
     let mut mine = presets::pulse();
     mine.name = "Meu Tema Ção".into();

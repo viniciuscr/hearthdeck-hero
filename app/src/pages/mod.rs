@@ -6,6 +6,7 @@ pub mod downloads;
 pub mod emulators;
 pub mod epic;
 pub mod ext_page;
+mod launcher_choice;
 pub mod methods;
 pub mod recomps;
 pub mod settings;
@@ -16,6 +17,7 @@ pub mod stats;
 pub mod steam;
 pub mod store;
 pub mod store_folder;
+pub(crate) mod store_reading;
 pub mod stores;
 pub mod wine_manager;
 pub mod xbox;
@@ -243,6 +245,7 @@ pub enum PageEvent {
     CustomFields,
     OpenStores,
     ShowGame(String),
+    OpenMoment(std::path::PathBuf),
     /// The Collection with only the games of a page's shelf.
     ShowGames(shelf::Of),
     Play(String),

@@ -12,6 +12,12 @@ file), **Boot Video** (an intro at startup: moments, an overlay, a video) and
 **Steam News** (a widget that follows the game, an `http` effect, a card
 badge, a background check).
 
+See [Building a desktop experience](desktop-api.md) for action and panel
+replacements, responsive controls, theme integration and library presets.
+Run `heronite-rs ext capabilities` for the operations and UI points this
+build supports. The [Shelves](examples/shelves) and [Choose a source](examples/choose-source)
+examples are ready to run.
+
 ## Start
 
 ```sh
@@ -85,7 +91,7 @@ access" badge. Ask only for what you use.
 | `[permissions.auth]` | `web_login = [{ id, start, done, session_for }]`, `secrets`, `oauth` |
 | `[permissions.images]` | `render`, `palette` |
 | `[permissions.background]` | `every = "1h"` (at least 15 minutes), `while_playing`; `playing = "30s"` (10 seconds to 10 minutes): runs only while a game runs, needs `[permissions.launch] observe`. At least one of `every` and `playing`; `while_playing` only with `every` |
-| `[permissions.ui]` | `layout`, `notifications`: `ui.notify` with `system: true` also shows a notification of the system's (see [Telling the user](#telling-the-user)) |
+| `[permissions.ui]` | `layout` to propose grid options, `desktop` for [desktop actions and library view](desktop-api.md#control-the-library-from-javascript), `notifications` for system notifications. `ui.notify` with `system: true` also shows a notification of the system's (see [Telling the user](#telling-the-user)) |
 | `[permissions.system]` | `hardware`: what the computer is (`system.hardware`) |
 | `[permissions.downloads]` | `observe`: the download queue (`downloads.list`, the `downloads.changed` event); `control`: `downloads.pause` and `downloads.resume`, only with `observe` (see [The download queue](#the-download-queue)) |
 | `[permissions.extensions]` | `read = ["<id>"]`: what these extensions publish for other extensions (`data.read`); `run = ["<id>"]`: the commands these extensions offer to other extensions (`ext.run`). Up to 16 ids each (see [Building on another extension](#building-on-another-extension)) |
@@ -143,13 +149,13 @@ refused there ("cannot move the granted root folder itself").
 
 | Key | What it adds |
 | --- | --- |
-| `commands` | entries of the command palette (and console mode's Extensions screen) |
+| `commands` | entries of the command palette (and console mode's Extensions screen). Optional [`replaces`](desktop-api.md#replace-a-desktop-workflow) for a desktop library action |
 | `sidebar` | rows of the ☰ menu (and the console menu) that run a command |
 | `library_add_menu` | rows of the Add-game menu |
 | `header_actions` | buttons beside the search field |
 | `nav_pages` | a page of its own (`surface` draws it); with `replaces`, in the place of one of Heronite's pages (below) |
 | `game_menu` | items of a game's context menu, with `when`, `checked` and one level of sub-items |
-| `widgets` | panels on a game's page (`targets = ["focus","drawer","shell","console"]`); a frame with an empty `body` takes no room |
+| `widgets` | `focus`, `drawer`, `shell`, `console`, [`toolbar` and `footer`](widget-regions.md). Optional [`replaces`](game-panel-widgets.md) for a game panel. An empty `body` takes no room |
 | `game_fields` | [native rows in Quick facts or Details](#native-rows-on-a-games-page) from the extension's own game data |
 | `console_shelves` | shelves of console mode fed by `data.publishList` |
 | `card_badges` | a badge on game cards from a game-scoped `[[data]]` key |
@@ -528,8 +534,8 @@ when = "data.ready"       # optional
   as `ctrl+alt+shift+<key>` (`shift+ctrl+e` is `ctrl+shift+e`). It holds
   `ctrl` or `alt`: a key alone, or with `shift` only, types into the search
   field.
-- Heronite's own shortcuts never run an extension's command: those the
-  `?` dialog lists (`ctrl+k`, `ctrl+n`, `ctrl+0` to `ctrl+6`, `ctrl+f`,
+- Heronite reserves its own shortcuts for the app. These include the ones
+  in the `?` dialog (`ctrl+k`, `ctrl+l`, `ctrl+n`, `ctrl+0` to `ctrl+6`, `ctrl+f`,
   `ctrl+a`, `ctrl+z`), the text-editing ones (`ctrl+c`, `ctrl+v`, `ctrl+x`,
   `ctrl+y`, `ctrl+shift+z`) and `alt+f4`. `heronite-rs ext check` refuses a
   manifest that names one, with the error naming the shortcut. Heronite's
@@ -950,7 +956,8 @@ Events: `startup`, `shutdown`, `library.loaded`, `games.changed`,
 `game.status_changed`, `game.installed`, `game.uninstalled`, `game.started`,
 `game.stopped`, `session.recorded`, `achievement.unlocked`,
 `selection.changed`, `settings.changed`, `uri`, `mode.changed`,
-`page.changed`, `downloads.changed`. Listeners can also be added with
+`page.changed`, [`view.changed`](desktop-api.md#control-the-library-from-javascript)
+(with the desktop permission), `downloads.changed`. Listeners can also be added with
 `ctx.on(name, fn)` from any handler.
 
 `mode.changed` (`{ mode }`, `"desktop"` or `"console"`) comes when the user
@@ -1004,7 +1011,7 @@ Host calls (the permission each needs is in the table above):
 `secrets.get/set/delete/has`, `data.set/setGame/setMany/publishList/read`, `ext.run`, `store.sync/removeOwned`, `emulators.list`,
 `launch.start/stop/install/uninstall/running`, `downloads.list/pause/resume`, `images.palette/render`, `system.hardware`, `assets.list/readText/readBytes`,
 `ui.notify`, `ui.copy`, `ui.openSurface`, `ui.confirm/prompt/choose`, `auth.webLogin`, `auth.openBrowser`,
-`app.info/navigate/openMetadataEditor/openCovers/openGameSettings/removeGame`, `log.info/warn/error/debug`.
+`app.info/capabilities/view/setView/runAction/navigate/openMetadataEditor/openCovers/openGameSettings/removeGame`, `log.info/warn/error/debug`.
 A few of them in more detail:
 
 | Call | Arguments | Answer |
@@ -1014,6 +1021,7 @@ A few of them in more detail:
 | `files.space` | `{ handle }` | `{ free, total }`: bytes of the disk the picked folder or file is on (`free`: what the user may still write) |
 | `games.addLocal` | `{ title, exePath, workDir?, args?, platform?, coverPath?, handleId }` | `{ key }`. `exePath` and `workDir` are relative to the handle and must exist inside it; `workDir` must be a folder |
 | `games.findByPath` | `{ handle, rel? }` (needs `read = ["games"]`) | the keys of the games whose executable or install folder is that path or inside it; hidden games only with `read = ["hidden"]` |
+| `games.achievements` (or `library.achievements`) | `{ key, source? }` with `read = ["games"]` | `[{ id, name, unlocked, unlockedAt, source, progress? }]` from the last saved list. See [Reading achievement lists](#reading-achievement-lists). |
 | `games.setAchievements` (or `library.setAchievements`) | `{ key, achievements, label? }`, or `{ games: [{ key, achievements }], label? }` for up to 200 games (needs `write = ["achievements"]`, no user action) | `{ total, unlocked }`, or `{ games: [{ key, total, unlocked }] }`. See [Achievements a game has no source for](#achievements-a-game-has-no-source-for) |
 | `games.updateAchievements` (or `library.updateAchievements`) | `{ key, achievements: [{ id, unlocked?, unlockedAt?, progress? }] }`, up to 200 (needs `write = ["unlocks"]`, no user action) | `{ unlocked, announced }`. See [A live source of achievements](#a-live-source-of-achievements) |
 | `games.addSessions` (or `library.addSessions`) | `{ games: [{ key, sessions?, playtimeMins?, lastPlayed?, added? }], label? }` for up to 200 games (needs `write = ["playtime"]`, no user action) | `{ games: [{ key, added, skipped, playtimeMins }] }`. See [A game's play history](#a-games-play-history) |
@@ -1022,6 +1030,10 @@ A few of them in more detail:
 | `games.createCategory`, `games.renameCategory`, `games.deleteCategory`, `games.createSmartGroup`, `games.deleteSmartGroup`, `games.createStatus` (or `library.*`) | see [The library's structure](#the-librarys-structure) (`write = ["structure"]`, `createCategory` also `write = ["categories"]`; renaming and deleting a category need a user action) | `{ name }`, `{ name }`, `true`/`false`, `{ id }`, `true`/`false`, `{ id, name }` |
 | `games.selected` (or `library.selected`) | none (needs `read = ["games"]`) | `{ keys }`: the games selected in the Collection now, the ones picked together when there are several, else the one in focus (in console mode, the one the focus is on); `[]` when none is. Hidden games are left out without `read = ["hidden"]`, as `selection.changed` leaves them out. For a command that acts on "the selected game" |
 | `ui.copy` | `{ text, label? }` (no permission, a user action) | `true` once Heronite put `text` on the system's clipboard and said so in its toast ("Copied", or "<label> copied"). See [Telling the user](#telling-the-user) |
+| `app.capabilities` | none | [Supported host features](desktop-api.md#discover-what-a-build-supports), the same JSON as `heronite-rs ext capabilities` |
+| `app.view` | `[permissions.ui] desktop` | [Library presentation](desktop-api.md#control-the-library-from-javascript), excluding the search text and hidden-game settings |
+| `app.setView` | `[permissions.ui] desktop`, user action | Apply one library preset, changing only the fields you supply |
+| `app.runAction` | `[permissions.ui] desktop`, user action | Pass `{ id }` from `desktopActions` to run a native action |
 | `app.info` | none (no permission, no user action) | `{ version, language, mode, scheme, os, route }`: Heronite's version (`"2.3.0"`), the interface language (`"en"`, `"pt-BR"`), `"desktop"` or `"console"`, `"dark"` or `"light"` (what the theme is drawn in now), `"linux"` or `"windows"`, and the route of the desktop page on screen as `page.changed` names it (`null` in console mode). Nothing in it names the user or the computer |
 | `http.request` | `{ url, method?, headers?, body?, responseType?, sessionId?, timeoutMs?, redirect? }` (`http.get` / `http.post` / `http.local` take the same, `get` and `post` without `method`) | `{ status, headers, body, encoding, url }`. `redirect` is `"follow"` (the default: up to 5, each target checked like the first address) or `"manual"`: the first response is the answer, a 3xx too, with its `location` header as the server wrote it (`com.example.app://redirect/?code=...` included) and nothing sent to the target. Hosts, rate, budgets, forbidden headers and sealed cookies apply as ever: the `Set-Cookie` of a 3xx still goes to the session, never to the script |
 | `system.hardware` | none (needs `[permissions.system] hardware = true`) | `{ os: { family, name, version }, cpu: { name, threads }, memoryBytes, gpus: [{ vendor, name, vramBytes }] }`, what Settings → About shows, or `null` when Heronite cannot tell. `family` is `linux` or `windows`; `memoryBytes` is what the system can use (a little less than what is installed); a card's `vramBytes` is `null` unless its driver tells it, and an integrated card's is only what the firmware set aside. On Linux a card's `name` is its chip's in the PCI database, which may list every card made of it (`Radeon RX 470/480/570/570X/580/580X/590`; the chip's codename before it is left out). Nothing in it names the user or the computer |
@@ -1122,7 +1134,7 @@ game is hidden.
 Calls that open something or act for the user (`ui.openSurface`,
 `ui.confirm`, `ui.prompt`, `ui.choose`, `ui.copy`, `files.pick`, `files.saveAs`,
 `launch.start`, `launch.stop`, `launch.install`, `launch.uninstall`,
-`games.renameCategory`, `games.deleteCategory`, `app.*` but `app.info`,
+`games.renameCategory`, `games.deleteCategory`, `app.*` except `app.info`, `app.capabilities` and `app.view`,
 `auth.*`) only work while answering something the user did (a click, a
 command).
 
@@ -1318,9 +1330,9 @@ extension is turned off, stopped or removed while its question is open, the
 dialog closes, and the call fails as every pending call of a stopped
 extension does. The time the user takes
 to answer is not counted in the handler's limits (see [Limits](#limits)).
-In console mode the question is a console dialog: the controller (or Enter
-and Esc) answers it, and `ui.prompt`'s text is typed on the on-screen
-keyboard.
+In console mode, the user can answer with the controller or with Enter and
+Esc. In `ui.prompt`, the on-screen keys and a physical keyboard both edit
+the same text.
 
 `ui.notify` may give the toast one button: `{ message, title?, tone?,
 action: { label, command, args? } }`. A click runs `command` as its palette
@@ -1404,7 +1416,7 @@ text or list.
 | --- | --- |
 | `title` | a text: the name shown |
 | `sortName` | a text: the name the A–Z order uses |
-| `description` | a text, line breaks allowed. It shows with the formatting of the Details tab: `**bold**`, `*italic*`, `<u>underline</u>`, `~~strikethrough~~`, `# heading` and `- list` |
+| `description` | a text, line breaks allowed. It shows with the formatting of the Details tab: `**bold**`, `*italic*`, `<u>underline</u>`, `~~strikethrough~~`, `# heading` and `- list`. A description from a [metadata source](metadata.md) can also be a text-only HTML fragment. Preserve its markup when writing it back. |
 | `releaseDate` | a text (`"2023-11-04"`) |
 | `series` | a text |
 | `developers`, `publishers`, `genres`, `themes`, `gameModes`, `platforms`, `features` | a list of names |
@@ -1420,6 +1432,34 @@ written. A value of the wrong shape fails it the same way, saying which
 field and why (`metadata.ageRatings: PEGI has no rating "13" (it has 3, 7,
 12, 16, 18)`). Each call is one entry of the extension's undo history,
 which puts back what each field held before.
+
+### Reading achievement lists
+
+`games.achievements({ key })` returns the game's default list. Pass
+`source: "local"` to inspect game files or
+`source: "imported"` for an extension's list even when a store takes
+precedence. Other selectors are `"steam"`, `"gog"`, `"epic"`,
+`"retroachievements"`, `"rpcs3"`, `"shadps4"` and `"xenia"`.
+`"primary"` is the default. Each record names its actual source.
+
+The call reads Heronite's saved copy. It does not trigger a scan, contact a
+store or give the extension access to paths, save files or account settings.
+An absent or disabled source and a hidden game the extension cannot read
+return an empty array. Unknown selectors cause an error.
+
+`progress`, when present, is `[current, maximum]` as in
+`games.setAchievements`. A locked secret has an empty name and no progress.
+`unlockedAt` is an RFC 3339 timestamp or `null` when unknown.
+
+With `read = ["games"]`, an extension can compare two lists for a game
+without requesting permission to read local paths.
+
+```js
+const local = await ctx.call("games.achievements", { key, source: "local" })
+const imported = await ctx.call("games.achievements", { key, source: "imported" })
+const count = list => list.filter(a => a.unlocked).length
+return { local: count(local), imported: count(imported) }
+```
 
 ### Achievements a game has no source for
 
@@ -1469,14 +1509,13 @@ list of games) and changes nothing; so does a game the extension may not
 see. There are no pictures yet: an imported achievement is drawn with
 Heronite's own badge.
 
-**What wins.** The achievements stay apart from what Heronite reads, as one
-more source of the game, "Imported", named with the extension. They never
-change, merge into or hide what the game's own sources give: a game with
-achievements at its store, RetroAchievements, its files or its emulator
-shows those, exactly as before, and the imported ones only show where none
-of them has any. They are never sent to a store or any site, and no refresh
-reads them again. `games.achievements` answers what the game shows, so the
-imported achievements for such a game. One extension's achievements per
+**Which list is shown.** Heronite keeps an extension's list separately,
+under **Imported**, with the name of the extension. The Collection,
+notifications and the default `games.achievements` call use the game's own
+achievements when available. Otherwise the imported list is the default.
+The achievements dialog can show either list in its own tab. Heronite
+never sends imported achievements to a store and a refresh leaves them
+alone. One extension's achievements per
 game: when another extension already imported a game's achievements, the
 call is refused ("… already has achievements imported by <name>") and
 nothing of it is written, so two extensions never overwrite each other; an
@@ -2245,6 +2284,11 @@ accepted by older releases, where it does nothing.
 
 ## Surfaces (HUI)
 
+Use [responsive HUI layouts](hui-layout.md) to wrap a row of controls,
+constrain page width or collapse a group of fields. A `card` or `layout`
+can show [art behind its contents](hui-layout.md#background-images)
+with `backgroundImage`.
+
 A surface is drawn by Heronite from a JSON frame the script returns; the
 script never touches pixels. `onSurface` answers
 `{ surface, state, effects }`; `state` comes back with the next message.
@@ -2270,8 +2314,9 @@ export function onSurface({ surface, phase, state, msg }, ctx) {
 
 - **Kinds**: `dialog`, `wizard`, `page`, `sheet`, `widget`, `overlay` (the
   whole window, dismissed by any key, click or controller button). A
-  `widget` opens with `props: { target, gameKey }` and opens again for each
-  game the focus rests on; answer at once (from a cache, or "loading" with
+  `widget` opens with `props: { target, gameKey }`. A toolbar or footer has
+  a null `gameKey`. A game widget opens again for each game the focus rests on,
+  answer at once (from a cache, or "loading" with
   an `http` effect) so the last game's frame does not linger. Heronite
   draws it as one of the page's sections, under its `label`; its
   `actions` (up to three `button`s with an `icon`, the label as tooltip)
@@ -2286,13 +2331,17 @@ export function onSurface({ surface, phase, state, msg }, ctx) {
   a theme places it by its id, `<widget id="ext:<extension id>.<widget
   id>"/>`, in its `focus.xml` or `drawer.xml` (see
   [Using what extensions add](themes.md#using-what-extensions-add)).
-- **Nodes**: `stack`, `row`, `section`, `card`, `tabs`, `divider`, `spacer`,
-  `text`, `rich` (markdown), `image` (`ext-asset:`, `game-art:<key>`,
-  `https://`), `video` (`ext-asset:` or `handle:<picked file>`, `onEnd`),
+- **Nodes**: `layout`, `disclosure`, `stack`, `row`, `section`, `card`, `tabs`, `divider`, `spacer`,
+  `text`, `rich` (markdown), `image` (`ext-asset:`, `game-art:<key>`, `game-hero:<key>`,
+  public `https://`), `video` (`ext-asset:` or `handle:<picked file>`, `onEnd`),
   `icon`, `badge`, `kv`, `stat`, `banner`, `empty`, `progress`, `list`,
   `table`, `chart`, `diff`, `gameGrid`, `externalGrid`, `textInput`, `search`,
   `number`, `switch`, `select`, `segmented`, `checkbox`, `folderPicker`,
   `filePicker`, `button` (`confirm` asks first), `link`.
+- **Remote pictures** in `image`, `externalGrid` and `backgroundImage`
+  use direct HTTPS connections to public addresses. The image loader
+  bypasses proxies and checks each redirect. Package artwork you need
+  offline under `assets/`.
 - **Messages**: a button sends `{ action, values }` (the text fields'
   values); an input with `onChange` sends `{ action, name, value }`.
 - **Effects**: `close`, `toast`, `navigate`, `openSurface`, `schedule`
@@ -2316,6 +2365,39 @@ export function onSurface({ surface, phase, state, msg }, ctx) {
   `src_rel` `""` moves the whole folder of a `grant = "parent"` handle and
   then revokes it (see `grant = "parent"` above). At most 8 per answer. If the extension is turned off during a copy, the copy
   is removed and the source stays whole.
+
+### Compact choices and scales
+
+On the desktop, a `segmented` input with `variant: "compact"` fits a
+short row of choices next to a heading. Options can carry an `icon`.
+The `scale` variant draws equal segments in option order, using each
+option's `tone`. The selected option and those before it are filled.
+A `badge` with `size: "lg"` gives a short value extra space. Set its
+`previewFor` to the scale's `name` to show the hovered option's label and
+tone until the pointer leaves. Hovering stays local. Only a click sends
+the usual `{ action, name, value }` message.
+
+```js
+const body = [
+  { type: "badge", size: "lg", text: "2", tone: "warning", previewFor: "level" },
+  {
+    type: "segmented", variant: "scale", name: "level", label: "Level",
+    value: "2", onChange: "choose",
+    options: [
+      { value: "1", tone: "danger" },
+      { value: "2", tone: "warning" },
+      { value: "3", tone: "success" },
+    ],
+  },
+];
+```
+
+Console mode keeps the choices as text. Earlier desktop versions ignore
+the extra fields, so give every option a readable label or value.
+An `icon` node can use a new icon with a fallback, for example
+`{ type: "icon", name: "gamepad", preferred: "brand-steam" }`. This
+version also accepts `brand-epic-games`, `brand-gog`, `brand-igdb` and
+`brand-metacritic`. Both icon names must be on the allowlist.
 
 ## Store extensions
 
@@ -2351,7 +2433,7 @@ syncs. An entry:
 | `coverUrl` | an `https://` picture on the internet, which the app's image loader fetches as it fetches any cover (no token, public addresses only); another address is ignored |
 | `cover` | `{ url, auth? }`: a picture on the extension's own server, which Heronite fetches with the token `auth` names. Used in place of `coverUrl` when both are given. See [Covers from your own server](#covers-from-your-own-server) |
 | `launch` | `{ kind: "exec", path }` (a program; `args` and `cwd` are accepted, not used yet), `{ kind: "uri", uri }`, `{ kind: "steam", app_id }`, `{ kind: "emulator", emulator_id, profile_id, handle_id, rom_path }` or `{ kind: "none" }` (the default) |
-| `platform` | for `exec`: `windows`, `linux` or `browser` (else by the file's extension). For `none` and `emulator`: one of the app's platform ids (`sony_playstation4`, `nintendo_switch`, `microsoft_xbox360`, ...), shown as the game's platform in place of Linux; one it does not know is ignored. An `emulator` game's platform is its profile's, this one only when the profile names none |
+| `platform` | for `exec`: `windows`, `linux` or `browser` (else by the file's extension). For `none` and `emulator`, use a [platform id](../../crates/metadata/src/platforms.rs) such as `android`, `nintendo_switch`, `nintendo_switch2` or `sony_playstation4`. Heronite shows that platform in place of Linux and ignores unknown ids. An `emulator` game's profile takes precedence when it names a platform. |
 
 What Play does for each kind:
 
@@ -2576,6 +2658,9 @@ or show "loading" and continue with a `schedule` effect.
 | HUI text | 4,000 characters (`rich` markdown 32,768); titles and most labels 120; button labels, `badge` text and `stat` values 64 (a list item's badge 40); a toast 500; no control or invisible characters (zero-width spaces, direction marks): a frame with one is refused whole |
 | Text in one host call or answer (so a file `files.saveAs` writes, as `text` or base64 `bytes`) | 8 MB |
 
+Running out of memory ends the call, even after an `await`. A script
+cannot catch this error with `try`/`catch`.
+
 Work that runs while no call is waiting for it (a timer set when the
 module loads, a loop left running after its call returned or timed out)
 may make 100 host calls and take 2 s of work in each 10 s; past that, or
@@ -2619,6 +2704,9 @@ copy). What it keeps (settings, storage, grants) is in
 saved stay in the system's keyring.
 
 ## Sharing it
+
+[Publish compatible releases](catalog-releases.md) to keep earlier versions
+installable when a new release needs a newer Heronite.
 
 ```sh
 heronite-rs ext pack my-extension dist                      # dist/my-extension-1.0.0.heronite-ext

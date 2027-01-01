@@ -13,7 +13,7 @@ use crate::console::Layer;
 use crate::console::{hint, Btn, Hint, Pad, PadTarget};
 use crate::icons::Icon;
 use crate::pages::store_folder::StoreFolder;
-use crate::pages::{stores, Page, PageEvent};
+use crate::pages::{launcher_choice, stores, Page, PageEvent};
 
 impl HasLayer for EpicPage {
     fn layer_mut(&mut self) -> &mut Layer {
@@ -27,7 +27,9 @@ impl EpicPage {
         let (account, stats, updates, refreshing, logging_in) =
             (s.account().clone(), s.stats().clone(), s.epic_updates_count(), s.refreshing, s.logging_in);
         let (eos, busy) = (s.eos().clone(), s.busy_of(eos_overlay::APP_NAME).cloned());
-        let mut rows = vec![Row::header(tr!("Account"))];
+        let mut rows = self.reading.console_rows(cx);
+        rows.extend(self.launcher.as_ref().map(|l| l.read(cx).console_row()));
+        rows.push(Row::header(tr!("Account")));
         if account.logged_in {
             rows.push(Row::info("account", account.name.clone(), tr!("Signed in")).icon(Icon::AccountCircle));
             let line = format!(
@@ -40,7 +42,7 @@ impl EpicPage {
                 Row::action("refresh", if refreshing { tr!("Refreshing the library\u{2026}") } else { tr!("Refresh the library") })
                     .desc(line)
                     .icon(Icon::Refresh)
-                    .enabled(!refreshing),
+                    .enabled(!refreshing && self.reading.enabled(cx)),
             );
             if updates > 0 {
                 rows.push(Row::action("update-all", tr!("Update all ({updates})", updates)).icon(Icon::Update));
@@ -50,7 +52,7 @@ impl EpicPage {
                     .desc(tr!("Add a game already on this PC without downloading it again"))
                     .icon(Icon::FolderOpen),
             );
-            if self.launcher {
+            if self.launcher_installs && self.reading.enabled(cx) {
                 let importing = s.busy_of(crate::services::downloads::LAUNCHER_IMPORT).is_some();
                 rows.push(
                     Row::action(
@@ -135,7 +137,9 @@ impl EpicPage {
                     .icon(Icon::Download),
             ),
         }
-        rows.extend(self.folder.read(cx).console_rows());
+        if !self.official(cx) {
+            rows.extend(self.folder.read(cx).console_rows());
+        }
         rows
     }
 
@@ -161,6 +165,9 @@ impl EpicPage {
     }
 
     fn console_activate(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading.console_activate(id, &mut self.layer, cx) {
+            return;
+        }
         match id {
             "refresh" => self.svc.update(cx, |s, cx| s.refresh_library(cx)),
             "update-all" => self.svc.update(cx, |s, cx| s.update_all_epic(cx)),
@@ -279,7 +286,13 @@ impl PadTarget for EpicPage {
         }
         let rows = self.console_rows(cx);
         let used = match self.console_list.on_pad(pad, &rows) {
-            Outcome::Activate(id) => {
+            Outcome::Changed(id, crate::console::list::Value::Choice { index, .. }) if id.as_ref() == launcher_choice::ROW => {
+                if let Some(launcher) = self.launcher.clone() {
+                    launcher.update(cx, |l, cx| l.choose(index == 1, cx));
+                }
+                true
+            }
+            Outcome::Activate(id) | Outcome::Changed(id, _) => {
                 self.console_activate(&id, window, cx);
                 true
             }

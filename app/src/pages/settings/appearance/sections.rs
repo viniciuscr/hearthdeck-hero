@@ -26,7 +26,11 @@ pub(crate) fn ext_section_labels() -> Vec<(String, String, String)> {
     use heronite_ext::manifest::WidgetTarget;
     let mut out: Vec<(String, String, String)> = Vec::new();
     for m in crate::ui::hui::cached_manifests() {
-        for w in m.contributes.widgets.iter().filter(|w| w.targets.iter().any(|t| matches!(t, WidgetTarget::Focus | WidgetTarget::Drawer)))
+        for w in m
+            .contributes
+            .widgets
+            .iter()
+            .filter(|w| w.replaces.is_none() && w.targets.iter().any(|t| matches!(t, WidgetTarget::Focus | WidgetTarget::Drawer)))
         {
             let (_, id) = crate::ui::hui::contribution_slot(crate::ui::hui::Contribution::Widget(WidgetTarget::Focus), &m.id, &w.id);
             if !out.iter().any(|(x, _, _)| *x == id) {
@@ -213,12 +217,9 @@ fn toggle_block(d: &mut SettingsPage, block: &Block, cx: &mut Context<SettingsPa
 /// The sections of a game's page, its own and the installed extensions'
 /// (their widgets), in one order: dragged or moved with the arrows.
 pub(super) fn game_sections(d: &SettingsPage, cx: &mut Context<SettingsPage>) -> AnyElement {
-    let title = row(
-        tr!("Game sections"),
-        Some(tr!("Order and visibility of the blocks of a game's page and of the grid's panel. Drag to change the order.")),
-        div(),
-    )
-    .into_any_element();
+    let title =
+        row(tr!("Game sections"), Some(tr!("Show or hide sections on the game page and in the details panel. Drag to reorder.")), div())
+            .into_any_element();
     let sections = d.appearance.ui.sections;
     let ext = ext_section_labels();
     let ids: Vec<String> = ext.iter().map(|(id, _, _)| id.clone()).collect();

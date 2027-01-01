@@ -98,6 +98,11 @@ pub struct SessionRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AchievementRecord {
+    /// Stable name of the saved list. Never a file path or an extension id.
+    pub source: String,
+    /// (current, maximum), as in games.setAchievements.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<(u32, u32)>,
     pub id: String,
     pub name: String,
     pub unlocked: bool,
@@ -583,7 +588,8 @@ pub trait LibraryHost: Send + Sync {
     fn list_categories(&self) -> Result<Vec<NamedItem>, String>;
     fn list_smart_groups(&self) -> Result<Vec<NamedItem>, String>;
     fn game_sessions(&self, key: &str) -> Result<Vec<SessionRecord>, String>;
-    fn game_achievements(&self, key: &str) -> Result<Vec<AchievementRecord>, String>;
+    /// Read an enabled list, or the default list when no source is requested.
+    fn game_achievements(&self, key: &str, source: Option<&str>) -> Result<Vec<AchievementRecord>, String>;
     fn stats_period(&self, days: u32) -> Result<PeriodStats, String>;
     fn cover_path(&self, key: &str) -> Result<Option<PathBuf>, String>;
     /// Whether the hidden games are locked now (behind a PIN not typed this
@@ -765,6 +771,15 @@ pub trait LibraryHost: Send + Sync {
     fn fetch_metadata(&self, key: &str) -> Result<(), String>;
     fn notify(&self, ext_id: &str, req: NotificationRequest) -> Result<(), String>;
     fn navigate(&self, route: &str) -> Result<(), String>;
+    fn desktop_view(&self) -> Result<Option<crate::desktop::DesktopView>, String> {
+        Ok(None)
+    }
+    fn set_view(&self, _ext_id: &str, _patch: crate::desktop::ViewPatch) -> Result<(), String> {
+        Err("desktop not available".into())
+    }
+    fn run_action(&self, _ext_id: &str, _action: heronite_package::desktop_action::DesktopAction) -> Result<(), String> {
+        Err("desktop not available".into())
+    }
     fn set_grid_policy(&self, ext_id: &str, patch: GridPolicyPatch) -> Result<(), String>;
     fn start_web_login(&self, ext_id: &str, req: WebLoginRequest) -> Result<(), String>;
 
@@ -832,7 +847,7 @@ impl LibraryHost for NoopLibraryHost {
     fn game_sessions(&self, _: &str) -> Result<Vec<SessionRecord>, String> {
         Ok(Vec::new())
     }
-    fn game_achievements(&self, _: &str) -> Result<Vec<AchievementRecord>, String> {
+    fn game_achievements(&self, _: &str, _: Option<&str>) -> Result<Vec<AchievementRecord>, String> {
         Ok(Vec::new())
     }
     fn stats_period(&self, days: u32) -> Result<PeriodStats, String> {

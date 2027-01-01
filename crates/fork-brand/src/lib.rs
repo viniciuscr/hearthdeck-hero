@@ -37,6 +37,9 @@ pub const UPDATE_REPO: &str = "viniciuscr/hearthdeck-hero";
 /// GitHub API endpoint of the latest (non-draft, non-prerelease) release.
 pub const LATEST_API: &str = "https://api.github.com/repos/viniciuscr/hearthdeck-hero/releases/latest";
 
+/// GitHub API endpoint of every release, in pages ("What's new").
+pub const RELEASES_API: &str = "https://api.github.com/repos/viniciuscr/hearthdeck-hero/releases";
+
 /// The project on GitHub.
 pub const REPO_PAGE: &str = "https://github.com/viniciuscr/hearthdeck-hero";
 

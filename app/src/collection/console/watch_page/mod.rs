@@ -967,7 +967,7 @@ impl CollectionView {
     fn watch_backdrop(&mut self, key: &SharedString, window: &Window) -> Div {
         let (w, h) = ((kit::vw() - PAGE_PAD * 2.).max(320.), 900.);
         let art = self.console_wide_art(key, w, h, 200, window);
-        div().absolute().inset_0().bg(kit::ink(0.05)).children(art.map(|art| img(art).size_full().object_fit(ObjectFit::Cover))).child(
+        div().absolute().inset_0().bg(kit::ink(0.05)).children(art.map(|art| art.size_full().object_fit(ObjectFit::Cover))).child(
             div().absolute().inset_0().bg(linear_gradient(
                 180.,
                 linear_color_stop(kit::ink(0.12), 0.),
