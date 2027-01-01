@@ -45,13 +45,13 @@ pub(crate) struct Nav {
     /// The title the focus is on, by key. A page landing rebuilds the list; the
     /// focus follows the **title**, never the index, so what the person is on
     /// does not change under them.
-    anchor: super::FocusAnchor,
+    pub(in crate::collection::console) anchor: super::FocusAnchor,
     /// The order the grid last drew. A page landing appends to it instead of
     /// sorting the whole list again while the person scrolls (`DrawnOrder`).
-    order: super::DrawnOrder,
+    pub(in crate::collection::console) order: super::DrawnOrder,
     /// The view that order was built for (the search and the filters): any
     /// change of them is a new list, which sorts in full.
-    order_for: Option<(String, Filters)>,
+    pub(in crate::collection::console) order_for: Option<(String, Filters)>,
     pub(in crate::collection::console) packed: Option<Rc<Packing>>,
     /// Last vertical destination and the horizontal centre we started from.
     pub(in crate::collection::console) aim: Option<(usize, f32)>,
