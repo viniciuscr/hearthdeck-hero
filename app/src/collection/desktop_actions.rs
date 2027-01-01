@@ -213,6 +213,8 @@ mod tests {
             .iter()
             .map(|id| Section::parse(id).unwrap())
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(sections, Section::ALL.into_iter().collect());
+        // Fork-Seam: F-008 — an extension has no action for Watch's own pages.
+        let ours = [Section::Watch, Section::WatchProviders, Section::WatchSources, Section::WatchHome];
+        assert_eq!(sections, Section::ALL.into_iter().filter(|section| !ours.contains(section)).collect());
     }
 }

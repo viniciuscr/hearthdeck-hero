@@ -74,9 +74,10 @@ pub fn preset(id: &str) -> Option<ConsoleTheme> {
 }
 
 /// The built-in themes `space` offers, the one its reset goes back to first.
+/// Worlds is made of its layout, which only games have (`space_theme::layouts_in`).
 pub fn built_in(space: Space) -> Vec<ConsoleTheme> {
     let own = space.watches().then(|| reset_theme(space));
-    own.into_iter().chain(presets::all()).collect()
+    own.into_iter().chain(presets::all().into_iter().filter(|theme| !space.watches() || theme.id != "worlds")).collect()
 }
 
 /// The theme `space`'s reset goes back to.

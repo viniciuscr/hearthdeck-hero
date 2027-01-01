@@ -914,7 +914,7 @@ mod tests {
         assert!(help.starts_with(fork_brand::BIN), "{help}");
         assert!(!help.contains("heronite-rs"), "the help keeps upstream's binary name");
         let usage = theme_usage();
-        assert!(usage.contains(&format!("usage: {} theme new", fork_brand::BIN)), "{usage}");
+        assert!(usage.contains(&format!("usage: {} theme capabilities", fork_brand::BIN)), "{usage}");
         assert!(!usage.contains("heronite-rs"));
     }
 

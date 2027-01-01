@@ -51,9 +51,11 @@ mod tests {
 
     #[test]
     fn no_theme_speaks_of_games_in_watch() {
-        for theme in presets::all() {
+        for theme in crate::fork::watch::prefs::built_in(Space::Watch) {
             let words = description(Space::Watch, &theme).to_lowercase();
             assert!(!words.contains("game") && !words.contains("play,"), "{}: {words}", theme.id);
+        }
+        for theme in presets::all() {
             assert_eq!(description(Space::Games, &theme), theme.description);
         }
     }
