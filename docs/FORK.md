@@ -103,7 +103,8 @@ with a red gate.
   the register is still measured against `upstream/main`).
 
 The machine-checked list of those seams is `app/src/fork/seams.rs`. For the
-Watch space its files are `app/src/collection/console/game/mod.rs`,
+Watch space its files are `app/src/collection/desktop_actions.rs`,
+`app/src/collection/console/game/mod.rs`,
 `app/src/collection/console/launch_screen.rs`,
 `app/src/collection/console/session_card.rs`,
 `app/src/collection/launch_progress.rs`, `app/src/system/hub/quit.rs`,

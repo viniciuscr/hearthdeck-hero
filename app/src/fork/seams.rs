@@ -169,6 +169,12 @@ const SEAMS: &[Seam] = &[
         why: "left and right go through My list's lists there",
     },
     Seam {
+        file: "app/src/collection/desktop_actions.rs",
+        register: &["F-008"],
+        sites: &["Fork-Seam: F-008", "Section::WatchProviders"],
+        why: "its test: an extension has no action for Watch's own Settings pages",
+    },
+    Seam {
         file: "app/src/collection/console/layouts/xbox.rs",
         register: &["F-008"],
         sites: &["Fork-Seam: F-008", "self.home_lead_title(&spec.source)"],
